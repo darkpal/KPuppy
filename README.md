@@ -12,10 +12,10 @@ Based on [twttr/KPuppy](https://github.com/twttr/KPuppy). This fork: https://git
 Add this repository URL in Homebrew Channel → Settings → Add repository:
 
 ```text
-https://git.new/fSq79HL
+https://git.new/kpuppy
 ```
 
-The short link is case-sensitive and redirects to the full feed URL, which works as well:
+The short link redirects to the full feed URL, which works as well:
 
 ```text
 https://raw.githubusercontent.com/darkpal/KPuppy/main/homebrew/apps.json
