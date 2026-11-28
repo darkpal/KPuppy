@@ -150,9 +150,10 @@ based on likely TV impact.
 1. **Focus and search state are lifted into `App`.** Frequent D-pad or IME
    updates may reconcile the base layout and menu. Consider keeping transient
    focus/query state local and persisting it only on leave/select/Back.
-2. **Search and category loading can replace the existing grid.** Prefer soft
-   loading, retained results, and request-generation guards so stale responses
-   cannot overwrite newer filters.
+2. **Search retains the grid in the test build.**
+   Search shows a pending status or a retry action and ignores stale responses.
+   An automated test covers grid retention, retry, and out-of-order responses.
+   Category still needs a separate review.
 3. **All home rows and cards stay mounted.** Measure DOM count, image requests,
    and focus-navigation cost before adding vertical/horizontal windowing.
 4. **Tokens are parsed from localStorage in API paths.** Consider an in-memory,
