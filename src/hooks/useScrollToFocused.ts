@@ -7,6 +7,12 @@ interface UseScrollToFocusedOptions {
   itemSelector: string
   direction?: 'vertical' | 'horizontal'
   center?: boolean
+  /**
+   * Keep the focused item at this fixed offset (px) from the start edge of the
+   * container instead of centering it ("fixed focus slot", as on Netflix /
+   * Android TV rows). Takes precedence over `center`.
+   */
+  anchorOffset?: number
   itemCount?: number
   /** When false, skip auto-scroll (e.g. Magic Remote hover must not edge-cascade). */
   enabled?: boolean
@@ -34,7 +40,8 @@ export function useScrollToFocused({
   itemCount,
   enabled = true,
   smooth = false,
-  getItem
+  getItem,
+  anchorOffset
 }: UseScrollToFocusedOptions): void {
   const getItemRef = useRef(getItem)
   getItemRef.current = getItem
@@ -113,7 +120,9 @@ export function useScrollToFocused({
       const itemTop = itemRect.top - containerRect.top + container.scrollTop
       const itemBottom = itemTop + itemRect.height
 
-      if (center) {
+      if (anchorOffset !== undefined) {
+        scrollTo(Math.max(0, itemTop - anchorOffset))
+      } else if (center) {
         scrollTo(Math.max(0, itemTop - (container.clientHeight - itemRect.height) / 2))
       } else if (itemTop < container.scrollTop) {
         scrollTo(itemTop)
@@ -124,7 +133,9 @@ export function useScrollToFocused({
       const itemLeft = itemRect.left - containerRect.left + container.scrollLeft
       const itemRight = itemLeft + itemRect.width
 
-      if (center) {
+      if (anchorOffset !== undefined) {
+        scrollTo(Math.max(0, itemLeft - anchorOffset))
+      } else if (center) {
         scrollTo(Math.max(0, itemLeft - (container.clientWidth - itemRect.width) / 2))
       } else if (itemLeft < container.scrollLeft) {
         scrollTo(itemLeft)
@@ -132,5 +143,5 @@ export function useScrollToFocused({
         scrollTo(itemRight - container.clientWidth)
       }
     }
-  }, [containerRef, focusedIndex, itemSelector, direction, center, itemCount, enabled, smooth])
+  }, [containerRef, focusedIndex, itemSelector, direction, center, itemCount, enabled, smooth, anchorOffset])
 }

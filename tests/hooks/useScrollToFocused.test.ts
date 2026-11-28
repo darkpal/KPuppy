@@ -343,6 +343,31 @@ describe('useScrollToFocused', () => {
       }
     })
 
+    it('keeps the focused item at a fixed offset when anchorOffset is set', () => {
+      const { frames, container, restore } = setup()
+      try {
+        const { rerender } = renderHook(
+          ({ index }: { index: number }) => useScrollToFocused({
+            containerRef: { current: container as unknown as HTMLElement },
+            focusedIndex: index,
+            itemSelector: '.item',
+            direction: 'horizontal',
+            anchorOffset: 84
+          }),
+          { initialProps: { index: 0 } }
+        )
+        // First item cannot scroll further left than the start.
+        expect(container.scrollLeft).toBe(0)
+        rerender({ index: 6 })
+        expect(container.scrollLeft).toBe(6 * 250 - 84)
+        rerender({ index: 7 })
+        expect(container.scrollLeft).toBe(7 * 250 - 84)
+        expect(frames.length).toBe(0)
+      } finally {
+        restore()
+      }
+    })
+
     it('snaps for a jump longer than 1.5 viewports', () => {
       const { frames, container, restore } = setup()
       try {

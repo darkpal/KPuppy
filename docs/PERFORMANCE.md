@@ -5,7 +5,7 @@ for humans and multiple coding agents: read it before profiling or changing a
 performance-sensitive path, and update it when a finding is confirmed, fixed,
 rejected, or superseded.
 
-Last updated: **2026-11-28**, release **v0.1.10**.
+Last updated: **2026-11-28**, release **v0.1.11**.
 
 ## 1. Product and platform constraints
 
@@ -72,6 +72,18 @@ Collections/History. There are also two existing `no-explicit-any` warnings in
 not add new lint debt.
 
 ## 4. Implemented optimizations
+
+### v0.1.11
+
+TV result for v0.1.10 (owner's LG TV, 2026-11-28): home-shelf scrolling is
+visibly smoother than v0.1.9 and the Down-to-4th-card focus jump is gone. No
+frame-rate numbers were taken.
+
+Not a performance change, recorded here because it touches the same scroll
+path: home shelves now use a fixed focus slot (`anchorOffset` in
+`useScrollToFocused`, `FOCUS_SLOT_OFFSET` in `MovieRow`) instead of centering
+the focused card, so Up/Down move straight down while each shelf keeps its own
+position. To restore centering, drop the `anchorOffset` argument in `MovieRow`.
 
 ### v0.1.10 (follow-up to TV feedback on v0.1.9; proxies from desktop Chromium)
 
