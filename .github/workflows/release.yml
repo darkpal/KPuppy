@@ -1,0 +1,96 @@
+name: Release
+
+# Builds the IPK and publishes a GitHub Release for the version in package.json.
+# Runs when package.json changes on main (a release commit) or on demand; does
+# nothing if a release for that version already exists.
+on:
+  push:
+    branches: [main]
+    paths:
+      - package.json
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Read version
+        id: version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release v$version already exists; nothing to do."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install dependencies
+        if: steps.version.outputs.exists == 'false'
+        run: npm ci
+
+      - name: Test
+        if: steps.version.outputs.exists == 'false'
+        run: npm run test:run
+
+      - name: Build
+        if: steps.version.outputs.exists == 'false'
+        env:
+          VITE_SENTRY_DSN: ${{ secrets.VITE_SENTRY_DSN }}
+          VITE_CLIENT_SECRET: ${{ secrets.VITE_CLIENT_SECRET }}
+        run: npm run build
+
+      - name: Package IPK and manifest
+        if: steps.version.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          npm install --global @webos-tools/cli
+          ares-package dist -o .
+          ipk="com.kpuppy.app_${VERSION}_all.ipk"
+          test -f "$ipk"
+          sha=$(sha256sum "$ipk" | cut -d' ' -f1)
+          IPK="$ipk" SHA="$sha" node -e '
+            const manifest = {
+              id: "com.kpuppy.app",
+              version: process.env.VERSION,
+              type: "web",
+              title: "KPuppy",
+              appDescription: "KinoPub client for LG webOS TV",
+              iconUri: "https://raw.githubusercontent.com/darkpal/KPuppy/main/webos-meta/icon.png",
+              sourceUrl: "https://github.com/darkpal/KPuppy",
+              rootRequired: false,
+              ipkUrl: process.env.IPK,
+              ipkHash: { sha256: process.env.SHA }
+            };
+            require("fs").writeFileSync("com.kpuppy.app.manifest.json", JSON.stringify(manifest, null, 2) + "\n");
+          '
+          cat com.kpuppy.app.manifest.json
+
+      - name: Publish release
+        if: steps.version.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" \
+            "com.kpuppy.app_${VERSION}_all.ipk" com.kpuppy.app.manifest.json \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "v$VERSION" --generate-notes
