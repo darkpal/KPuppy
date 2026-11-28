@@ -5,7 +5,7 @@ for humans and multiple coding agents: read it before profiling or changing a
 performance-sensitive path, and update it when a finding is confirmed, fixed,
 rejected, or superseded.
 
-Last updated: **2026-11-28**, test build **v0.1.9** (not yet verified on a TV).
+Last updated: **2026-11-28**, release **v0.1.9** (not yet verified on a TV).
 
 ## 1. Product and platform constraints
 
@@ -73,7 +73,7 @@ not add new lint debt.
 
 ## 4. Implemented optimizations
 
-### v0.1.9 (test build — measured in jsdom / desktop Chromium only, not on a TV)
+### v0.1.9 (measured in jsdom / desktop Chromium only, not on a TV)
 
 | Area | Current design | Evidence (proxy) |
 | --- | --- | --- |
