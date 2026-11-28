@@ -1,12 +1,15 @@
 import { useRef } from 'preact/hooks'
 import { MovieItem } from '../api/kinopub'
 import { memo } from '../utils/memo'
+import { isPointerActive, watchPointerActivity } from '../utils/pointerActivity'
 import { useI18n, Language } from '../i18n'
 import { PosterImage } from './PosterImage'
 import imdbIcon from '../assets/imdb.svg'
 import kinopoiskIcon from '../assets/kinopoisk.svg'
 import thumbUpIcon from '../assets/thumb-up.svg'
 import '../styles/movie-card.css'
+
+watchPointerActivity()
 
 interface EpisodeInfo {
   season: number
@@ -65,7 +68,10 @@ function formatRating(value: number): string {
 }
 
 function MovieCardView({ movie, focused, episodeInfo, badge, loadImage, latest }: MovieCardViewProps) {
-  const onHover = () => latest.current.onHover?.()
+  const onHover = () => {
+    // Ignore the cursor being re-targeted by a keyboard-driven scroll.
+    if (isPointerActive()) latest.current.onHover?.()
+  }
   const onSelect = () => latest.current.onSelect?.()
   const { language } = useI18n()
   const title = cardTitleForLanguage(movie.title, language)

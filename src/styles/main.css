@@ -44,13 +44,29 @@
   overscroll-behavior: none;
 }
 
-.movie-grid > .movie-card {
+/* The scrolled content of a shelf (and of the whole home page, .rows-track)
+   lives on its own compositor layer. Changing scrollLeft/scrollTop then only
+   moves an already-rasterized layer; without it old webOS Chromium repaints
+   and rescales every visible poster on each animation frame. */
+.movie-grid-track {
+  display: flex;
+  flex: 0 0 auto;
+  will-change: transform;
+}
+
+.rows-track {
+  will-change: transform;
+}
+
+.movie-grid-track > .movie-card {
   margin-right: 22px;
   flex-shrink: 0;
 }
 
-.movie-grid > .movie-card:last-child {
-  margin-right: 0;
+/* Stand-ins for the cards a long shelf does not keep mounted. */
+.movie-grid-spacer {
+  flex: 0 0 auto;
+  height: 1px;
 }
 
 .movie-grid::-webkit-scrollbar {

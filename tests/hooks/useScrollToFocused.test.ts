@@ -285,4 +285,83 @@ describe('useScrollToFocused', () => {
       expect(container.scrollTop).toBe(300 - 250 + 50)
     })
   })
+
+  describe('smooth', () => {
+    function setup() {
+      const frames: FrameRequestCallback[] = []
+      const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => { frames.push(cb); return frames.length })
+      const caf = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+      const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
+      const container = {
+        clientHeight: 500,
+        clientWidth: 800,
+        scrollWidth: 5000,
+        scrollHeight: 500,
+        scrollTop: 0,
+        scrollLeft: 0,
+        getBoundingClientRect: () => ({ top: 0, left: 0 }),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        querySelectorAll: vi.fn()
+      }
+      const items = Array.from({ length: 20 }, (_, i) => ({
+        getBoundingClientRect: () => ({ top: 0, left: i * 250 - container.scrollLeft, height: 100, width: 200 })
+      }))
+      container.querySelectorAll.mockReturnValue(items)
+      const restore = () => { raf.mockRestore(); caf.mockRestore(); now.mockRestore() }
+      return { frames, container, restore }
+    }
+
+    it('snaps on first positioning, then glides to the next item', () => {
+      const { frames, container, restore } = setup()
+      try {
+        const { rerender } = renderHook(
+          ({ index }: { index: number }) => useScrollToFocused({
+            containerRef: { current: container as unknown as HTMLElement },
+            focusedIndex: index,
+            itemSelector: '.item',
+            direction: 'horizontal',
+            smooth: true
+          }),
+          { initialProps: { index: 4 } }
+        )
+        // item 4: left 1000, centered => 1000 - (800 - 200) / 2 = 700, applied immediately
+        expect(container.scrollLeft).toBe(700)
+        expect(frames.length).toBe(0)
+
+        rerender({ index: 5 })
+        expect(container.scrollLeft).toBe(700)
+        expect(frames.length).toBe(1)
+
+        frames[0](1070) // half of 140 ms => ease-out 75 %
+        expect(container.scrollLeft).toBeCloseTo(700 + 250 * 0.75, 3)
+        frames[1](1140)
+        expect(container.scrollLeft).toBe(950)
+        expect(frames.length).toBe(2)
+      } finally {
+        restore()
+      }
+    })
+
+    it('snaps for a jump longer than 1.5 viewports', () => {
+      const { frames, container, restore } = setup()
+      try {
+        const { rerender } = renderHook(
+          ({ index }: { index: number }) => useScrollToFocused({
+            containerRef: { current: container as unknown as HTMLElement },
+            focusedIndex: index,
+            itemSelector: '.item',
+            direction: 'horizontal',
+            smooth: true
+          }),
+          { initialProps: { index: 1 } }
+        )
+        rerender({ index: 12 })
+        expect(frames.length).toBe(0)
+        expect(container.scrollLeft).toBe(12 * 250 - 300)
+      } finally {
+        restore()
+      }
+    })
+  })
 })
