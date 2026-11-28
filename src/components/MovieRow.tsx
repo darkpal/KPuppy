@@ -42,6 +42,14 @@ interface MovieRowViewProps {
   latest: { current: MovieRowProps }
 }
 
+/**
+ * The focused card always sits at this offset from the left edge of the shelf
+ * and the shelf scrolls underneath it, so Up/Down move straight down the
+ * screen while every shelf keeps its own position. The offset leaves a ~60 px
+ * sliver of the previous card visible as a hint that the shelf continues left.
+ */
+const FOCUS_SLOT_OFFSET = 84
+
 /** Cards kept mounted beyond the visible ones, so D-pad steps find them ready. */
 const WINDOW_AHEAD = 6
 const WINDOW_BEHIND = 4
@@ -161,7 +169,8 @@ function MovieRowView({
     direction: 'horizontal',
     itemCount: movies.length,
     enabled: scrollToFocused,
-    smooth: true
+    smooth: true,
+    anchorOffset: FOCUS_SLOT_OFFSET
   })
 
   useWheelScroll({

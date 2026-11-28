@@ -70,7 +70,7 @@ verification.
 
 ## Releases without a GitHub Release (v0.1.9+)
 
-v0.1.9 and v0.1.10 were published from a session that could not create GitHub
+v0.1.9 through v0.1.11 were published from a session that could not create GitHub
 Releases. Their IPK and manifest live on the `release-assets` branch under
 `v0.1.X/`, and `homebrew/apps.json` points at the raw manifest URL there:
 
