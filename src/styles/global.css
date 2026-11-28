@@ -103,10 +103,6 @@ html, body {
   box-sizing: border-box;
 }
 
-.player-preparing-overlay-alone {
-  background: #141414;
-}
-
 .hide-scrollbar {
   scrollbar-width: none;
 }

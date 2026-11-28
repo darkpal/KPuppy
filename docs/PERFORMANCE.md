@@ -121,11 +121,11 @@ based on likely TV impact.
 
 ### P0 — highest expected impact
 
-1. **Play preparation unmounts the browse UI.**
-   `app.tsx` returns a standalone preparation overlay while there is no player,
-   so home/grids/posters can be destroyed and mounted again. Investigate
-   keeping `ScreenManager` mounted under the overlay. Verify Play, failed Play,
-   Back, native player return, trailers, and Live TV.
+1. **Play preparation keeps browsing mounted in the test build.**
+   The preparation overlay blocks browse input. Back cancels pending preparation,
+   and the app ignores the cancelled result. An integration test covers the mounted
+   catalog and item through cancellation. Verify VOD, native player return, trailers,
+   and Live TV on a TV.
 
 2. **Card poster downloads are not truly lazy on Chrome 53.**
    `PosterImage` retries stalled requests, but its native `loading="lazy"`
@@ -133,11 +133,9 @@ based on likely TV impact.
    many poster downloads and decodes at once. Prefer explicit visible/near-
    visible source gating or row/card windowing. Preserve retry behavior.
 
-3. **Quality navigation reloads the stream on every Up/Down step.**
-   `PlayerScreen.selectQuality` immediately tears down and reloads playback.
-   Prefer moving a pending highlight and applying on Enter, or a carefully
-   tested debounce. Verify audio selection, resume time, MSE fallback, Back,
-   pointer clicks, and colored remote keys.
+3. **Quality navigation applies on OK in the test build.**
+   The focused option moves without stream reloads. OK or a pointer click applies
+   the selection. An automated test covers D-pad navigation, Back, and OK.
 
 4. **Large season screens can mount too many episode images.**
    `VirtualGrid` defaults to a render buffer of 48 and multiple season grids
