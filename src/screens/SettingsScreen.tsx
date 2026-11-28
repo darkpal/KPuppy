@@ -168,21 +168,21 @@ export function SettingsScreen({ onNavigateToMenu, isActive }: SettingsScreenPro
     setExpandedSelect(null)
   }, [expandedSelect, selectFocusIndex, languages, settings, saveSettingChange, setLanguage])
 
-  const activateItem = useCallback((item: SettingItem) => {
+  const activateItem = useCallback(async (item: SettingItem) => {
     if (item.type === 'action' && item.id === 'applyRecommended') {
       setSaving(true)
       setStatusMessage(null)
-      applyPreferredDeviceDefaults(true)
-        .then(async () => {
-          const deviceInfo = await getDeviceInfo()
-          setDeviceId(deviceInfo.id)
-          setSettings(deviceInfo.settings)
-          setStatusMessage(t.recommendedSettingsApplied)
-        })
-        .catch(err => {
-          if (import.meta.env.DEV) console.error('applyPreferredDeviceDefaults failed:', err)
-        })
-        .finally(() => setSaving(false))
+      try {
+        await applyPreferredDeviceDefaults(true)
+        const deviceInfo = await getDeviceInfo()
+        setDeviceId(deviceInfo.id)
+        setSettings(deviceInfo.settings)
+        setStatusMessage(t.recommendedSettingsApplied)
+      } catch (err) {
+        if (import.meta.env.DEV) console.error('applyPreferredDeviceDefaults failed:', err)
+      } finally {
+        setSaving(false)
+      }
       return
     }
     if (item.type === 'toggle' && item.id === 'showContinueWatching') {

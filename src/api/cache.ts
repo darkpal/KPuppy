@@ -51,13 +51,25 @@ export function createCacheKey(...parts: (string | number | undefined)[]): strin
 }
 
 /** Share one in-flight Promise per key so parallel callers do not duplicate network. */
-export function withInflight<T>(key: string, fetchFn: () => Promise<T>): Promise<T> {
+export function withInflight<T>(
+  key: string,
+  fetchFn: (writeCache: typeof setCache) => Promise<T>
+): Promise<T> {
   const existing = inflight.get(key)
   if (existing) return existing as Promise<T>
 
-  const promise = fetchFn().finally(() => {
-    inflight.delete(key)
-  })
+  const isCurrent = () => inflight.get(key) === promise
+  const promise: Promise<T> = (async () => {
+    try {
+      // Register the promise before starting the fetch or allowing cache writes.
+      await Promise.resolve()
+      return await fetchFn((cacheKey, data) => {
+        if (isCurrent()) setCache(cacheKey, data)
+      })
+    } finally {
+      if (isCurrent()) inflight.delete(key)
+    }
+  })()
   inflight.set(key, promise)
   return promise
 }
@@ -70,9 +82,9 @@ export async function cachedFetch<T>(
   const cached = getCached<T>(key, ttl)
   if (cached) return cached
 
-  return withInflight(key, async () => {
+  return withInflight(key, async writeCache => {
     const result = await fetchFn()
-    setCache(key, result)
+    writeCache(key, result)
     return result
   })
 }
