@@ -59,6 +59,7 @@ interface CardWindow {
   end: number
   /** Distance between two neighbouring cards in px. */
   step: number
+  endPadding: number
 }
 
 /** Shelf cards have one fixed size, so the last measurement seeds new rows. */
@@ -101,8 +102,10 @@ function computeWindow(
   // Move the window in steps of two cards to halve mount/unmount churn.
   start -= start % 2
   end = Math.min(count, end + (end % 2))
-  if (current && current.start === start && current.end === end && current.step === step) return current
-  return { start, end, step }
+  // Leave enough scroll range to align the last card of an overflowing shelf.
+  const endPadding = count * step > width ? Math.max(0, width - FOCUS_SLOT_OFFSET - step) : 0
+  if (current && current.endPadding === endPadding && current.start === start && current.end === end && current.step === step) return current
+  return { start, end, step, endPadding }
 }
 
 function initialWindow(count: number, focusedIndex: number | null): CardWindow | null {
@@ -110,7 +113,7 @@ function initialWindow(count: number, focusedIndex: number | null): CardWindow |
   const visible = Math.ceil(1920 / knownStep)
   const start = focusedIndex !== null ? Math.max(0, focusedIndex - visible) : 0
   const end = Math.min(count, (focusedIndex ?? 0) + visible + WINDOW_AHEAD)
-  return { start: start - (start % 2), end, step: knownStep }
+  return { start: start - (start % 2), end, step: knownStep, endPadding: 0 }
 }
 
 function MovieRowView({
@@ -216,7 +219,7 @@ function MovieRowView({
           })}
           <div
             class="movie-grid-spacer"
-            style={{ width: `${Math.max(0, movies.length - windowEnd) * (cardWindow?.step || 0)}px` }}
+            style={{ width: `${Math.max(0, movies.length - windowEnd) * (cardWindow?.step || 0) + (cardWindow?.endPadding || 0)}px` }}
           />
         </div>
       </div>
