@@ -6,32 +6,39 @@ Feed used by Homebrew Channel:
 
 That file’s `manifestUrl` must point at the **current** release manifest. Updating only the GitHub Release is not enough if `apps.json` still pins an older tag.
 
-## Steps
+## Steps (automated)
+
+`.github/workflows/release.yml` publishes the release. One commit on `main` is
+enough:
+
+1. Bump `version` in `package.json` to `0.1.X`.
+2. In `homebrew/apps.json` set `manifestUrl` to
+   `https://github.com/darkpal/KPuppy/releases/download/v0.1.X/com.kpuppy.app.manifest.json`.
+3. Commit as `Release v0.1.X: …` and push / merge to `main`.
+
+The workflow then runs the tests, builds, packages the IPK, writes the manifest
+(`ipkHash` as `{ "sha256": "..." }`) and creates the GitHub Release `v0.1.X`
+with both files. It skips versions that already have a release and can also be
+started by hand from the Actions tab. Until it finishes (a couple of minutes)
+the feed points at a manifest that does not exist yet.
+
+Optional repository secrets used by the build: `VITE_SENTRY_DSN`,
+`VITE_CLIENT_SECRET`.
+
+## Steps (manual fallback)
 
 ```bash
-# 1) version
-# edit package.json → 0.0.X
-
 npm run test:run
 npm run build
 rm -f com.kpuppy.app_*.ipk
 ares-package dist -o .
 
-# 2) manifest (ipkHash MUST be { "sha256": "..." })
-IPK=com.kpuppy.app_0.0.X_all.ipk
+IPK=com.kpuppy.app_0.1.X_all.ipk
 SHA=$(shasum -a 256 "$IPK" | cut -d' ' -f1)
 # write com.kpuppy.app.manifest.json with version, ipkUrl, ipkHash.sha256
 
-# 3) Homebrew feed — required every release
-# homebrew/apps.json → manifestUrl =
-# https://github.com/darkpal/KPuppy/releases/download/v0.0.X/com.kpuppy.app.manifest.json
-
-git add package.json homebrew/apps.json src tests
-git commit -m "Release v0.0.X …"
-git push darkpal HEAD:main
-
-gh release create v0.0.X "$IPK" com.kpuppy.app.manifest.json \
-  --repo darkpal/KPuppy --target main --title "v0.0.X" --notes "…"
+gh release create v0.1.X "$IPK" com.kpuppy.app.manifest.json \
+  --repo darkpal/KPuppy --target main --title "v0.1.X" --notes "…"
 ```
 
 ## Common failure
@@ -68,14 +75,9 @@ state after reboot. A cold TV reboot may be required after correcting that
 state. Repacking identical content does not address device signature/session
 verification.
 
-## Releases without a GitHub Release (v0.1.9+)
+## History: v0.1.9 – v0.1.11 assets
 
-v0.1.9 through v0.1.11 were published from a session that could not create GitHub
-Releases. Their IPK and manifest live on the `release-assets` branch under
-`v0.1.X/`, and `homebrew/apps.json` points at the raw manifest URL there:
-
-`https://raw.githubusercontent.com/darkpal/KPuppy/release-assets/v0.1.X/com.kpuppy.app.manifest.json`
-
-Push the assets to `release-assets` before `apps.json` on `main` references
-them. A release made with `gh release create` can return to the steps above;
-nothing else depends on that branch.
+Before the release workflow existed, v0.1.9, v0.1.10 and v0.1.11 were served
+from the `release-assets` branch (`v0.1.X/` folders). v0.1.11 was later also
+published as a GitHub Release, and the feed points there again. The branch is
+no longer referenced and can be deleted.
