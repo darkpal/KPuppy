@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo, useCallback } from 'preact/hooks'
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'preact/hooks'
 import { getItems, getFreshItems, getWatching, monthAgoUnix, MovieItem, ItemsParams } from '../api/kinopub'
 import { getLocalSettings } from '../storage'
 import { MovieRow } from '../components/MovieRow'
@@ -328,6 +328,50 @@ export function MainScreen({
     enabled: anyReady
   })
 
+  // Rows whose posters may load: everything down to roughly one screen below
+  // the viewport. Grows only; falls back to "all rows" if nothing is measurable.
+  const [posterRowLimit, setPosterRowLimit] = useState(Math.max(3, initialFocusRow + 2))
+  const focusedRowRef = useRef(focusedRow)
+  focusedRowRef.current = focusedRow
+
+  const measurePosterRowLimit = useCallback(() => {
+    const container = rowsContainerRef.current
+    if (!container) return
+    const height = container.clientHeight
+    let next = Infinity
+    if (height > 0) {
+      const top = container.getBoundingClientRect().top
+      const rowNodes = container.querySelectorAll('[data-row]')
+      next = focusedRowRef.current + 2
+      for (let i = 0; i < rowNodes.length; i++) {
+        if (rowNodes[i].getBoundingClientRect().top - top < height * 2) next = Math.max(next, i + 1)
+      }
+    }
+    setPosterRowLimit(prev => (next > prev ? next : prev))
+  }, [])
+
+  useLayoutEffect(() => {
+    if (anyReady) measurePosterRowLimit()
+  }, [anyReady, rows, focusedRow, measurePosterRowLimit])
+
+  useEffect(() => {
+    const container = rowsContainerRef.current
+    if (!container || !anyReady) return
+    let frame = 0
+    const onScroll = () => {
+      if (frame) return
+      frame = window.requestAnimationFrame(() => {
+        frame = 0
+        measurePosterRowLimit()
+      })
+    }
+    container.addEventListener('scroll', onScroll)
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame)
+      container.removeEventListener('scroll', onScroll)
+    }
+  }, [anyReady, measurePosterRowLimit])
+
   if (!anyReady) {
     return (
       <div class="main-screen">
@@ -358,6 +402,7 @@ export function MainScreen({
               loading={row.loading}
               focusedIndex={rowIndex === focusedRow ? focusedCol : null}
               scrollToFocused={scrollWithFocus && rowIndex === focusedRow}
+              loadImages={rowIndex < posterRowLimit}
               onSelect={(colIndex) => {
                 setScrollWithFocus(false)
                 setFocusedRow(rowIndex)

@@ -118,6 +118,5 @@ html, body {
 }
 
 .kpuppy-wheel-scrolling .movie-card.focused {
-  -webkit-filter: none;
-  filter: none;
+  box-shadow: none;
 }

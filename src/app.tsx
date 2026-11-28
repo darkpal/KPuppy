@@ -170,6 +170,8 @@ export function App() {
   const [initializing, setInitializing] = useState(true)
   const stateRef = useRef(state)
   stateRef.current = state
+  /** Last focus position per screen; see handleFocusChange. */
+  const screenFocusRef = useRef(state.screenFocus)
   const playRequestRef = useRef<symbol | null>(null)
 
   useEffect(() => {
@@ -261,13 +263,10 @@ export function App() {
   }, [])
 
   const handleFocusChange = useCallback((screenId: string, row: number, col: number) => {
-    setState(prev => ({
-      ...prev,
-      screenFocus: {
-        ...prev.screenFocus,
-        [screenId]: { row, col }
-      }
-    }))
+    // Deliberately not React state: this fires on every D-pad step and is only
+    // read when a screen (re)mounts or when saving the native-player return
+    // point. Storing it in state re-rendered the whole app per key press.
+    screenFocusRef.current = { ...screenFocusRef.current, [screenId]: { row, col } }
   }, [])
 
   const handleMenuSelect = useCallback((menuId: string) => {
@@ -583,8 +582,8 @@ export function App() {
           }
         }))
       } else {
-        const { itemId: currentItemId, seriesId, selectedMenuId, screenFocus } = stateRef.current
-        saveReturnTo({ itemId: currentItemId, seriesId, selectedMenuId, screenFocus })
+        const { itemId: currentItemId, seriesId, selectedMenuId } = stateRef.current
+        saveReturnTo({ itemId: currentItemId, seriesId, selectedMenuId, screenFocus: screenFocusRef.current })
         setState(prev => ({
           ...prev,
           returnToItemId: prev.itemId,
@@ -612,6 +611,7 @@ export function App() {
         const savedReturnTo = getReturnTo()
         if (savedReturnTo) {
           clearReturnTo()
+          if (savedReturnTo.screenFocus) screenFocusRef.current = savedReturnTo.screenFocus
         }
         setState(prev => {
           if (savedReturnTo) {
@@ -788,7 +788,7 @@ export function App() {
   const renderBaseScreen = () => {
     switch (state.selectedMenuId) {
       case 'home': {
-        const homeFocus = state.screenFocus['home'] || { row: 0, col: 0 }
+        const homeFocus = screenFocusRef.current['home'] || { row: 0, col: 0 }
         return (
           <MainScreen
             onBack={handleNavigateToMenu}
@@ -802,7 +802,7 @@ export function App() {
         )
       }
       case 'search': {
-        const searchFocus = state.screenFocus['search'] || { row: 0, col: 0 }
+        const searchFocus = screenFocusRef.current['search'] || { row: 0, col: 0 }
         return (
           <SearchScreen
             key={`search-${state.searchInstance}`}
@@ -870,7 +870,7 @@ export function App() {
           />
         )
       case 'livetv': {
-        const livetvFocus = state.screenFocus['livetv'] || { row: 0, col: 0 }
+        const livetvFocus = screenFocusRef.current['livetv'] || { row: 0, col: 0 }
         return (
           <LiveTVScreen
             onNavigateToMenu={handleNavigateToMenu}
@@ -884,7 +884,7 @@ export function App() {
       default: {
         const titleKey = CATEGORY_TITLE_KEYS[state.selectedMenuId]
         const title = titleKey ? t[titleKey] : state.selectedMenuId
-        const categoryFocus = state.screenFocus[state.selectedMenuId] || { row: 0, col: 0 }
+        const categoryFocus = screenFocusRef.current[state.selectedMenuId] || { row: 0, col: 0 }
         return (
           <CategoryScreen
             key={state.selectedMenuId}

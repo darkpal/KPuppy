@@ -5,7 +5,7 @@ for humans and multiple coding agents: read it before profiling or changing a
 performance-sensitive path, and update it when a finding is confirmed, fixed,
 rejected, or superseded.
 
-Last updated: **2026-08-15**, release **v0.1.5**.
+Last updated: **2026-11-28**, test build **v0.1.9** (not yet verified on a TV).
 
 ## 1. Product and platform constraints
 
@@ -73,6 +73,21 @@ not add new lint debt.
 
 ## 4. Implemented optimizations
 
+### v0.1.9 (test build — measured in jsdom / desktop Chromium only, not on a TV)
+
+| Area | Current design | Evidence (proxy) |
+| --- | --- | --- |
+| Card re-rendering | `MovieCard` and `MovieRow` are memoized (`src/utils/memo.ts`); callbacks travel through a ref so parents may keep passing inline closures | Home with 9 rows × 20 cards: one D-pad step re-rendered 180 cards (360 with the App pass below), now 2. `tests/perf/renderCounts.test.tsx` |
+| Focus position | Per-screen focus position lives in a ref in `App`, not in state. It is read when a screen mounts and by `saveReturnTo` | A D-pad step no longer re-renders `App`, `SideMenu` and the whole base screen. jsdom key handling ≈17 ms → ≈2.5 ms on a desktop CPU |
+| Grid windowing | `VirtualGrid` default `renderBuffer` 48 → 24 | 6-column category grid: ≈110 mounted cards → 42 |
+| Poster box | `.movie-card-poster` reserves its 2:3 box with a `padding-top` pseudo-element instead of `aspect-ratio` (Chrome 88+) | On older engines the box had no height until the image loaded; every poster load re-laid out the row/grid |
+| Poster requests | Home rows request posters only for rows within ~2 viewport heights and, inside a row, for visible cards + 6. Limits only grow; unmeasurable layout falls back to "load all". `PosterImage` retry logic is untouched | Home cold start in desktop Chromium: 160 poster elements → 70 |
+| Focus shadow | Focused card uses `box-shadow` instead of `filter: drop-shadow` | Avoids filter re-rasterization per focus move; needs a visual check on a TV |
+
+Device checks still required: D-pad hold through a long home row (posters ahead
+of focus should already be visible), Magic Remote wheel scroll down the home
+screen, History series grid (16:9 thumbnails), fast scroll in a category grid.
+
 ### v0.0.93
 
 | Area | Current design | Expected effect |
@@ -127,33 +142,32 @@ based on likely TV impact.
    catalog and item through cancellation. Verify VOD, native player return, trailers,
    and Live TV on a TV.
 
-2. **Card poster downloads are not truly lazy on Chrome 53.**
-   `PosterImage` retries stalled requests, but its native `loading="lazy"`
-   attribute cannot be trusted on the target browser. A home screen may start
-   many poster downloads and decodes at once. Prefer explicit visible/near-
-   visible source gating or row/card windowing. Preserve retry behavior.
+2. **Home-row posters load by proximity in the test build (v0.1.9).**
+   See section 4. Grids rely on `VirtualGrid` windowing instead. Collection
+   cards and episode cards still use native `loading="lazy"` only.
 
 3. **Quality navigation applies on OK in the test build.**
    The focused option moves without stream reloads. OK or a pointer click applies
    the selection. An automated test covers D-pad navigation, Back, and OK.
 
 4. **Large season screens can mount too many episode images.**
-   `VirtualGrid` defaults to a render buffer of 48 and multiple season grids
-   can coexist. Measure DOM nodes and memory for a long-running series. Options
-   include a smaller buffer for unfocused seasons or mounting only the focused
-   season grid.
+   `VirtualGrid` now defaults to a render buffer of 24 (v0.1.9), but multiple
+   season grids can still coexist. Measure DOM nodes and memory for a
+   long-running series. Options include a smaller buffer for unfocused seasons
+   or mounting only the focused season grid.
 
 ### P1 — meaningful, measure before implementation
 
-1. **Focus and search state are lifted into `App`.** Frequent D-pad or IME
-   updates may reconcile the base layout and menu. Consider keeping transient
-   focus/query state local and persisting it only on leave/select/Back.
+1. **Search state is still lifted into `App`.** Focus position moved to a ref
+   in v0.1.9; `searchState` / `bookmarksState` still call `setState` in `App`
+   on every change (each IME keystroke). Consider the same ref approach.
 2. **Search retains the grid in the test build.**
    Search shows a pending status or a retry action and ignores stale responses.
    An automated test covers grid retention, retry, and out-of-order responses.
    Category still needs a separate review.
-3. **All home rows and cards stay mounted.** Measure DOM count, image requests,
-   and focus-navigation cost before adding vertical/horizontal windowing.
+3. **All home rows and cards stay mounted.** Since v0.1.9 they no longer
+   re-render or fetch posters eagerly, so only DOM size remains. Measure on a
+   TV before adding vertical/horizontal windowing.
 4. **Tokens are parsed from localStorage in API paths.** Consider an in-memory,
    write-through token cache if profiling shows meaningful synchronous storage
    cost during home fan-out.
@@ -172,9 +186,8 @@ based on likely TV impact.
 
 ### P2 — lower expected impact
 
-1. Focused movie cards use CSS `drop-shadow`, which can be expensive on an old
-   GPU. It is disabled during wheel movement; compare the remaining static
-   shadow with a simpler border/box-shadow on the actual TV.
+1. Each movie card renders three rating icons as separate `<img>` elements
+   (480 on a full home screen). A sprite or CSS background would cut DOM size.
 2. Per-title audio preferences (`kpuppy_audio_*`) are not pruned. A capped map
    would prevent slow storage growth over long-lived installations.
 
