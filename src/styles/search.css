@@ -269,3 +269,25 @@
 .search-empty {
   color: #b3b3b3;
 }
+
+.search-updating {
+  flex-shrink: 0;
+  margin-left: 12px;
+  color: #ddd;
+  font-size: 18px;
+}
+
+.search-error {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-bottom: 12px;
+  color: #ddd;
+}
+
+.search-error button {
+  justify-content: center;
+  min-width: 0;
+  margin-left: 16px;
+  color: #fff;
+}

@@ -170,7 +170,9 @@ export function App() {
   const [initializing, setInitializing] = useState(true)
   const stateRef = useRef(state)
   stateRef.current = state
-  const playInFlightRef = useRef(false)
+  /** Last focus position per screen; see handleFocusChange. */
+  const screenFocusRef = useRef(state.screenFocus)
+  const playRequestRef = useRef<symbol | null>(null)
 
   useEffect(() => {
     async function checkAndRefreshToken() {
@@ -261,13 +263,10 @@ export function App() {
   }, [])
 
   const handleFocusChange = useCallback((screenId: string, row: number, col: number) => {
-    setState(prev => ({
-      ...prev,
-      screenFocus: {
-        ...prev.screenFocus,
-        [screenId]: { row, col }
-      }
-    }))
+    // Deliberately not React state: this fires on every D-pad step and is only
+    // read when a screen (re)mounts or when saving the native-player return
+    // point. Storing it in state re-rendered the whole app per key press.
+    screenFocusRef.current = { ...screenFocusRef.current, [screenId]: { row, col } }
   }, [])
 
   const handleMenuSelect = useCallback((menuId: string) => {
@@ -424,6 +423,7 @@ export function App() {
   }, [])
 
   const handleClosePlayer = useCallback(() => {
+    playRequestRef.current = null
     if (stateRef.current.player?.itemId) invalidatePlaybackLists()
     setState(prev => ({ ...prev, player: null, playerPreparing: false }))
   }, [])
@@ -431,8 +431,13 @@ export function App() {
   const handlePlayTrailer = useCallback((url: string, title: string) => {
     // Show the same preparing spinner as VOD so pointer clicks feel acknowledged
     // before the player mounts (live TV / trailers have no async prefetch).
+    if (playRequestRef.current) return
+    const request = Symbol()
+    playRequestRef.current = request
     setState(prev => ({ ...prev, playerPreparing: true, player: null }))
     window.setTimeout(() => {
+      if (playRequestRef.current !== request) return
+      playRequestRef.current = null
       setState(prev => ({
         ...prev,
         playerPreparing: false,
@@ -452,21 +457,12 @@ export function App() {
   }, [])
 
   const handlePlay = useCallback(async (itemId: number, season?: number, episode?: number, options?: { quality?: string; video?: number }) => {
-    if (playInFlightRef.current) return
-    playInFlightRef.current = true
+    if (playRequestRef.current) return
+    const request = Symbol()
+    playRequestRef.current = request
 
     const localSettings = getLocalSettings()
     setState(prev => ({ ...prev, playerPreparing: true }))
-
-    if (localSettings.playerType === 'native') {
-      const { itemId: currentItemId, seriesId, selectedMenuId, screenFocus } = stateRef.current
-      saveReturnTo({ itemId: currentItemId, seriesId, selectedMenuId, screenFocus })
-      setState(prev => ({
-        ...prev,
-        returnToItemId: prev.itemId,
-        returnToSeriesId: prev.seriesId
-      }))
-    }
 
     try {
       const item = await getItem(itemId)
@@ -548,7 +544,7 @@ export function App() {
         streamingType,
         localSettings.playerType === 'builtin' ? { preferClassicHls: true } : undefined
       )
-      if (!streamUrl) return
+      if (!streamUrl || playRequestRef.current !== request) return
 
       const savedAudio = getSavedAudioPreference(itemId)
       const initialAudioIndex = findAudioIndex(audios, savedAudio)
@@ -586,6 +582,13 @@ export function App() {
           }
         }))
       } else {
+        const { itemId: currentItemId, seriesId, selectedMenuId } = stateRef.current
+        saveReturnTo({ itemId: currentItemId, seriesId, selectedMenuId, screenFocus: screenFocusRef.current })
+        setState(prev => ({
+          ...prev,
+          returnToItemId: prev.itemId,
+          returnToSeriesId: prev.seriesId
+        }))
         await launchNativePlayer({
           fullPath: streamUrl,
           fileName: title,
@@ -595,8 +598,10 @@ export function App() {
       }
     } catch {
     } finally {
-      playInFlightRef.current = false
-      setState(prev => (prev.playerPreparing ? { ...prev, playerPreparing: false } : prev))
+      if (playRequestRef.current === request) {
+        playRequestRef.current = null
+        setState(prev => (prev.playerPreparing ? { ...prev, playerPreparing: false } : prev))
+      }
     }
   }, [])
 
@@ -606,6 +611,7 @@ export function App() {
         const savedReturnTo = getReturnTo()
         if (savedReturnTo) {
           clearReturnTo()
+          if (savedReturnTo.screenFocus) screenFocusRef.current = savedReturnTo.screenFocus
         }
         setState(prev => {
           if (savedReturnTo) {
@@ -683,6 +689,21 @@ export function App() {
     return () => document.removeEventListener('keydown', handleKeyDown)
   }, [state.authenticated, state.focusArea, state.menuFocusIndex, state.itemId, state.seriesId, handleMenuSelect, handleBackFromItem, handleBackFromSeries])
 
+  useEffect(() => {
+    if (!state.playerPreparing || state.player) return
+
+    const blockBrowseInput = (event: KeyboardEvent) => {
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.keyCode === KEY_CODES.BACK || event.key === 'Escape') {
+        playRequestRef.current = null
+        setState(prev => ({ ...prev, playerPreparing: false }))
+      }
+    }
+    document.addEventListener('keydown', blockBrowseInput, true)
+    return () => document.removeEventListener('keydown', blockBrowseInput, true)
+  }, [state.playerPreparing, state.player])
+
   if (initializing) {
     return (
       <div style={{
@@ -759,23 +780,15 @@ export function App() {
     )
   }
 
-  if (state.playerPreparing) {
-    return (
-      <div class="player-preparing-overlay player-preparing-overlay-alone" role="status" aria-live="polite">
-        <LoadingState size="lg" message={t.loading} className="loading-container-fullheight" />
-      </div>
-    )
-  }
-
-  const isContentActive = state.focusArea === 'content'
-  const isMenuFocused = state.focusArea === 'menu'
+  const isContentActive = !state.playerPreparing && state.focusArea === 'content'
+  const isMenuFocused = !state.playerPreparing && state.focusArea === 'menu'
   const overlayOpen = Boolean(state.itemId || state.seriesId)
   const baseActive = isContentActive && !overlayOpen
 
   const renderBaseScreen = () => {
     switch (state.selectedMenuId) {
       case 'home': {
-        const homeFocus = state.screenFocus['home'] || { row: 0, col: 0 }
+        const homeFocus = screenFocusRef.current['home'] || { row: 0, col: 0 }
         return (
           <MainScreen
             onBack={handleNavigateToMenu}
@@ -789,7 +802,7 @@ export function App() {
         )
       }
       case 'search': {
-        const searchFocus = state.screenFocus['search'] || { row: 0, col: 0 }
+        const searchFocus = screenFocusRef.current['search'] || { row: 0, col: 0 }
         return (
           <SearchScreen
             key={`search-${state.searchInstance}`}
@@ -857,7 +870,7 @@ export function App() {
           />
         )
       case 'livetv': {
-        const livetvFocus = state.screenFocus['livetv'] || { row: 0, col: 0 }
+        const livetvFocus = screenFocusRef.current['livetv'] || { row: 0, col: 0 }
         return (
           <LiveTVScreen
             onNavigateToMenu={handleNavigateToMenu}
@@ -871,7 +884,7 @@ export function App() {
       default: {
         const titleKey = CATEGORY_TITLE_KEYS[state.selectedMenuId]
         const title = titleKey ? t[titleKey] : state.selectedMenuId
-        const categoryFocus = state.screenFocus[state.selectedMenuId] || { row: 0, col: 0 }
+        const categoryFocus = screenFocusRef.current[state.selectedMenuId] || { row: 0, col: 0 }
         return (
           <CategoryScreen
             key={state.selectedMenuId}
@@ -948,6 +961,11 @@ export function App() {
           {renderOverlay()}
         </div>
       </ScreenManager>
+      {state.playerPreparing && (
+        <div class="player-preparing-overlay" role="status" aria-live="polite">
+          <LoadingState size="lg" message={t.loading} className="loading-container-fullheight" />
+        </div>
+      )}
       <RemoteDebugOverlay />
     </>
   )

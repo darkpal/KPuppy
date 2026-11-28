@@ -166,6 +166,32 @@ describe('PlayerScreen', () => {
       renderWithI18n(<PlayerScreen {...mockProps} files={files} initialQuality="1080p" />)
       expect(screen.getByText('1080p')).toBeDefined()
     })
+
+    it('moves quality focus without reloading and applies the choice on OK', () => {
+      const files = [
+        { quality: '1080p', url: { hls: mockProps.url } },
+        { quality: '720p', url: { hls: 'https://example.com/720p.m3u8' } }
+      ]
+      renderWithI18n(<PlayerScreen {...mockProps} files={files} initialQuality="1080p" />)
+
+      const video = document.querySelector('video')!
+      fireEvent.keyDown(document, { keyCode: 403 })
+      fireEvent.keyDown(document, { keyCode: 40 })
+
+      expect(screen.getByRole('button', { name: '720p' }).classList.contains('quality-focused')).toBe(true)
+      expect(screen.getByRole('button', { name: '1080p', pressed: true })).toBeDefined()
+      expect(video.src).toBe(mockProps.url)
+
+      fireEvent.keyDown(document, { keyCode: 461 })
+      expect(screen.queryByRole('button', { name: '720p' })).toBeNull()
+      expect(video.src).toBe(mockProps.url)
+
+      fireEvent.keyDown(document, { keyCode: 403 })
+      fireEvent.keyDown(document, { keyCode: 40 })
+      fireEvent.keyDown(document, { keyCode: 13 })
+      expect(video.src).toBe(files[1].url.hls)
+      expect(screen.queryByRole('button', { name: '1080p' })).toBeNull()
+    })
   })
 
   describe('audio tracks', () => {

@@ -103,10 +103,6 @@ html, body {
   box-sizing: border-box;
 }
 
-.player-preparing-overlay-alone {
-  background: #141414;
-}
-
 .hide-scrollbar {
   scrollbar-width: none;
 }
@@ -122,6 +118,5 @@ html, body {
 }
 
 .kpuppy-wheel-scrolling .movie-card.focused {
-  -webkit-filter: none;
-  filter: none;
+  box-shadow: none;
 }

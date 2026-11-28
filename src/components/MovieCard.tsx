@@ -1,4 +1,6 @@
+import { useRef } from 'preact/hooks'
 import { MovieItem } from '../api/kinopub'
+import { memo } from '../utils/memo'
 import { useI18n, Language } from '../i18n'
 import { PosterImage } from './PosterImage'
 import imdbIcon from '../assets/imdb.svg'
@@ -20,6 +22,21 @@ interface MovieCardProps {
   onHover?: () => void
   episodeInfo?: EpisodeInfo
   badge?: string
+  /**
+   * When false the poster request is not started yet (the poster box keeps its
+   * size). Used by rows to load only posters near the viewport.
+   */
+  loadImage?: boolean
+}
+
+interface MovieCardViewProps {
+  movie: MovieItem
+  focused: boolean
+  episodeInfo?: EpisodeInfo
+  badge?: string
+  loadImage: boolean
+  /** Latest props of the wrapper; read at event time so closures never go stale. */
+  latest: { current: MovieCardProps }
 }
 
 /**
@@ -47,7 +64,9 @@ function formatRating(value: number): string {
   return n > 0 ? n.toFixed(1) : '—'
 }
 
-export function MovieCard({ movie, focused, onSelect, onHover, episodeInfo, badge }: MovieCardProps) {
+function MovieCardView({ movie, focused, episodeInfo, badge, loadImage, latest }: MovieCardViewProps) {
+  const onHover = () => latest.current.onHover?.()
+  const onSelect = () => latest.current.onSelect?.()
   const { language } = useI18n()
   const title = cardTitleForLanguage(movie.title, language)
   const episodeBadge = badge || (episodeInfo ? `S${episodeInfo.season}E${episodeInfo.episode}` : null)
@@ -63,7 +82,7 @@ export function MovieCard({ movie, focused, onSelect, onHover, episodeInfo, badg
     >
       <div class="movie-card-poster">
         <PosterImage
-          src={imageSrc}
+          src={loadImage ? imageSrc : undefined}
           alt={title}
           class="movie-card-image"
         />
@@ -93,5 +112,32 @@ export function MovieCard({ movie, focused, onSelect, onHover, episodeInfo, badg
         <h3 class="movie-card-title">{title}</h3>
       </div>
     </div>
+  )
+}
+
+const MemoMovieCardView = memo(MovieCardView, (prev, next) =>
+  prev.movie === next.movie &&
+  prev.focused === next.focused &&
+  prev.episodeInfo === next.episodeInfo &&
+  prev.badge === next.badge &&
+  prev.loadImage === next.loadImage
+)
+
+/**
+ * Thin wrapper: the heavy card markup re-renders only when its data or focus
+ * changes. Parents may keep passing inline `onSelect` / `onHover` closures.
+ */
+export function MovieCard(props: MovieCardProps) {
+  const latest = useRef(props)
+  latest.current = props
+  return (
+    <MemoMovieCardView
+      movie={props.movie}
+      focused={props.focused}
+      episodeInfo={props.episodeInfo}
+      badge={props.badge}
+      loadImage={props.loadImage !== false}
+      latest={latest}
+    />
   )
 }

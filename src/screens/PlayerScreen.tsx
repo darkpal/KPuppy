@@ -100,6 +100,7 @@ interface ControlsState {
   selectedAudioIndex: number
   selectedSubtitleIndex: number
   selectedQuality: string | null
+  qualityFocusIndex: number
 }
 
 interface EpisodesPanelFocus {
@@ -191,7 +192,8 @@ export function PlayerScreen({
     activePanel: 'none',
     selectedAudioIndex: Math.max(0, Math.min(initialAudioIndex, Math.max(0, audios.length - 1))),
     selectedSubtitleIndex: -1,
-    selectedQuality: initialQuality || availableQualities[0] || null
+    selectedQuality: initialQuality || availableQualities[0] || null,
+    qualityFocusIndex: 0
   })
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [liveDiagLines, setLiveDiagLines] = useState<string[] | null>(null)
@@ -254,7 +256,8 @@ export function PlayerScreen({
       activePanel: 'none',
       selectedAudioIndex: Math.max(0, Math.min(initialAudioIndex, Math.max(0, audios.length - 1))),
       selectedSubtitleIndex: -1,
-      selectedQuality: initialQuality || availableQualities[0] || null
+      selectedQuality: initialQuality || availableQualities[0] || null,
+      qualityFocusIndex: 0
     }))
     setPrimaryControlsActive(false)
     setPrimaryControlFocus('play')
@@ -647,7 +650,10 @@ export function PlayerScreen({
     if (controls.activePanel === 'none') return
     const list = panelListRef.current
     if (!list) return
-    const selected = list.querySelector('.player-panel-item.selected') as HTMLElement | null
+    const selector = controls.activePanel === 'quality'
+      ? '.player-panel-item.quality-focused'
+      : '.player-panel-item.selected'
+    const selected = list.querySelector<HTMLElement>(selector)
     if (!selected) return
 
     const listRect = list.getBoundingClientRect()
@@ -657,7 +663,7 @@ export function PlayerScreen({
     } else if (itemRect.bottom > listRect.bottom) {
       list.scrollTop += itemRect.bottom - listRect.bottom
     }
-  }, [controls.activePanel, controls.selectedSubtitleIndex, controls.selectedAudioIndex, controls.selectedQuality, episodesFocus])
+  }, [controls.activePanel, controls.selectedSubtitleIndex, controls.selectedAudioIndex, controls.qualityFocusIndex, episodesFocus])
 
   const handleSurfaceClick = useCallback((event: JSX.TargetedMouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement | null
@@ -820,10 +826,11 @@ export function PlayerScreen({
     setControls(prev => ({
       ...prev,
       visible: true,
-      activePanel: prev.activePanel === 'quality' ? 'none' : 'quality'
+      activePanel: prev.activePanel === 'quality' ? 'none' : 'quality',
+      qualityFocusIndex: Math.max(0, availableQualities.indexOf(prev.selectedQuality || ''))
     }))
     showControls()
-  }, [availableQualities.length, showControls, controls.activePanel, flushAudioSelection, flushSubtitleSelection])
+  }, [availableQualities, showControls, controls.activePanel, flushAudioSelection, flushSubtitleSelection])
 
   const openEpisodesPanel = useCallback(() => {
     if (!hasEpisodesPanel) return
@@ -1009,17 +1016,23 @@ export function PlayerScreen({
 
       if (controls.activePanel !== 'none') {
         if (controls.activePanel === 'quality') {
-          const currentIndex = Math.max(0, availableQualities.indexOf(controls.selectedQuality || ''))
+          const currentIndex = controls.qualityFocusIndex
           switch (e.keyCode) {
             case KEY_CODES.UP:
-              if (currentIndex > 0) selectQuality(availableQualities[currentIndex - 1])
+              setControls(prev => ({ ...prev, qualityFocusIndex: Math.max(0, prev.qualityFocusIndex - 1) }))
               e.preventDefault()
               break
             case KEY_CODES.DOWN:
-              if (currentIndex < availableQualities.length - 1) selectQuality(availableQualities[currentIndex + 1])
+              setControls(prev => ({
+                ...prev,
+                qualityFocusIndex: Math.min(availableQualities.length - 1, prev.qualityFocusIndex + 1)
+              }))
               e.preventDefault()
               break
             case KEY_CODES.ENTER:
+              if (availableQualities[currentIndex]) selectQuality(availableQualities[currentIndex])
+              e.preventDefault()
+              break
             case KEY_CODES.BACK:
             case KEY_CODES.RED:
               setControls(prev => ({ ...prev, activePanel: 'none' }))
@@ -1549,11 +1562,12 @@ export function PlayerScreen({
             <div class="player-panel" onClick={(event) => event.stopPropagation()}>
               <h2 class="player-panel-title">{t.quality}</h2>
               <div class="player-panel-list" ref={panelListRef}>
-                {availableQualities.map((q) => (
+                {availableQualities.map((q, index) => (
                   <button
                     type="button"
                     key={q}
-                    class={`player-panel-item ${q === controls.selectedQuality ? 'selected' : ''}`}
+                    class={`player-panel-item ${q === controls.selectedQuality ? 'selected' : ''} ${index === controls.qualityFocusIndex ? 'quality-focused' : ''}`}
+                    aria-pressed={q === controls.selectedQuality}
                     onMouseEnter={() => showControls()}
                     onClick={(event) => {
                       event.stopPropagation()

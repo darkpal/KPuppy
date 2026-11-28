@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, cleanup } from '@testing-library/preact'
+import { render, screen, waitFor, cleanup, fireEvent, act } from '@testing-library/preact'
 import { h } from 'preact'
 import { SearchScreen } from '../../src/screens/SearchScreen'
 import { I18nProvider } from '../../src/i18n/context'
@@ -138,6 +138,42 @@ describe('SearchScreen', () => {
         expect(document.querySelector('.search-screen')).toBeDefined()
       })
     })
+  })
+
+  it('retains the grid during refresh, retries errors, and ignores an older response', async () => {
+    const response = (title: string, id: number): kinopub.ItemsResponse => ({
+      items: [{
+        id, title, type: 'movie', year: 2024, plot: '',
+        posters: { small: '', medium: '', big: '' },
+        rating: 0, imdbRating: 0, kinopoiskRating: 0, ratingPercentage: 0, quality: 0, views: 0
+      }],
+      pagination: { current: 1, total: 1, totalItems: 1, perpage: 48 }
+    })
+    let finishOld!: (value: kinopub.ItemsResponse) => void
+    vi.mocked(kinopub.searchItems)
+      .mockResolvedValueOnce(response('First result', 1))
+      .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
+      .mockRejectedValueOnce(new Error('Network error'))
+      .mockResolvedValueOnce(response('Fresh result', 3))
+
+    renderWithI18n(<SearchScreen {...mockProps} initialQuery="first" />)
+    await screen.findByText('First result')
+    const input = screen.getByRole('textbox')
+    const grid = document.querySelector('.search-results-grid')
+    fireEvent.input(input, { target: { value: 'older' } })
+    await waitFor(() => expect(kinopub.searchItems).toHaveBeenCalledTimes(2))
+    expect(document.querySelector('.search-results-grid')).toBe(grid)
+
+    fireEvent.input(input, { target: { value: 'latest' } })
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    expect(document.querySelector('.search-results-grid')).toBe(grid)
+    expect(screen.queryByText('No results found')).toBeNull()
+    fireEvent.click(retry)
+    await screen.findByText('Fresh result')
+
+    await act(async () => { finishOld(response('Stale result', 2)) })
+    expect(screen.queryByText('Stale result')).toBeNull()
+    expect(screen.getByText('Fresh result')).toBeDefined()
   })
 
   describe('content types filter', () => {

@@ -33,7 +33,10 @@ export function VirtualGrid<T>({
   focusedIndex,
   itemsPerRow,
   itemHeight = 420,
-  renderBuffer = 48,
+  // Items kept mounted above and below the viewport (rounded up to whole rows).
+  // 48 meant ~8 extra rows each way on a 6-column grid: ~110 mounted cards for
+  // ~15 visible ones, all diffed on every focus move.
+  renderBuffer = 24,
   renderItem,
   getItemKey,
   containerClass = 'category-grid',

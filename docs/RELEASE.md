@@ -67,3 +67,10 @@ Developer Mode session on unrooted setups, or Homebrew Channel root/elevation
 state after reboot. A cold TV reboot may be required after correcting that
 state. Repacking identical content does not address device signature/session
 verification.
+
+## Releases without a GitHub Release (v0.1.9)
+
+v0.1.9 was published from a session that could not create GitHub Releases. Its
+IPK and manifest live on the `release-assets` branch under `v0.1.9/`, and
+`homebrew/apps.json` points at the raw manifest URL there. The next release can
+return to the steps above; nothing else depends on that branch.

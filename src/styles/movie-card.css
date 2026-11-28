@@ -14,8 +14,10 @@
 
 .movie-card.focused {
   border-color: #e50914;
-  -webkit-filter: drop-shadow(0 8px 14px rgba(0, 0, 0, 0.55));
-  filter: drop-shadow(0 8px 14px rgba(0, 0, 0, 0.55));
+
+  /* box-shadow, not filter: drop-shadow — the filter forces an offscreen
+     re-rasterization of the whole card on every focus move on old webOS GPUs. */
+  box-shadow: 0 8px 14px rgba(0, 0, 0, 0.55);
   z-index: 10;
   background: #e50914;
 }
@@ -23,14 +25,25 @@
 .movie-card-poster {
   position: relative;
   width: 100%;
-  aspect-ratio: 2 / 3;
   overflow: hidden;
   border-radius: 2px;
   background-color: #1f1f1f;
   flex-shrink: 0;
 }
 
+/* Reserve the 2:3 poster box before the image arrives. `aspect-ratio` needs
+   Chrome 88+, so on older webOS the box had no height until each poster
+   loaded and every load re-laid out the row/grid. */
+.movie-card-poster::before {
+  content: '';
+  display: block;
+  padding-top: 150%;
+}
+
 .movie-card-image {
+  position: absolute;
+  top: 0;
+  left: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
