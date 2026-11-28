@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from 'preact/hooks'
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'preact/hooks'
 import { searchItems, getContentTypes, MovieItem, ContentType } from '../api/kinopub'
 import { getContentTypesCache, saveContentTypesCache } from '../storage'
 import { MovieCard } from '../components/MovieCard'
@@ -48,7 +48,7 @@ interface SearchScreenProps {
   onFocusChange?: (index: number) => void
 }
 
-type FocusArea = 'query' | 'filter' | 'field' | 'results'
+type FocusArea = 'query' | 'filter' | 'field' | 'results' | 'retry'
 type FilterTarget = 'type' | 'field'
 
 const SEARCH_FIELDS: { id: SearchField; labelKey: 'searchFieldAny' | 'searchFieldTitle' | 'searchFieldActor' | 'searchFieldDirector' }[] = [
@@ -98,13 +98,18 @@ export function SearchScreen({
   const [results, setResults] = useState<MovieItem[]>([])
   const [sortMode, setSortMode] = useState<MovieSortMode>('default')
   const [loading, setLoading] = useState(false)
+  const [searchFailed, setSearchFailed] = useState(false)
+  const [retryCount, setRetryCount] = useState(0)
   const [focusArea, setFocusArea] = useState<FocusArea>(resolved.query.trim().length >= 2 ? 'results' : 'query')
   const [resultIndex, setResultIndex] = useState(initialFocusIndex)
   const [hasSearched, setHasSearched] = useState(false)
   /** Pointer hover must not auto-scroll — near the edge it cascades endlessly. */
   const [scrollWithFocus, setScrollWithFocus] = useState(true)
-  const searchTimeoutRef = useRef<number | null>(null)
   const skipDebounceRef = useRef(resolved.query.trim().length >= 2)
+  const retry = useCallback(() => {
+    skipDebounceRef.current = true
+    setRetryCount(count => count + 1)
+  }, [])
   const resultsContainerRef = useRef<HTMLDivElement>(null)
   const queryInputRef = useRef<HTMLInputElement>(null)
   const onStateChangeRef = useRef(onStateChange)
@@ -181,57 +186,46 @@ export function SearchScreen({
     setFocusArea(next)
   }, [])
 
-  const performSearch = useCallback(async (searchQuery: string, type: string | null, field: SearchField) => {
-    if (!searchQuery.trim()) {
+  useLayoutEffect(() => {
+    setSearchFailed(false)
+    if (query.trim().length < 2) {
       setResults([])
       setHasSearched(false)
+      setLoading(false)
       return
     }
 
+    let current = true
     setLoading(true)
-    setHasSearched(true)
-    try {
-      const response = await searchItems({
-        q: searchQuery,
-        perpage: 48,
-        type: type || undefined,
-        field
-      })
-      setResults(response.items)
-      setResultIndex(prev => {
-        if (response.items.length === 0) return 0
-        return Math.min(prev, response.items.length - 1)
-      })
-    } catch (err) {
-      if (import.meta.env.DEV) console.error('Search failed:', err)
-      setResults([])
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    if (searchTimeoutRef.current) {
-      clearTimeout(searchTimeoutRef.current)
-    }
-
-    if (query.trim().length >= 2) {
-      const delay = skipDebounceRef.current ? 0 : 500
-      skipDebounceRef.current = false
-      searchTimeoutRef.current = window.setTimeout(() => {
-        performSearch(query, selectedType, searchField)
-      }, delay)
-    } else {
-      setResults([])
-      setHasSearched(false)
-    }
+    const delay = skipDebounceRef.current ? 0 : 500
+    skipDebounceRef.current = false
+    const timeout = window.setTimeout(async () => {
+      try {
+        const response = await searchItems({
+          q: query,
+          perpage: 48,
+          type: selectedType || undefined,
+          field: searchField
+        })
+        if (!current) return
+        setResults(response.items)
+        setHasSearched(true)
+        setResultIndex(prev => Math.max(0, Math.min(prev, response.items.length - 1)))
+        setFocusArea(prev => prev === 'retry' ? (response.items.length ? 'results' : 'query') : prev)
+      } catch (err) {
+        if (!current) return
+        if (import.meta.env.DEV) console.error('Search failed:', err)
+        setSearchFailed(true)
+      } finally {
+        if (current) setLoading(false)
+      }
+    }, delay)
 
     return () => {
-      if (searchTimeoutRef.current) {
-        clearTimeout(searchTimeoutRef.current)
-      }
+      current = false
+      window.clearTimeout(timeout)
     }
-  }, [query, selectedType, searchField, performSearch])
+  }, [query, selectedType, searchField, retryCount])
 
   const isQueryInputFocused = useCallback(() => {
     return document.activeElement === queryInputRef.current
@@ -301,6 +295,19 @@ export function SearchScreen({
       }
     }
 
+    if (focusArea === 'retry' || (focusArea === 'results' && searchFailed && !displayedResults.length)) {
+      return {
+        onBack: exitDirectlyOnBack ? onBack : () => setFocusArea('query'),
+        onUp: () => setFocusArea('query'),
+        onDown: () => {
+          if (displayedResults.length) setFocusArea('results')
+        },
+        onEnter: () => {
+          if (searchFailed) retry()
+        }
+      }
+    }
+
     if (focusArea === 'query') {
       return {
         onBack: () => {
@@ -325,7 +332,9 @@ export function SearchScreen({
           setActiveFilter('type')
         },
         onDown: () => {
-          if (displayedResults.length > 0) {
+          if (searchFailed) {
+            leaveQueryForNavigation('retry')
+          } else if (displayedResults.length > 0) {
             leaveQueryForNavigation('results')
             setResultIndex(0)
           }
@@ -353,12 +362,12 @@ export function SearchScreen({
           }
         },
         onLeftEdge: onNavigateToMenu,
-        onTopEdge: () => setFocusArea('query')
+        onTopEdge: () => setFocusArea(searchFailed ? 'retry' : 'query')
       }),
       onBack: exitDirectlyOnBack ? onBack : () => setFocusArea('query'),
       ...sortColorHandlers
     }
-  }, [focusArea, displayedResults, resultIndex, resultsPerRow, onBack, onSelectItem, onNavigateToMenu, filterDropdownOpen, filterDropdownIndex, currentDropdownOptions.length, activeFilter, typeOptions, isQueryInputFocused, exitDirectlyOnBack, leaveQueryForNavigation, sortColorHandlers])
+  }, [focusArea, displayedResults, resultIndex, resultsPerRow, onBack, onSelectItem, onNavigateToMenu, filterDropdownOpen, filterDropdownIndex, currentDropdownOptions.length, activeFilter, typeOptions, isQueryInputFocused, exitDirectlyOnBack, leaveQueryForNavigation, sortColorHandlers, searchFailed, retry])
 
   useKeyboardNavigation(handlers, isActive)
 
@@ -424,13 +433,12 @@ export function SearchScreen({
             onInput={(e) => {
               const value = (e.currentTarget as HTMLInputElement).value
               setQuery(value)
-              if (!value) {
-                setResults([])
-                setHasSearched(false)
-              }
             }}
             onFocus={() => setFocusArea('query')}
           />
+          {loading && displayedResults.length > 0 && (
+            <span class="search-updating" role="status">{t.loading}</span>
+          )}
         </div>
         <div class="search-filters">
           {contentTypes.length > 0 && (
@@ -488,7 +496,7 @@ export function SearchScreen({
             )}
           </div>
         </div>
-        {!loading && displayedResults.length > 0 && (
+        {displayedResults.length > 0 && (
           <div class="collections-toolbar collections-toolbar--inline search-sort">
             <span class="collections-sort-label">{t.sort}</span>
             <button
@@ -511,18 +519,30 @@ export function SearchScreen({
         )}
       </div>
 
+      {searchFailed && (
+        <div class="search-error">
+          <span role="status">{t.errorLoading}</span>
+          <button
+            type="button"
+            class={`search-filter-button ${focusArea === 'retry' || (focusArea === 'results' && !displayedResults.length) ? 'focused' : ''}`}
+            onClick={retry}
+          >
+            {t.retry}
+          </button>
+        </div>
+      )}
       <div class="search-results" ref={resultsContainerRef}>
-        {loading && (
+        {loading && displayedResults.length === 0 && (
           <LoadingState />
         )}
 
-        {!loading && hasSearched && results.length === 0 && (
+        {!loading && !searchFailed && hasSearched && results.length === 0 && (
           <div class="search-empty">
             <span>{t.searchNoResults}</span>
           </div>
         )}
 
-        {!loading && displayedResults.length > 0 && (
+        {displayedResults.length > 0 && (
           <div
             class="search-results-grid"
             style={{ '--card-width': `${cardWidth > 0 ? cardWidth : 240}px` } as Record<string, string>}
@@ -548,7 +568,7 @@ export function SearchScreen({
           </div>
         )}
 
-        {!loading && !hasSearched && (
+        {!loading && !searchFailed && !hasSearched && (
           <div class="search-hint">
             <span>{t.searchHint}</span>
           </div>
