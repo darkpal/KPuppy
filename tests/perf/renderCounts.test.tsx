@@ -127,25 +127,34 @@ describe('render work per remote key press', () => {
     expect(document.querySelectorAll('.movie-card-image').length).toBe(3)
   })
 
-  it('limits poster requests in a long row to the visible cards plus a look-ahead', async () => {
+  it('mounts only the cards near the visible part of a long row', async () => {
     const movies = Array.from({ length: 40 }, (_, i) => movie(i + 1))
     const offsetLeft = vi.spyOn(HTMLElement.prototype, 'offsetLeft', 'get').mockImplementation(function (this: HTMLElement) {
       const parent = this.parentElement
       return parent ? Array.prototype.indexOf.call(parent.children, this) * 262 : 0
     })
     const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1700)
+    const titles = () => Array.from(document.querySelectorAll('.movie-card-title')).map(node => node.textContent)
     try {
       const view = render(withI18n(<MovieRow title="Row" movies={movies} focusedIndex={0} />))
-      // Initial allowance before the row is measured (7 visible + 6 ahead = 13 fits inside it).
-      await waitFor(() => expect(document.querySelectorAll('.movie-card-image').length).toBe(14))
+      // ceil(1700 / 262) = 7 visible + 6 ahead, rounded up to an even end
+      await waitFor(() => expect(document.querySelectorAll('.movie-card').length).toBe(14))
+      expect(titles()[0]).toBe('Movie 1')
+      const spacers = document.querySelectorAll<HTMLElement>('.movie-grid-spacer')
+      expect(spacers[0].style.width).toBe('0px')
+      expect(spacers[1].style.width).toBe(`${26 * 262}px`)
 
-      // Focus far to the right before any scroll event: its poster and the look-ahead must load.
+      // Focus far to the right before the row scrolled: that card must be mounted and focused.
       view.rerender(withI18n(<MovieRow title="Row" movies={movies} focusedIndex={20} />))
-      await waitFor(() => expect(document.querySelectorAll('.movie-card-image').length).toBe(27))
+      await waitFor(() => expect(document.querySelector('.movie-card.focused .movie-card-title')?.textContent).toBe('Movie 21'))
 
-      // Never shrinks once loaded.
-      view.rerender(withI18n(<MovieRow title="Row" movies={movies} focusedIndex={0} />))
-      expect(document.querySelectorAll('.movie-card-image').length).toBe(27)
+      // Once the row has scrolled there, the cards left behind are released.
+      const grid = document.querySelector('.movie-grid') as HTMLElement
+      grid.scrollLeft = 20 * 262 - 700
+      fireEvent.scroll(grid)
+      await waitFor(() => expect(titles()[0]).toBe('Movie 13'))
+      expect(document.querySelector('.movie-card.focused .movie-card-title')?.textContent).toBe('Movie 21')
+      expect(document.querySelectorAll<HTMLElement>('.movie-grid-spacer')[0].style.width).toBe(`${12 * 262}px`)
     } finally {
       offsetLeft.mockRestore()
       clientWidth.mockRestore()

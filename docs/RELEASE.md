@@ -68,9 +68,14 @@ state after reboot. A cold TV reboot may be required after correcting that
 state. Repacking identical content does not address device signature/session
 verification.
 
-## Releases without a GitHub Release (v0.1.9)
+## Releases without a GitHub Release (v0.1.9+)
 
-v0.1.9 was published from a session that could not create GitHub Releases. Its
-IPK and manifest live on the `release-assets` branch under `v0.1.9/`, and
-`homebrew/apps.json` points at the raw manifest URL there. The next release can
-return to the steps above; nothing else depends on that branch.
+v0.1.9 and v0.1.10 were published from a session that could not create GitHub
+Releases. Their IPK and manifest live on the `release-assets` branch under
+`v0.1.X/`, and `homebrew/apps.json` points at the raw manifest URL there:
+
+`https://raw.githubusercontent.com/darkpal/KPuppy/release-assets/v0.1.X/com.kpuppy.app.manifest.json`
+
+Push the assets to `release-assets` before `apps.json` on `main` references
+them. A release made with `gh release create` can return to the steps above;
+nothing else depends on that branch.

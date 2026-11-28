@@ -319,7 +319,8 @@ export function MainScreen({
     focusedIndex: focusedRow,
     itemSelector: '[data-row]',
     itemCount: anyReady ? rows.length : 0,
-    enabled: scrollWithFocus && anyReady
+    enabled: scrollWithFocus && anyReady,
+    smooth: true
   })
 
   useWheelScroll({
@@ -394,30 +395,32 @@ export function MainScreen({
   return (
     <div class="main-screen">
       <div class="rows-container" ref={rowsContainerRef}>
-        {rows.map((row, rowIndex) => (
-          <div key={row.id} data-row={rowIndex}>
-            <MovieRow
-              title={t[row.titleKey]}
-              movies={row.items}
-              loading={row.loading}
-              focusedIndex={rowIndex === focusedRow ? focusedCol : null}
-              scrollToFocused={scrollWithFocus && rowIndex === focusedRow}
-              loadImages={rowIndex < posterRowLimit}
-              onSelect={(colIndex) => {
-                setScrollWithFocus(false)
-                setFocusedRow(rowIndex)
-                setFocusedCol(colIndex)
-              }}
-              onActivate={(colIndex) => {
-                setScrollWithFocus(false)
-                setFocusedRow(rowIndex)
-                setFocusedCol(colIndex)
-                const movie = row.items[colIndex]
-                if (movie) onSelectItem(movie.id, movie)
-              }}
-            />
-          </div>
-        ))}
+        <div class="rows-track">
+          {rows.map((row, rowIndex) => (
+            <div key={row.id} data-row={rowIndex}>
+              <MovieRow
+                title={t[row.titleKey]}
+                movies={row.items}
+                loading={row.loading}
+                focusedIndex={rowIndex === focusedRow ? focusedCol : null}
+                scrollToFocused={scrollWithFocus && rowIndex === focusedRow}
+                loadImages={rowIndex < posterRowLimit}
+                onSelect={(colIndex) => {
+                  setScrollWithFocus(false)
+                  setFocusedRow(rowIndex)
+                  setFocusedCol(colIndex)
+                }}
+                onActivate={(colIndex) => {
+                  setScrollWithFocus(false)
+                  setFocusedRow(rowIndex)
+                  setFocusedCol(colIndex)
+                  const movie = row.items[colIndex]
+                  if (movie) onSelectItem(movie.id, movie)
+                }}
+              />
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   )

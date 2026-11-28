@@ -5,7 +5,7 @@ for humans and multiple coding agents: read it before profiling or changing a
 performance-sensitive path, and update it when a finding is confirmed, fixed,
 rejected, or superseded.
 
-Last updated: **2026-11-28**, release **v0.1.9** (not yet verified on a TV).
+Last updated: **2026-11-28**, release **v0.1.10**.
 
 ## 1. Product and platform constraints
 
@@ -73,6 +73,25 @@ not add new lint debt.
 
 ## 4. Implemented optimizations
 
+### v0.1.10 (follow-up to TV feedback on v0.1.9; proxies from desktop Chromium)
+
+TV feedback on v0.1.9: nothing broke, but home-shelf scrolling still felt like
+~24 fps, the home screen was slower than the (windowed) Movies grid, and Down
+jumped to the 4th card of the next shelf.
+
+| Area | Current design | Evidence (proxy) |
+| --- | --- | --- |
+| Scroll layers | Shelf content (`.movie-grid-track`) and the home page content (`.rows-track`) are separate compositor layers (`will-change: transform`) | Changing `scrollLeft`/`scrollTop` moves a rasterized layer instead of repainting and rescaling every visible poster per frame. Not measurable off-device |
+| D-pad scrolling | `useScrollToFocused({ smooth: true })` glides to the focused card over 140 ms (rAF, ease-out) on home shelves and between shelves. First positioning and jumps > 1.5 viewports still snap; a wheel event cancels it | Previously each step was an instant 262 px jump |
+| Shelf windowing | `MovieRow` mounts only the visible cards + 6 ahead / 4 behind, with spacer elements for the rest; falls back to mounting everything when unmeasurable | Cold home: 160 mounted cards → 112. A shelf scrolled through 3 pages keeps 18 cards instead of 60 |
+| Parked cursor | `src/utils/pointerActivity.ts`: `MovieCard` ignores `mouseenter` after a key press until the cursor really moves (or a wheel gesture) | Reproduced in Chromium: with the cursor parked mid-screen, Down focused the card under it (4th of the next shelf) on every shelf; now stays in column 1 |
+
+Device checks: is shelf scrolling smooth (60 fps feel) with D-pad and wheel; any
+blank/late tiles while holding Right; GPU memory symptoms (flicker, missing
+posters) after browsing many shelves; hover still follows a moving cursor.
+If compositor layers cost too much memory on a given TV, remove `will-change`
+from `.rows-track` first and keep it on `.movie-grid-track`.
+
 ### v0.1.9 (measured in jsdom / desktop Chromium only, not on a TV)
 
 | Area | Current design | Evidence (proxy) |
@@ -81,7 +100,7 @@ not add new lint debt.
 | Focus position | Per-screen focus position lives in a ref in `App`, not in state. It is read when a screen mounts and by `saveReturnTo` | A D-pad step no longer re-renders `App`, `SideMenu` and the whole base screen. jsdom key handling ≈17 ms → ≈2.5 ms on a desktop CPU |
 | Grid windowing | `VirtualGrid` default `renderBuffer` 48 → 24 | 6-column category grid: ≈110 mounted cards → 42 |
 | Poster box | `.movie-card-poster` reserves its 2:3 box with a `padding-top` pseudo-element instead of `aspect-ratio` (Chrome 88+) | On older engines the box had no height until the image loaded; every poster load re-laid out the row/grid |
-| Poster requests | Home rows request posters only for rows within ~2 viewport heights and, inside a row, for visible cards + 6. Limits only grow; unmeasurable layout falls back to "load all". `PosterImage` retry logic is untouched | Home cold start in desktop Chromium: 160 poster elements → 70 |
+| Poster requests | Home rows request posters only for rows within ~2 viewport heights (the row limit only grows). Inside a row see shelf windowing in v0.1.10. `PosterImage` retry logic is untouched | Home cold start in desktop Chromium: 160 poster elements → 70 |
 | Focus shadow | Focused card uses `box-shadow` instead of `filter: drop-shadow` | Avoids filter re-rasterization per focus move; needs a visual check on a TV |
 
 Device checks still required: D-pad hold through a long home row (posters ahead
@@ -142,7 +161,7 @@ based on likely TV impact.
    catalog and item through cancellation. Verify VOD, native player return, trailers,
    and Live TV on a TV.
 
-2. **Home-row posters load by proximity in the test build (v0.1.9).**
+2. **Home shelves are windowed (v0.1.10) and far rows defer posters (v0.1.9).**
    See section 4. Grids rely on `VirtualGrid` windowing instead. Collection
    cards and episode cards still use native `loading="lazy"` only.
 
@@ -165,9 +184,9 @@ based on likely TV impact.
    Search shows a pending status or a retry action and ignores stale responses.
    An automated test covers grid retention, retry, and out-of-order responses.
    Category still needs a separate review.
-3. **All home rows and cards stay mounted.** Since v0.1.9 they no longer
-   re-render or fetch posters eagerly, so only DOM size remains. Measure on a
-   TV before adding vertical/horizontal windowing.
+3. **All home rows stay mounted.** Cards inside a shelf are windowed since
+   v0.1.10; whole shelves far from the viewport are still mounted. Unmount
+   far shelves only if a TV measurement shows it matters.
 4. **Tokens are parsed from localStorage in API paths.** Consider an in-memory,
    write-through token cache if profiling shows meaningful synchronous storage
    cost during home fan-out.

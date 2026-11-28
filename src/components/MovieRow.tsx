@@ -42,25 +42,67 @@ interface MovieRowViewProps {
   latest: { current: MovieRowProps }
 }
 
-/** Posters requested beyond the last visible card, so D-pad steps find them ready. */
-const POSTER_AHEAD = 6
+/** Cards kept mounted beyond the visible ones, so D-pad steps find them ready. */
+const WINDOW_AHEAD = 6
+const WINDOW_BEHIND = 4
+
+interface CardWindow {
+  start: number
+  end: number
+  /** Distance between two neighbouring cards in px. */
+  step: number
+}
+
+/** Shelf cards have one fixed size, so the last measurement seeds new rows. */
+let knownStep = 0
+
+function measureStep(track: Element | null | undefined): number {
+  if (!track) return 0
+  const cards = track.querySelectorAll('.movie-card')
+  if (cards.length < 2) return 0
+  const step = (cards[1] as HTMLElement).offsetLeft - (cards[0] as HTMLElement).offsetLeft
+  return step > 0 ? step : 0
+}
 
 /**
- * How many leading cards may request their poster. Chrome 53 ignores
- * `loading="lazy"`, so without this a home screen starts every poster download
- * and decode at once. The limit only grows (a loaded poster is never dropped)
- * and falls back to "load everything" whenever the row cannot be measured.
+ * Which cards of a shelf are mounted. A long shelf (it grows by 20 cards per
+ * page) used to keep every card, poster and compositor tile alive; the home
+ * screen therefore got slower the more the user browsed, unlike the already
+ * windowed category grid. Returns null ("mount everything") whenever the row
+ * cannot be measured, which is also what tests in jsdom get.
  */
-function measurePosterLimit(grid: HTMLElement | null, focusedIndex: number | null): number {
-  if (!grid) return Infinity
-  const first = grid.children[0] as HTMLElement | undefined
-  const second = grid.children[1] as HTMLElement | undefined
-  if (!first || !second) return Infinity
-  const step = second.offsetLeft - first.offsetLeft
+function computeWindow(
+  grid: HTMLElement | null,
+  count: number,
+  focusedIndex: number | null,
+  current: CardWindow | null
+): CardWindow | null {
+  if (!grid) return null
+  // Card size is fixed, so measure once per row instead of on every scroll frame.
+  const step = current?.step || measureStep(grid.firstElementChild) || knownStep
   const width = grid.clientWidth
-  if (!(step > 0) || !(width > 0)) return Infinity
-  const lastVisible = Math.ceil((grid.scrollLeft + width) / step)
-  return Math.max(lastVisible, (focusedIndex ?? 0) + 1) + POSTER_AHEAD
+  if (!(step > 0) || !(width > 0)) return null
+  knownStep = step
+  let start = Math.max(0, Math.floor(grid.scrollLeft / step) - WINDOW_BEHIND)
+  let end = Math.min(count, Math.ceil((grid.scrollLeft + width) / step) + WINDOW_AHEAD)
+  // The focused card must exist for scroll-into-view even before the row scrolled to it.
+  if (focusedIndex !== null) {
+    start = Math.min(start, Math.max(0, focusedIndex - 2))
+    end = Math.max(end, Math.min(count, focusedIndex + 3))
+  }
+  // Move the window in steps of two cards to halve mount/unmount churn.
+  start -= start % 2
+  end = Math.min(count, end + (end % 2))
+  if (current && current.start === start && current.end === end && current.step === step) return current
+  return { start, end, step }
+}
+
+function initialWindow(count: number, focusedIndex: number | null): CardWindow | null {
+  if (!(knownStep > 0)) return null
+  const visible = Math.ceil(1920 / knownStep)
+  const start = focusedIndex !== null ? Math.max(0, focusedIndex - visible) : 0
+  const end = Math.min(count, (focusedIndex ?? 0) + visible + WINDOW_AHEAD)
+  return { start: start - (start % 2), end, step: knownStep }
 }
 
 function MovieRowView({
@@ -73,14 +115,20 @@ function MovieRowView({
   latest
 }: MovieRowViewProps) {
   const gridRef = useRef<HTMLDivElement>(null)
-  const [posterLimit, setPosterLimit] = useState(POSTER_AHEAD + 8)
+  const [cardWindow, setCardWindow] = useState<CardWindow | null>(() => initialWindow(movies.length, focusedIndex))
   const focusedIndexRef = useRef(focusedIndex)
   focusedIndexRef.current = focusedIndex
+  const countRef = useRef(movies.length)
+  countRef.current = movies.length
+
+  const windowStart = cardWindow ? Math.min(cardWindow.start, movies.length) : 0
+  const windowEnd = cardWindow ? Math.min(Math.max(cardWindow.end, windowStart), movies.length) : movies.length
+  const windowStartRef = useRef(windowStart)
+  windowStartRef.current = windowStart
 
   useLayoutEffect(() => {
     if (loading) return
-    const next = measurePosterLimit(gridRef.current, focusedIndex)
-    setPosterLimit(prev => (next > prev ? next : prev))
+    setCardWindow(prev => computeWindow(gridRef.current, movies.length, focusedIndex, prev))
   }, [loading, movies.length, focusedIndex])
 
   useEffect(() => {
@@ -89,8 +137,7 @@ function MovieRowView({
     let frame = 0
     const sync = () => {
       frame = 0
-      const next = measurePosterLimit(grid, focusedIndexRef.current)
-      setPosterLimit(prev => (next > prev ? next : prev))
+      setCardWindow(prev => computeWindow(grid, countRef.current, focusedIndexRef.current, prev))
     }
     const onScroll = () => {
       if (!frame) frame = window.requestAnimationFrame(sync)
@@ -107,10 +154,14 @@ function MovieRowView({
   useScrollToFocused({
     containerRef: gridRef,
     focusedIndex,
-    itemSelector: ':scope > *',
+    itemSelector: '.movie-grid-track > *',
+    // Track children are [leading spacer, mounted cards..., trailing spacer].
+    getItem: (container, index) =>
+      (container.firstElementChild?.children[index - windowStartRef.current + 1] as HTMLElement | undefined) || null,
     direction: 'horizontal',
     itemCount: movies.length,
-    enabled: scrollToFocused
+    enabled: scrollToFocused,
+    smooth: true
   })
 
   useWheelScroll({
@@ -137,17 +188,28 @@ function MovieRowView({
     <div class="movie-row">
       <h2 class="row-title">{title}</h2>
       <div class="movie-grid" ref={gridRef}>
-        {movies.map((movie, index) => (
-          <MovieCard
-            key={movie.id}
-            movie={movie}
-            focused={index === focusedIndex}
-            onHover={() => latest.current.onSelect?.(index)}
-            onSelect={() => (latest.current.onActivate || latest.current.onSelect)?.(index)}
-            episodeInfo={movie.episodeInfo}
-            loadImage={loadImages && index < posterLimit}
+        {/* Own compositor layer: scrolling moves it instead of repainting posters. */}
+        <div class="movie-grid-track">
+          <div class="movie-grid-spacer" style={{ width: `${windowStart * (cardWindow?.step || 0)}px` }} />
+          {movies.slice(windowStart, windowEnd).map((movie, offset) => {
+            const index = windowStart + offset
+            return (
+              <MovieCard
+                key={movie.id}
+                movie={movie}
+                focused={index === focusedIndex}
+                onHover={() => latest.current.onSelect?.(index)}
+                onSelect={() => (latest.current.onActivate || latest.current.onSelect)?.(index)}
+                episodeInfo={movie.episodeInfo}
+                loadImage={loadImages}
+              />
+            )
+          })}
+          <div
+            class="movie-grid-spacer"
+            style={{ width: `${Math.max(0, movies.length - windowEnd) * (cardWindow?.step || 0)}px` }}
           />
-        ))}
+        </div>
       </div>
     </div>
   )
