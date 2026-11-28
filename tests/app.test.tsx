@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/preact'
+import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/preact'
 import { h } from 'preact'
 import { App } from '../src/app'
 import { I18nProvider } from '../src/i18n/context'
@@ -446,7 +446,7 @@ describe('App Navigation', () => {
       })
     })
 
-    it('keeps the base MainScreen mounted under the item overlay', async () => {
+    it('keeps the catalog and item mounted while preparing playback and after cancellation', async () => {
       const movie = {
         id: 42,
         title: 'Keepalive Movie',
@@ -471,7 +471,12 @@ describe('App Navigation', () => {
         items: [],
         pagination: { current: 1, total: 0, totalItems: 0, perpage: 20 }
       })
-      vi.mocked(kinopub.getItem).mockImplementation(() => new Promise(() => {}))
+      let finishPlaybackRequest!: () => void
+      vi.mocked(kinopub.getItem)
+        .mockImplementationOnce(() => new Promise(() => {}))
+        .mockImplementationOnce(() => new Promise((_, reject) => {
+          finishPlaybackRequest = () => reject(new Error('Late playback response'))
+        }))
 
       renderApp()
 
@@ -488,6 +493,19 @@ describe('App Navigation', () => {
         expect(document.querySelector('.screen-overlay .item-screen')).not.toBeNull()
         expect(document.querySelector('.main-screen')).not.toBeNull()
       })
+
+      const catalog = document.querySelector('.main-screen')
+      const item = document.querySelector('.item-screen')
+      fireEvent.click(item!.querySelector('.item-button-primary')!)
+      expect(document.querySelector('.player-preparing-overlay')).not.toBeNull()
+      expect(document.querySelector('.main-screen')).toBe(catalog)
+      expect(document.querySelector('.item-screen')).toBe(item)
+
+      fireEvent.keyDown(document, { keyCode: 461 })
+      expect(document.querySelector('.player-preparing-overlay')).toBeNull()
+      expect(document.querySelector('.item-screen')).toBe(item)
+      await act(async () => { finishPlaybackRequest() })
+      expect(document.querySelector('.player-screen')).toBeNull()
     })
   })
 
