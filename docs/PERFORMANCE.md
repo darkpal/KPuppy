@@ -5,7 +5,7 @@ for humans and multiple coding agents: read it before profiling or changing a
 performance-sensitive path, and update it when a finding is confirmed, fixed,
 rejected, or superseded.
 
-Last updated: **2026-11-28**, release **v0.1.11**.
+Last updated: **2026-11-28**, release **v0.1.12**.
 
 ## 1. Product and platform constraints
 
@@ -72,6 +72,13 @@ Collections/History. There are also two existing `no-explicit-any` warnings in
 not add new lint debt.
 
 ## 4. Implemented optimizations
+
+### v0.1.12
+
+No performance change. Ships the shelf-end fix for the fixed focus slot (#12):
+the last card of an overflowing home shelf now reaches the slot instead of
+drifting to the right edge. Verified in desktop Chromium only; check the end
+of a home shelf on a TV.
 
 ### v0.1.11
 
