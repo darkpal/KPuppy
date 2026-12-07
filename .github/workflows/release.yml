@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - package.json
+      - homebrew/apps.json
       - .github/workflows/release.yml
   workflow_dispatch:
 
@@ -42,6 +43,20 @@ jobs:
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Check Homebrew feed version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          node --input-type=commonjs <<'NODE'
+          const { packages } = require('./homebrew/apps.json')
+          const app = packages.find(entry => entry.id === 'com.kpuppy.app')
+          const expected = `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/v${process.env.VERSION}/com.kpuppy.app.manifest.json`
+          if (app?.manifestUrl !== expected) {
+            console.error(`Expected homebrew/apps.json to reference ${expected}`)
+            process.exit(1)
+          }
+          NODE
 
       - name: Install dependencies
         if: steps.version.outputs.exists == 'false'
