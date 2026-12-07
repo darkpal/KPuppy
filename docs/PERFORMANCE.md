@@ -83,7 +83,8 @@ Not a performance change, recorded here because it touches the same scroll
 path: home shelves now use a fixed focus slot (`anchorOffset` in
 `useScrollToFocused`, `FOCUS_SLOT_OFFSET` in `MovieRow`) instead of centering
 the focused card, so Up/Down move straight down while each shelf keeps its own
-position. To restore centering, drop the `anchorOffset` argument in `MovieRow`.
+position. Overflowing shelves reserve trailing space so their final card can also reach
+the slot. Short shelves keep their original width. To restore centering, drop the `anchorOffset` argument in `MovieRow`.
 
 ### v0.1.10 (follow-up to TV feedback on v0.1.9; proxies from desktop Chromium)
 
