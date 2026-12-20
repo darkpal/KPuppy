@@ -26,3 +26,11 @@ Project-wide performance rules:
 - When a performance change lands, update the status and evidence in
   `docs/PERFORMANCE.md` in the same commit.
 
+Native app:
+
+- `native/` holds KPuppy Native, a separate application with its own id,
+  version and releases. Its specification is
+  [`native/SPEC.md`](native/SPEC.md); read it in full before working there.
+- Work on the native app must not change the web app (`src/`, `tests/`,
+  root configuration, the web release workflow), and vice versa.
+
