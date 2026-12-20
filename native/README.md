@@ -179,7 +179,7 @@ without the owner. It is in `src/control.rs`, behind the Cargo feature
 | --- | --- |
 | `PING` | `{"ok":true}` (works before pairing) |
 | `PAIR <code>` | pairs this connection |
-| `INFO` | app, version, package version, build, device, drawable size, refresh rate |
+| `INFO` | app, version, package version, build, device, data folder, drawable size, refresh rate |
 | `PRESS <button>` | acts like a remote key: `Up Down Left Right Ok Back Exit Red Green Yellow Blue` |
 | `SCREEN probe\|diagnostics\|report` | opens that screen (`report` builds a new report) |
 | `SNAPSHOT` | the next frame as PNG in base64, read from the GL back buffer |

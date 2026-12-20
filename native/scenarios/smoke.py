@@ -110,6 +110,7 @@ def run(args):
             info["kind"] == "test" and info["version"].endswith("-test") and patch >= 9000,
             "version {}, package {}".format(info["version"], info["package_version"]),
         )
+        print("  journal and control-code folder: {}".format(info.get("journal")))
         s.check("player state answered", control.player().get("player", "missing") is None, "no player before stage 3")
         tree = s.wait_screen("probe")
         s.check("starts on the probe screen", tree["stack"] == ["probe"], "stack {}".format(tree["stack"]))

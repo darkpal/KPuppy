@@ -886,11 +886,12 @@ mod test_build {
     fn info(view: &ui::View, frame: &FrameInfo) -> String {
         format!(
             "{{\"ok\":true,\"channel\":\"{}/1\",\"app\":\"{APP_ID}\",\"version\":\"{}\",\"package_version\":\"{PACKAGE_VERSION}\",\
-             \"kind\":\"test\",\"meta\":\"{}\",\"device\":\"{}\",\"drawable\":[{},{}],\"refresh_hz\":{}}}",
+             \"kind\":\"test\",\"meta\":\"{}\",\"device\":\"{}\",\"journal\":\"{}\",\"drawable\":[{},{}],\"refresh_hz\":{}}}",
             control::MARKER,
             version_label(),
             json_escape(&view.meta),
             json_escape(&view.device),
+            json_escape(&view.journal_place),
             frame.draw_w,
             frame.draw_h,
             frame.refresh_hz
