@@ -1,0 +1,13 @@
+{
+  "name": "kpuppy-report-relay",
+  "private": true,
+  "type": "module",
+  "description": "Relay that files KPuppy Native reports as issues in a private GitHub repository",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test test/relay.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

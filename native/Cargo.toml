@@ -1,0 +1,20 @@
+[package]
+name = "kpuppy-native"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+description = "Native (non-browser) KPuppy client for LG webOS TVs"
+license = "MIT"
+publish = false
+
+[dependencies]
+fontdue = "0.9"
+glow = "0.18"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

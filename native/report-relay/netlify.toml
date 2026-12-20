@@ -1,0 +1,6 @@
+# Netlify site for the report relay. Base directory: native/report-relay.
+[build]
+  publish = "public"
+
+[functions]
+  directory = "netlify/functions"

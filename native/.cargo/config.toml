@@ -1,0 +1,4 @@
+# Cross-linking for LG webOS (ARMv7, soft-float ABI, glibc 2.12 sysroot).
+# scripts/build-webos.sh passes --sysroot via RUSTFLAGS.
+[target.armv7-unknown-linux-gnueabi]
+linker = "arm-linux-gnueabi-gcc"

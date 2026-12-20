@@ -1,0 +1,11 @@
+{
+  "id": "com.kpuppy.native",
+  "version": "0.0.0-placeholder",
+  "vendor": "KPuppy",
+  "type": "native",
+  "main": "kpuppy-native",
+  "title": "KPuppy Native",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "bgColor": "#141414"
+}

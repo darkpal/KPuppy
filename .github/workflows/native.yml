@@ -1,0 +1,53 @@
+name: Native
+
+# Tests and builds KPuppy Native (native/) and keeps the IPK as a workflow
+# artifact. Runs only for changes in native/ or in this file; the web app's
+# release workflow is separate and unaffected. Publishing native releases is
+# stage 6 of native/SPEC.md.
+on:
+  push:
+    branches: [main]
+    paths:
+      - native/**
+      - .github/workflows/native.yml
+  pull_request:
+    paths:
+      - native/**
+      - .github/workflows/native.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the ARM cross linker
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi
+
+      - name: Install the pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Test the app
+        run: cargo test --locked
+
+      - name: Test the report relay
+        working-directory: native/report-relay
+        run: npm test
+
+      - name: Build the IPK
+        run: ./scripts/build-webos.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kpuppy-native-ipk
+          path: |
+            native/dist/*.ipk
+            native/dist/*.manifest.json
+          if-no-files-found: error

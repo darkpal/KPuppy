@@ -1,0 +1,722 @@
+//! KPuppy Native, stage 0: shows that a Rust + SDL2 + OpenGL ES 2 program
+//! runs on the TV, puts remote-control codes, the pointer position and
+//! platform facts on screen, and keeps a crash-proof journal that the
+//! diagnostics screen turns into a report (see native/SPEC.md).
+
+mod app;
+mod atlas;
+mod compat;
+mod fonts;
+mod gfx;
+mod input;
+mod journal;
+mod probe;
+mod report;
+mod sdl;
+mod stats;
+mod text;
+mod ui;
+
+use std::ffi::{CStr, c_void};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use app::{App, ReportView, Screen};
+use sdl::{Sdl, gl_attr};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const APP_ID: &str = report::APP_ID;
+
+static START: OnceLock<Instant> = OnceLock::new();
+/// Where the journal file lives, for the panic hook and fatal errors.
+static JOURNAL_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+fn uptime_ms() -> u64 {
+    START.get().map_or(0, |s| s.elapsed().as_millis() as u64)
+}
+
+struct Args {
+    fullscreen: bool,
+    size: Option<(i32, i32)>,
+    /// Exit after this many frames (screenshots and smoke tests).
+    frames: Option<u64>,
+    /// webOS passes a launch JSON object as argv[1].
+    launch_params: Option<String>,
+    vsync: bool,
+}
+
+impl Args {
+    fn parse(args: impl Iterator<Item = String>) -> Args {
+        let mut out =
+            Args { fullscreen: cfg!(target_arch = "arm"), size: None, frames: None, launch_params: None, vsync: true };
+        let mut it = args;
+        while let Some(arg) = it.next() {
+            match arg.as_str() {
+                "--windowed" => out.fullscreen = false,
+                "--fullscreen" => out.fullscreen = true,
+                "--no-vsync" => out.vsync = false,
+                "--size" => out.size = it.next().and_then(|v| parse_size(&v)),
+                "--frames" => out.frames = it.next().and_then(|v| v.parse().ok()),
+                s if s.trim_start().starts_with('{') => out.launch_params = Some(s.to_owned()),
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+fn parse_size(s: &str) -> Option<(i32, i32)> {
+    let (w, h) = s.split_once('x')?;
+    let (w, h) = (w.parse().ok()?, h.parse().ok()?);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+impl app::KeyNames for Sdl {
+    fn scancode_name(&self, scancode: i32) -> String {
+        Sdl::scancode_name(self, scancode)
+    }
+    fn key_name(&self, keycode: i32) -> String {
+        Sdl::key_name(self, keycode)
+    }
+}
+
+/// Best effort: show a failure as a webOS toast, since the app may never get
+/// a window. A missing tool or a refused call is ignored.
+fn toast(message: &str) {
+    let tool = "/usr/bin/luna-send-pub";
+    if !Path::new(tool).exists() {
+        return;
+    }
+    let short: String = message.chars().take(200).collect();
+    let payload = format!("{{\"sourceId\":\"{APP_ID}\",\"message\":\"{}\"}}", report::json_escape(&short));
+    let Ok(mut child) = std::process::Command::new(tool)
+        .args(["-n", "1", "luna://com.webos.notification/createToast", &payload])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(2) {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+}
+
+/// Records the error in the journal (the session stays marked as running,
+/// so the next launch reports it), shows a toast and exits.
+fn fatal(message: &str) -> ! {
+    eprintln!("kpuppy-native: {message}");
+    if let Some(dir) = JOURNAL_DIR.get() {
+        journal::append_line(dir, uptime_ms(), "fatal", message);
+    }
+    toast(&format!("KPuppy Native: {message}"));
+    std::process::exit(1);
+}
+
+fn install_crash_handlers() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(dir) = JOURNAL_DIR.get() {
+            journal::record_panic(dir, uptime_ms(), info);
+        }
+        default_hook(info);
+    }));
+    journal::install_signal_handlers();
+}
+
+type Window = *mut c_void;
+type GlContext = *mut c_void;
+
+/// Creates the window and a GLES 2 context, trying less demanding EGL
+/// configurations if needed. Returns the configuration that worked.
+fn create_window(sdl: &Sdl, args: &Args) -> Result<(Window, GlContext, &'static str), String> {
+    let (w, h, flags, pos) = if args.fullscreen {
+        // As in webosbrew's native app template: the size of the first
+        // display mode, and SDL_WINDOW_FULLSCREEN (FULLSCREEN_DESKTOP is not
+        // supported on older webOS).
+        let mode = sdl.display_mode(0, 0).filter(|m| m.w > 0 && m.h > 0);
+        let (w, h) = args.size.or(mode.map(|m| (m.w, m.h))).unwrap_or((1920, 1080));
+        let flags = sdl::WINDOW_FULLSCREEN | sdl::WINDOW_OPENGL | sdl::WINDOW_SHOWN | sdl::WINDOW_ALLOW_HIGHDPI;
+        (w, h, flags, sdl::WINDOWPOS_UNDEFINED)
+    } else {
+        let (w, h) = args.size.unwrap_or((1280, 720));
+        let flags = sdl::WINDOW_OPENGL | sdl::WINDOW_SHOWN | sdl::WINDOW_RESIZABLE | sdl::WINDOW_ALLOW_HIGHDPI;
+        (w, h, flags, sdl::WINDOWPOS_CENTERED)
+    };
+
+    // femtovg (a candidate for stage 1) needs a stencil buffer, so ask for
+    // one first and record whether it was granted.
+    let attempts: [(&'static str, i32, i32); 3] =
+        [("RGB 8 bit + stencil 8", 8, 8), ("RGB 8 bit, no stencil", 8, 0), ("any configuration", 0, 0)];
+    let mut errors = Vec::new();
+    for (name, color_bits, stencil) in attempts {
+        sdl.gl_reset_attributes();
+        sdl.gl_set_attribute(gl_attr::CONTEXT_PROFILE_MASK, gl_attr::CONTEXT_PROFILE_ES);
+        sdl.gl_set_attribute(gl_attr::CONTEXT_MAJOR_VERSION, 2);
+        sdl.gl_set_attribute(gl_attr::CONTEXT_MINOR_VERSION, 0);
+        sdl.gl_set_attribute(gl_attr::DOUBLEBUFFER, 1);
+        sdl.gl_set_attribute(gl_attr::RED_SIZE, color_bits);
+        sdl.gl_set_attribute(gl_attr::GREEN_SIZE, color_bits);
+        sdl.gl_set_attribute(gl_attr::BLUE_SIZE, color_bits);
+        sdl.gl_set_attribute(gl_attr::DEPTH_SIZE, 0);
+        sdl.gl_set_attribute(gl_attr::STENCIL_SIZE, stencil);
+        let window = match sdl.create_window("KPuppy Native", pos, pos, w, h, flags) {
+            Ok(window) => window,
+            Err(e) => {
+                errors.push(format!("{name}: window: {e}"));
+                continue;
+            }
+        };
+        match sdl.gl_create_context(window) {
+            Ok(ctx) => match sdl.gl_make_current(window, ctx) {
+                Ok(()) => return Ok((window, ctx, name)),
+                Err(e) => {
+                    errors.push(format!("{name}: make current: {e}"));
+                    sdl.gl_delete_context(ctx);
+                    sdl.destroy_window(window);
+                }
+            },
+            Err(e) => {
+                errors.push(format!("{name}: context: {e}"));
+                sdl.destroy_window(window);
+            }
+        }
+    }
+    Err(errors.join("; "))
+}
+
+/// Raw glGetString/glGetIntegerv, used before and beside glow: glow panics
+/// on a NULL or non-UTF-8 string from the driver, and the app aborts on
+/// panic.
+struct RawGl {
+    get_string: unsafe extern "C" fn(u32) -> *const u8,
+    get_integerv: unsafe extern "C" fn(u32, *mut i32),
+}
+
+impl RawGl {
+    fn load(sdl: &mut Sdl) -> Option<RawGl> {
+        let get_string = sdl.gl_proc_address(c"glGetString");
+        let get_integerv = sdl.gl_proc_address(c"glGetIntegerv");
+        if get_string.is_null() || get_integerv.is_null() {
+            return None;
+        }
+        Some(RawGl {
+            get_string: unsafe {
+                std::mem::transmute::<*const c_void, unsafe extern "C" fn(u32) -> *const u8>(get_string)
+            },
+            get_integerv: unsafe {
+                std::mem::transmute::<*const c_void, unsafe extern "C" fn(u32, *mut i32)>(get_integerv)
+            },
+        })
+    }
+
+    fn string(&self, name: u32) -> Option<String> {
+        let ptr = unsafe { (self.get_string)(name) };
+        if ptr.is_null() {
+            return None;
+        }
+        Some(unsafe { CStr::from_ptr(ptr.cast()) }.to_string_lossy().into_owned())
+    }
+
+    fn utf8_ok(&self, name: u32) -> bool {
+        let ptr = unsafe { (self.get_string)(name) };
+        !ptr.is_null() && unsafe { CStr::from_ptr(ptr.cast()) }.to_str().is_ok()
+    }
+
+    fn integer(&self, name: u32) -> i32 {
+        let mut v = 0;
+        unsafe { (self.get_integerv)(name, &mut v) };
+        v
+    }
+}
+
+/// Mirrors glow's GL_VERSION parsing so a string it cannot read is reported
+/// instead of aborting.
+fn glow_can_parse(version: &str) -> bool {
+    let src = match version.rfind(" ES ") {
+        Some(p) => &version[p + 4..],
+        None => version,
+    };
+    let token = src.split(' ').next().unwrap_or("");
+    let mut parts = token.split('.');
+    let major = parts.next().is_some_and(|s| s.parse::<u32>().is_ok());
+    let minor = parts.next().is_some_and(|s| {
+        let s = if s.starts_with('0') { "0" } else { s.trim_end_matches('0') };
+        s.parse::<u32>().is_ok()
+    });
+    major && minor
+}
+
+fn yes_no(b: bool) -> &'static str {
+    if b { "yes" } else { "no" }
+}
+
+fn mb(kb: u64) -> u64 {
+    (kb + 512) / 1024
+}
+
+/// The journal's folder: the first writable, persistent place among the
+/// probed ones, or /tmp (lost on reboot) as the last resort.
+fn choose_data_dir(storage: &[probe::StorageResult]) -> Option<(PathBuf, &'static str)> {
+    let writable = |label: &str| {
+        storage
+            .iter()
+            .find(|s| s.label == label && matches!(s.outcome, probe::StorageOutcome::Writable { .. }))
+            .map(|s| s.path.clone())
+    };
+    let candidates = [
+        (writable("SDL pref path"), "SDL pref path"),
+        (writable("HOME").map(|h| h.join(".kpuppy-native")), "HOME"),
+        (writable("app dir").map(|d| d.join("data")), "app dir"),
+        (Some(std::env::temp_dir().join("kpuppy-native")), "/tmp, lost on reboot"),
+    ];
+    for (dir, label) in candidates {
+        let Some(dir) = dir else { continue };
+        if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(dir.join(".write-test"), b"").is_ok() {
+            let _ = std::fs::remove_file(dir.join(".write-test"));
+            return Some((dir, label));
+        }
+    }
+    None
+}
+
+/// Builds the report and opens it in the pager.
+#[allow(clippy::too_many_arguments)]
+fn show_report(app: &mut App, view: &ui::View, text: &mut text::Text, build: &str, now: f64, scale: f32, draw_w: i32) {
+    let now_unix = probe::unix_now();
+    let seed = now_unix ^ (u64::from(std::process::id()) << 32) ^ (now * 1e6) as u64;
+    let mut report = report::Report::new(report::short_id(seed), now_unix, VERSION, build);
+    let perf = match app.stats.frame_ms(now, 10.0) {
+        Some((avg, max)) => format!(
+            "{:.0} fps · frame {avg:.1} ms, worst in 10 s {max:.1} ms · slow frames {} in 10 s, {} in total",
+            app.stats.fps(now),
+            app.stats.long_recent(),
+            app.stats.long_frames
+        ),
+        None => "no frame timing yet".to_owned(),
+    };
+    report.section(
+        "Summary",
+        [
+            format!("uptime {:.0} s", now),
+            format!("previous run: {}", app.journal.previous.describe()),
+            format!("journal: {}", view.journal_place),
+            format!("frames {} · {perf}", view.frames),
+            format!("texture memory {:.1} MB", view.texture_bytes as f64 / (1024.0 * 1024.0)),
+            format!("keys seen {} · pointer moves {} · wheel {}", app.seen.keys.len(), app.motion_events, app.wheel.1),
+        ],
+    );
+    report.section(
+        "Remote keys (scancode name · keycode name)",
+        app.seen.keys.iter().map(|k| format!("{} · pressed ×{} · released ×{}", k.label, k.presses, k.releases)),
+    );
+    report.section("System", view.system.iter().cloned());
+    report.section("Journal, this run", app.journal.entries().map(|e| e.line()));
+    if !app.journal.previous_tail.is_empty() {
+        report.section("Journal, previous run (last lines)", app.journal.previous_tail.iter().cloned());
+    }
+    report.fit_size();
+    let json = report.to_json();
+    // The latest report also stays on disk, for sending once the relay exists.
+    if let Some(dir) = app.journal.dir() {
+        let _ = std::fs::write(dir.join("last-report.json"), &json);
+    }
+    let style = text::Style { font: text::REGULAR, px: ui::REPORT_TEXT_PX * scale };
+    let width = draw_w as f32 - 2.0 * ui::REPORT_MARGIN * scale;
+    let mut lines = Vec::new();
+    for line in report.text_lines() {
+        lines.extend(text.wrap(style, &line, width));
+    }
+    let pages = report::paginate(lines, ui::report_lines_per_page());
+    let summary = format!("report {} built: {} pages, {} bytes", report.id, pages.len(), json.len());
+    app.journal.log(uptime_ms(), "info", &summary);
+    app.push(Screen::Report(ReportView { id: report.id, pages, page: 0 }), now);
+}
+
+fn main() {
+    let start = *START.get_or_init(Instant::now);
+    let ms_since = |at: Instant| at.duration_since(start).as_secs_f64() * 1000.0;
+    let args = Args::parse(std::env::args().skip(1));
+    let commit = option_env!("KPUPPY_BUILD_COMMIT").unwrap_or("dev");
+    let date = option_env!("KPUPPY_BUILD_DATE").unwrap_or("local build");
+    let build = format!("{commit} {date}");
+
+    let mut sdl = Sdl::load().unwrap_or_else(|e| fatal(&e));
+
+    // Storage and the journal come before SDL_Init, so a failure from here
+    // on is recorded and shows up in the next run's report.
+    let now_unix = probe::unix_now();
+    let exe = std::env::current_exe().ok();
+    let mut storage_dirs: Vec<(String, PathBuf)> = Vec::new();
+    if let Some(dir) = exe.as_ref().and_then(|e| e.parent()) {
+        storage_dirs.push(("app dir".into(), dir.to_path_buf()));
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        storage_dirs.push(("HOME".into(), PathBuf::from(home)));
+    }
+    match sdl.pref_path("KPuppy", "native") {
+        Some(p) => storage_dirs.push(("SDL pref path".into(), PathBuf::from(p))),
+        None => storage_dirs.push(("SDL pref path".into(), PathBuf::from("(none)"))),
+    }
+    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+        storage_dirs.push(("XDG_RUNTIME_DIR".into(), PathBuf::from(dir)));
+    }
+    storage_dirs.push(("/tmp".into(), PathBuf::from("/tmp")));
+    let storage: Vec<probe::StorageResult> =
+        storage_dirs.iter().map(|(label, path)| probe::probe_dir(label, path, VERSION, now_unix)).collect();
+    let data_dir = choose_data_dir(&storage);
+    let journal = journal::Journal::open(data_dir.as_ref().map(|(d, _)| d.as_path()), VERSION, now_unix);
+    if let Some(dir) = journal.dir() {
+        let _ = JOURNAL_DIR.set(dir.to_path_buf());
+    }
+    let journal_place = match &data_dir {
+        Some((dir, label)) => format!("{} ({label})", dir.display()),
+        None => "memory only: no writable folder".to_owned(),
+    };
+    install_crash_handlers();
+    let mut app = App::new(journal);
+    app.journal.log(uptime_ms(), "info", &format!("start {APP_ID} {VERSION} build {build}"));
+    app.journal.log(uptime_ms(), "info", &format!("previous run: {}", app.journal.previous.describe()));
+    if let Some(params) = &args.launch_params {
+        app.journal.log(uptime_ms(), "info", &format!("launch params {params}"));
+    }
+
+    // Receive Back and Exit instead of letting the TV handle them
+    // (LG SDL hints from SDL_webOS.h; ignored by other SDL builds).
+    sdl.set_hint("SDL_WEBOS_ACCESS_POLICY_KEYS_BACK", "true");
+    sdl.set_hint("SDL_WEBOS_ACCESS_POLICY_KEYS_EXIT", "true");
+    sdl.init(sdl::INIT_VIDEO).unwrap_or_else(|e| fatal(&format!("SDL_Init: {e}")));
+    let t_sdl = Instant::now();
+
+    let (window, gl_context, gl_config) = create_window(&sdl, &args).unwrap_or_else(|e| {
+        sdl.quit();
+        fatal(&format!("no OpenGL ES 2 window: {e}"))
+    });
+    let swap_ok = sdl.gl_set_swap_interval(if args.vsync { 1 } else { 0 });
+    let raw = RawGl::load(&mut sdl).unwrap_or_else(|| fatal("glGetString is not available"));
+    let gl_version = raw.string(glow::VERSION).unwrap_or_default();
+    if !glow_can_parse(&gl_version) || !raw.utf8_ok(glow::VERSION) || !raw.utf8_ok(glow::EXTENSIONS) {
+        fatal(&format!("unexpected GL_VERSION \"{gl_version}\""));
+    }
+    let gl = unsafe { glow::Context::from_loader_function_cstr(|name| sdl.gl_proc_address(name)) };
+    let mut gfx = gfx::Gfx::new(gl).unwrap_or_else(|e| fatal(&format!("GL setup: {e}")));
+    let t_gl = Instant::now();
+
+    let mut text =
+        text::Text::new(&[fonts::REGULAR_TTF, fonts::MEDIUM_TTF]).unwrap_or_else(|e| fatal(&format!("fonts: {e}")));
+    let t_fonts = Instant::now();
+
+    // Platform facts, gathered once.
+    let version = sdl.linked_version();
+    let driver = sdl.video_driver().unwrap_or_else(|| "?".into());
+    let mode = sdl.current_display_mode(0).or_else(|| sdl.desktop_display_mode(0));
+    let panel = sdl.webos_panel_resolution();
+    let webos_refresh = sdl.webos_refresh_rate();
+    let refresh_hz =
+        webos_refresh.filter(|&r| r > 0).or(mode.map(|m| m.refresh_rate).filter(|&r| r > 0)).unwrap_or(60) as f32;
+    let (mut win_w, mut win_h) = sdl.window_size(window);
+    let (mut draw_w, mut draw_h) = sdl.drawable_size(window);
+
+    let cpu = probe::parse_cpuinfo(&probe::read_small("/proc/cpuinfo").unwrap_or_default());
+    let mem = probe::parse_meminfo(&probe::read_small("/proc/meminfo").unwrap_or_default());
+    let extensions: Vec<String> =
+        raw.string(glow::EXTENSIONS).unwrap_or_default().split_whitespace().map(str::to_owned).collect();
+    let has_ext = |name: &str| extensions.iter().any(|e| e == name);
+    let attr = |a| sdl.gl_get_attribute(a).map_or("?".to_owned(), |v| v.to_string());
+
+    let libs = probe::libraries_present(
+        &["/usr/lib", "/lib"],
+        &[
+            ("SDL2", "libSDL2-2.0.so"),
+            ("GLESv2", "libGLESv2.so"),
+            ("EGL", "libEGL.so"),
+            ("wayland", "libwayland-client.so"),
+            ("NDL", "libNDL_directmedia.so"),
+            ("starfish", "libstarfish-media-pipeline.so"),
+            ("GStreamer", "libgstreamer-1.0.so"),
+            ("playerAPIs", "libplayerAPIs.so"),
+            ("avcodec", "libavcodec.so"),
+            ("PulseAudio", "libpulse.so"),
+            ("curl", "libcurl.so"),
+            ("OpenSSL", "libssl.so"),
+        ],
+    );
+    let present: Vec<&str> = libs.iter().filter(|(_, p)| *p).map(|(n, _)| *n).collect();
+    let missing: Vec<&str> = libs.iter().filter(|(_, p)| !*p).map(|(n, _)| *n).collect();
+    let (font_count, font_names) = probe::system_fonts(Path::new("/usr/share/fonts"));
+    let env = |k: &str| std::env::var(k).unwrap_or_else(|_| "—".into());
+
+    let mut system = Vec::new();
+    let mut device = probe::webos_release().unwrap_or_else(|| "webOS: version not found (not a TV?)".into());
+    if let Some(model) = probe::device_tree_model() {
+        device.push_str(&format!(" · {model}"));
+    }
+    system.push(device.clone());
+    system.push(format!("Previous run: {}", app.journal.previous.describe()));
+    system.push(format!("{} · glibc {} · {}", probe::uname(), probe::glibc_version(), probe::ids()));
+    let mut cpu_line = format!("CPU: {}", cpu.summary());
+    if let Some(hw) = &cpu.hardware {
+        cpu_line.push_str(&format!(" · {hw}"));
+    }
+    system.push(cpu_line);
+    system.push(match mem.available_kb {
+        Some(avail) => format!("RAM: {} MB, available {} MB", mb(mem.total_kb), mb(avail)),
+        None => format!("RAM: {} MB", mb(mem.total_kb)),
+    });
+    system.push(format!(
+        "SDL {}.{}.{} · driver {driver} · webOS extensions {} · {}",
+        version.major,
+        version.minor,
+        version.patch,
+        yes_no(sdl.has_webos_extensions()),
+        sdl.library_path
+    ));
+    let mode_text = match mode {
+        Some(m) => format!("{}×{}@{} {}", m.w, m.h, m.refresh_rate, sdl::pixel_format_name(m.format)),
+        None => "unknown".into(),
+    };
+    let panel_text = panel.map_or("—".to_owned(), |(w, h)| format!("{w}×{h}"));
+    let refresh_text = webos_refresh.map_or("—".to_owned(), |r| format!("{r} Hz"));
+    let display = format!(
+        "Display {mode_text} · panel {panel_text} · webOS refresh {refresh_text} · displays {} · modes {}",
+        sdl.num_displays(),
+        sdl.num_display_modes(0)
+    );
+    system.push(display.clone());
+    let window_line_index = system.len();
+    system.push(String::new()); // window and drawable size, filled in each frame
+    system.push(format!(
+        "GL: {} · {}",
+        raw.string(glow::RENDERER).unwrap_or_default(),
+        raw.string(glow::VENDOR).unwrap_or_default()
+    ));
+    system.push(format!("{gl_version} · GLSL {}", raw.string(glow::SHADING_LANGUAGE_VERSION).unwrap_or_default()));
+    system.push(format!(
+        "GL config ({gl_config}): RGBA {}/{}/{}/{} · depth {} · stencil {} · swap interval {}{} · max texture {}",
+        attr(gl_attr::RED_SIZE),
+        attr(gl_attr::GREEN_SIZE),
+        attr(gl_attr::BLUE_SIZE),
+        attr(gl_attr::ALPHA_SIZE),
+        attr(gl_attr::DEPTH_SIZE),
+        attr(gl_attr::STENCIL_SIZE),
+        sdl.gl_swap_interval(),
+        if swap_ok { "" } else { " (set failed)" },
+        raw.integer(glow::MAX_TEXTURE_SIZE)
+    ));
+    system.push(format!(
+        "GL extensions {}: EGL_image_external {} · NPOT {} · BGRA8888 {} · VAO {} · packed depth/stencil {}",
+        extensions.len(),
+        yes_no(has_ext("GL_OES_EGL_image_external")),
+        yes_no(has_ext("GL_OES_texture_npot") || has_ext("GL_ARB_texture_non_power_of_two")),
+        yes_no(has_ext("GL_EXT_texture_format_BGRA8888")),
+        yes_no(has_ext("GL_OES_vertex_array_object")),
+        yes_no(has_ext("GL_OES_packed_depth_stencil"))
+    ));
+    let startup_line_index = system.len();
+    system.push("Startup: measuring…".into());
+    system.push(format!("exe {}", exe.as_ref().map_or("?".into(), |e| e.display().to_string())));
+    system.push(format!("launch params {}", args.launch_params.as_deref().unwrap_or("—")));
+    system.push(format!("Journal: {journal_place}"));
+    for s in &storage {
+        system.push(s.describe(now_unix));
+    }
+    let list = |names: &[&str]| if names.is_empty() { "—".to_owned() } else { names.join(", ") };
+    system.push(format!("Libraries present: {} · missing: {}", list(&present), list(&missing)));
+    system.push(if font_count > 0 {
+        format!("Fonts in /usr/share/fonts: {font_count} ({}…)", font_names.join(", "))
+    } else {
+        "Fonts in /usr/share/fonts: none found".into()
+    });
+    system.push(format!(
+        "LANG={} · WAYLAND_DISPLAY={} · XDG_RUNTIME_DIR={}",
+        env("LANG"),
+        env("WAYLAND_DISPLAY"),
+        env("XDG_RUNTIME_DIR")
+    ));
+    let t_probe = Instant::now();
+
+    // The window and start-up lines are filled in later and logged then.
+    for line in system.iter().filter(|l| !l.is_empty() && !l.starts_with("Startup: measuring")) {
+        eprintln!("kpuppy-native: {line}");
+        app.journal.log(uptime_ms(), "info", line);
+    }
+
+    let mut view = ui::View {
+        title: "KPuppy Native · этап 0".into(),
+        meta: format!("v{VERSION} · {commit} · {date}"),
+        system,
+        refresh_hz,
+        frames: 0,
+        device,
+        display,
+        journal_place,
+        texture_bytes: gfx.texture_bytes(),
+    };
+
+    // Test-only: KPUPPY_TEST_CRASH=panic|segv crashes after
+    // KPUPPY_TEST_CRASH_FRAME frames (default 60), to check crash reports.
+    let test_crash = std::env::var("KPUPPY_TEST_CRASH").ok();
+    let test_crash_frame: u64 =
+        std::env::var("KPUPPY_TEST_CRASH_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+
+    let expected_ms = 1000.0 / refresh_hz;
+    let mut last_frame_end = Instant::now();
+    let (mut slow_pending, mut slow_worst, mut slow_logged_at) = (0u32, 0.0f32, 0.0f64);
+    loop {
+        let now = start.elapsed().as_secs_f64();
+        while let Some(event) = sdl.poll_event() {
+            app.handle(&event, now, &sdl);
+        }
+        app.update(now);
+        if app.exit.is_some() {
+            break;
+        }
+        if app.size_changed {
+            app.size_changed = false;
+            (win_w, win_h) = sdl.window_size(window);
+            (draw_w, draw_h) = sdl.drawable_size(window);
+        }
+        let scale = draw_h.max(1) as f32 / 1080.0;
+        if app.report_requested {
+            app.report_requested = false;
+            show_report(&mut app, &view, &mut text, &build, now, scale, draw_w);
+        }
+        if !app.visible {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+
+        view.system[window_line_index] =
+            format!("Window {win_w}×{win_h} · drawable {draw_w}×{draw_h} · UI scale {scale:.2}");
+        let cursor_px = app.cursor.map(|(x, y)| {
+            (x as f32 * draw_w as f32 / win_w.max(1) as f32, y as f32 * draw_h as f32 / win_h.max(1) as f32)
+        });
+        gfx.begin(draw_w, draw_h, ui::BG);
+        {
+            let mut screen = ui::Screen { gfx: &mut gfx, text: &mut text, s: scale, width: draw_w as f32 };
+            ui::draw(&mut screen, &app, &view, now, cursor_px);
+        }
+        gfx.end();
+        sdl.gl_swap_window(window);
+        view.frames += 1;
+
+        let end = Instant::now();
+        app.stats.tick(end.duration_since(start).as_secs_f64(), expected_ms);
+        if view.frames == 1 {
+            let line = format!(
+                "Startup: {:.0} ms to first frame (SDL {:.0} · window+GL {:.0} · fonts {:.0} · probes {:.0} · drawing {:.0})",
+                ms_since(end),
+                ms_since(t_sdl),
+                ms_since(t_gl) - ms_since(t_sdl),
+                ms_since(t_fonts) - ms_since(t_gl),
+                ms_since(t_probe) - ms_since(t_fonts),
+                ms_since(end) - ms_since(t_probe)
+            );
+            eprintln!("kpuppy-native: {line}");
+            app.journal.log(uptime_ms(), "info", &line);
+            view.system[startup_line_index] = line;
+        }
+        // Slow frames go to the journal, at most one line every 2 seconds.
+        let frame = end.duration_since(last_frame_end);
+        let frame_ms = frame.as_secs_f32() * 1000.0;
+        if view.frames > 1 && frame_ms > expected_ms * 4.0 {
+            slow_pending += 1;
+            slow_worst = slow_worst.max(frame_ms);
+        }
+        if slow_pending > 0 && now - slow_logged_at >= 2.0 {
+            let line = format!("{slow_pending} slow frame(s), worst {slow_worst:.0} ms");
+            app.journal.log(uptime_ms(), "warn", &line);
+            (slow_pending, slow_worst, slow_logged_at) = (0, 0.0, now);
+        }
+        // If vsync is not in effect, do not spin: cap near the refresh rate.
+        // With vsync, frames are about one refresh interval apart and this
+        // never sleeps.
+        let target = Duration::from_secs_f64(1.0 / refresh_hz as f64);
+        if frame < target * 3 / 4 {
+            std::thread::sleep(target - frame);
+        }
+        last_frame_end = Instant::now();
+        if view.frames == test_crash_frame {
+            match test_crash.as_deref() {
+                Some("panic") => panic!("test crash requested (KPUPPY_TEST_CRASH)"),
+                // A real invalid access, as a driver crash would be; raise()
+                // would not do: the default handler returns from it.
+                Some("segv") => unsafe { std::ptr::null_mut::<u8>().write_volatile(1) },
+                _ => {}
+            }
+        }
+        if args.frames.is_some_and(|n| view.frames >= n) {
+            app.exit = Some(format!("{} frames drawn", view.frames));
+            break;
+        }
+    }
+
+    let reason = app.exit.clone().unwrap_or_default();
+    let summary = format!("exit: {reason} after {} frames, {} slow", view.frames, app.stats.long_frames);
+    app.journal.log(uptime_ms(), "info", &summary);
+    eprintln!("kpuppy-native: {summary}; atlas rows used {}", text.atlas_used_rows());
+    for key in &app.seen.keys {
+        eprintln!("kpuppy-native: key {} ×{} (released ×{})", key.label, key.presses, key.releases);
+    }
+    gfx.destroy();
+    sdl.gl_delete_context(gl_context);
+    sdl.destroy_window(window);
+    sdl.quit();
+    // Marked clean only after SDL shut down without crashing.
+    app.journal.close(probe::unix_now());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Args {
+        Args::parse(list.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn parses_arguments_and_webos_launch_json() {
+        let a = args(&[r#"{"@system_native_app":true,"nid":"com.kpuppy.native"}"#]);
+        assert_eq!(a.launch_params.as_deref(), Some(r#"{"@system_native_app":true,"nid":"com.kpuppy.native"}"#));
+        let a = args(&["--windowed", "--size", "1920x1080", "--frames", "90", "--no-vsync"]);
+        assert!(!a.fullscreen && !a.vsync);
+        assert_eq!(a.size, Some((1920, 1080)));
+        assert_eq!(a.frames, Some(90));
+        assert_eq!(parse_size("0x5"), None);
+    }
+
+    #[test]
+    fn mirrors_glow_version_parsing() {
+        assert!(glow_can_parse("OpenGL ES 2.0 v1.r20p0-01rel0.9a7fca3f7ab0d1c4e4f6c2f4aed6bd5b"));
+        assert!(glow_can_parse("OpenGL ES 3.2 Mesa 25.2.8-0ubuntu0.24.04.5"));
+        assert!(glow_can_parse("4.6 (Compatibility Profile) Mesa 25.2.8"));
+        assert!(!glow_can_parse("OpenGL ES"));
+        assert!(!glow_can_parse(""));
+    }
+
+    #[test]
+    fn picks_the_first_writable_persistent_folder() {
+        use probe::{StorageOutcome, StorageResult};
+        let base = std::env::temp_dir().join(format!("kpuppy-datadir-test-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let result = |label: &str, outcome| StorageResult { label: label.into(), path: base.join(label), outcome };
+        let storage = vec![
+            result("app dir", StorageOutcome::Writable { previous: None }),
+            result("HOME", StorageOutcome::Writable { previous: None }),
+            result("SDL pref path", StorageOutcome::NotWritable("read-only fs".into())),
+        ];
+        let (dir, label) = choose_data_dir(&storage).unwrap();
+        assert_eq!(label, "HOME");
+        assert_eq!(dir, base.join("HOME").join(".kpuppy-native"));
+        assert!(dir.is_dir());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+}
