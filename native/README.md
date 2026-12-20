@@ -229,23 +229,28 @@ app.
 ## Access to the TV
 
 Not verified yet: the first connection waits for the owner's consent to the
-exact commands (native/SPEC.md, section 9), and which of them work on the
-owner's model is then recorded here. The planned set, all from the owner's
-computer:
+exact commands (native/SPEC.md, section 9); which of them work on the
+owner's model is then recorded here. The commands run on a computer in the
+same network as the TV: the owner's Mac, or the Linux VM of the Claude
+desktop app on it, with an SSH key made for this purpose (kept in
+`native/.tv-access/`, ignored by git) whose public half the owner adds to
+the TV's root account.
 
-| Purpose | Command |
-| --- | --- |
-| install | `ares-install com.kpuppy.native_<version>_arm.ipk` |
-| start / stop | `ares-launch com.kpuppy.native`, `ares-launch --close com.kpuppy.native` |
-| remove | `ares-install --remove com.kpuppy.native` |
-| list installed apps (read-only) | `ares-install --list` |
-| pairing code, journal, report | `ssh root@<tv> cat <app data folder>/{control-code,journal.log,journal.prev.log,session,last-report.json}` |
-| memory and load | `ssh root@<tv> cat /proc/meminfo`, `ssh root@<tv> cat /proc/loadavg` |
-| screen contents | `SNAPSHOT` over the control channel (port 5787) |
+| Purpose | Command (planned) | Fallback over root SSH |
+| --- | --- | --- |
+| install | `ares-install com.kpuppy.native_<version>_arm.ipk` | `scp` the IPK to `/tmp`, `luna-send-pub -n 1 luna://com.webos.appInstallService/dev/install '{"id":"com.kpuppy.native","ipkUrl":"/tmp/<ipk>","subscribe":true}'`, then delete the copy |
+| start | `ares-launch com.kpuppy.native` | `luna-send-pub -n 1 luna://com.webos.applicationManager/launch '{"id":"com.kpuppy.native"}'` |
+| stop | `ares-launch --close com.kpuppy.native` | `luna-send-pub -n 1 luna://com.webos.applicationManager/closeByAppId '{"id":"com.kpuppy.native"}'` |
+| remove | `ares-install --remove com.kpuppy.native` | `luna-send-pub -n 1 luna://com.webos.appInstallService/dev/remove '{"id":"com.kpuppy.native"}'` |
+| installed apps (read) | `ares-install --list` | — |
+| pairing code, journal, report (read) | `ssh root@<tv> cat <app data folder>/{control-code,journal.log,journal.prev.log,session,last-report.json}` | — |
+| memory and load (read) | `ssh root@<tv> cat /proc/meminfo`, `ssh root@<tv> cat /proc/loadavg` | — |
+| screen contents | `SNAPSHOT` over the control channel (port 5787) | — |
 
-Nothing else runs on the TV: no system files or settings, no other apps or
-their data, no reboots, no packages or services. The app's data folder is
-shown on the diagnostics screen ("Journal: …").
+The app's data folder is shown on the diagnostics screen ("Журнал: …") and
+returned by `INFO`. Nothing else runs on the TV: no system files or
+settings, no other apps or their data, no reboots, no packages or
+services, nothing about root access or the firmware.
 
 ## Dependencies and why
 

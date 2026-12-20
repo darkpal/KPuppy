@@ -87,7 +87,7 @@ def run(args):
         with open(os.path.expanduser(args.code_file)) as f:
             code = f.read().strip()
     if not code and args.tv_ssh and args.code_path:
-        code = TV(ssh=args.tv_ssh).read_app_file(args.code_path).strip()
+        code = TV(ssh=args.tv_ssh, identity=args.tv_key).read_app_file(args.code_path).strip()
     if not code:
         print("no pairing code: pass --code, --code-file or --tv-ssh with --code-path", file=sys.stderr)
         return 2
@@ -235,6 +235,7 @@ def main():
     p.add_argument("--code-file", help="read the code from this file (desktop: <data dir>/control-code)")
     p.add_argument("--tv-ssh", help="user@host of the TV's root SSH, to read the code file there")
     p.add_argument("--code-path", help="path of control-code on the TV (shown in diagnostics as the journal place)")
+    p.add_argument("--tv-key", help="SSH key for the TV, e.g. native/.tv-access/id_ed25519")
     p.add_argument("--out", default="scenario-out", help="folder for snapshots and summary.json")
     p.add_argument("--cycles", type=int, default=10, help="how many times to open and close diagnostics")
     p.add_argument("--max-slow-frames", type=int, default=0, help="allowed slow frames during the cycles")

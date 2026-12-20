@@ -38,11 +38,13 @@ def check_app_file(path):
 
 
 class TV:
-    def __init__(self, device=None, ssh=None, dry_run=False):
+    def __init__(self, device=None, ssh=None, identity=None, dry_run=False):
         """device: the ares-cli device name; ssh: user@host for the TV's root
-        SSH (Homebrew Channel)."""
+        SSH (Homebrew Channel); identity: the key made for the TV
+        (native/.tv-access/), if not the default one."""
         self.device = device
         self.ssh = ssh
+        self.identity = identity
         self.dry_run = dry_run
         self.commands = []
 
@@ -87,7 +89,10 @@ class TV:
             raise NotAllowed("no SSH target given")
         if path not in SYSTEM_FILES:
             path = check_app_file(path)
-        argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", self.ssh, "cat " + shlex.quote(path)]
+        argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+        if self.identity:
+            argv += ["-i", self.identity, "-o", "IdentitiesOnly=yes"]
+        argv += [self.ssh, "cat " + shlex.quote(path)]
         return self._run(argv)
 
     def read_app_file(self, path):
