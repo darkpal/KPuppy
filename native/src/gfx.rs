@@ -255,6 +255,27 @@ impl Gfx {
         self.flush();
     }
 
+    /// The current frame as bottom-up RGBA rows (control channel snapshots
+    /// in test builds). Call after drawing and before the buffer swap.
+    #[cfg(feature = "test-channel")]
+    pub fn read_pixels(&mut self, width: i32, height: i32) -> Vec<u8> {
+        self.flush();
+        let mut pixels = vec![0u8; (width.max(0) * height.max(0) * 4) as usize];
+        unsafe {
+            self.gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+            self.gl.read_pixels(
+                0,
+                0,
+                width,
+                height,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut pixels)),
+            );
+        }
+        pixels
+    }
+
     /// Bytes of GPU memory in textures (the glyph atlas).
     pub fn texture_bytes(&self) -> usize {
         (ATLAS_SIZE * ATLAS_SIZE * 4) as usize

@@ -212,10 +212,7 @@ impl App {
         if !down {
             self.seen.record_release(scancode, keycode);
             if let Some(b) = button {
-                self.held.retain(|&h| h != b);
-                if b == Button::Ok {
-                    self.hold.up();
-                }
+                self.release(b);
             }
             return;
         }
@@ -239,6 +236,18 @@ impl App {
             _ => {}
         }
         let Some(b) = button else { return };
+        self.act(b, repeat, now);
+    }
+
+    fn release(&mut self, b: Button) {
+        self.held.retain(|&h| h != b);
+        if b == Button::Ok {
+            self.hold.up();
+        }
+    }
+
+    /// What a pressed button does on the current screen.
+    fn act(&mut self, b: Button, repeat: bool, now: f64) {
         self.last_press[b as usize] = Some(now);
         if !self.held.contains(&b) {
             self.held.push(b);
@@ -274,6 +283,34 @@ impl App {
                 Button::Ok => self.hold.down(now),
                 _ => {}
             },
+        }
+    }
+
+    /// A button press from the control channel (test builds): it acts like
+    /// the remote but is not recorded as a remote key, so the table of codes
+    /// shows only what the real remote sent.
+    #[cfg(feature = "test-channel")]
+    pub fn press(&mut self, b: Button, now: f64) {
+        self.journal.log(ms(now), "ctrl", &format!("press {}", b.label()));
+        self.log.push(now, format!("CONTROL PRESS {}", b.label()));
+        self.act(b, false, now);
+        self.release(b);
+    }
+
+    /// Opens a screen for the control channel: the probe screen, the
+    /// diagnostics screen over it, or a fresh report over diagnostics.
+    #[cfg(feature = "test-channel")]
+    pub fn go_to(&mut self, target: crate::control::Target, now: f64) {
+        use crate::control::Target;
+        self.journal.log(ms(now), "ctrl", &format!("screen {}", target.name()));
+        while self.screens.len() > 1 && !(target != Target::Probe && *self.top() == Screen::Diagnostics) {
+            self.pop(now);
+        }
+        if target != Target::Probe && *self.top() != Screen::Diagnostics {
+            self.push(Screen::Diagnostics, now);
+        }
+        if target == Target::Report {
+            self.report_requested = true;
         }
     }
 
@@ -392,6 +429,36 @@ mod tests {
         assert_eq!(*app.top(), Screen::Probe);
         assert!(app.exit.is_none(), "Back on other screens does not arm the exit");
         assert!(!app.back.is_armed(2.5));
+    }
+
+    #[cfg(feature = "test-channel")]
+    #[test]
+    fn control_presses_act_but_are_not_remote_keys() {
+        use crate::control::Target;
+        let mut app = App::default();
+        for b in DIAGNOSTICS_COMBO {
+            app.press(b, 1.0);
+        }
+        assert_eq!(*app.top(), Screen::Diagnostics);
+        assert!(app.seen.keys.is_empty(), "synthetic presses are not remote codes");
+        app.press(Button::Ok, 2.0);
+        assert!(app.report_requested);
+        app.report_requested = false;
+        app.go_to(Target::Probe, 3.0);
+        assert_eq!(app.screens, vec![Screen::Probe]);
+        app.go_to(Target::Report, 4.0);
+        assert_eq!(*app.top(), Screen::Diagnostics);
+        assert!(app.report_requested);
+        let view = ReportView { id: "ABC123".into(), pages: vec![vec![]], page: 0 };
+        app.push(Screen::Report(view), 4.5);
+        app.go_to(Target::Diagnostics, 5.0);
+        assert_eq!(app.screens, vec![Screen::Probe, Screen::Diagnostics]);
+        assert!(app.journal.entries().any(|e| e.kind == "ctrl" && e.text == "press OK"));
+        // Holding is not simulated: a synthetic OK never closes the app.
+        app.go_to(Target::Probe, 6.0);
+        app.press(Button::Ok, 6.0);
+        app.update(20.0);
+        assert!(app.exit.is_none());
     }
 
     #[test]

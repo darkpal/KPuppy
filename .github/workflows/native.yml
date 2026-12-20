@@ -37,12 +37,21 @@ jobs:
       - name: Test the app
         run: cargo test --locked
 
+      - name: Test the app with the control channel (test builds)
+        run: cargo test --locked --features test-channel
+
+      - name: Check the scenario scripts
+        run: python3 -m py_compile scenarios/*.py
+
       - name: Test the report relay
         working-directory: native/report-relay
         run: npm test
 
       - name: Build the IPK
         run: ./scripts/build-webos.sh
+
+      - name: Build the test IPK (control channel, version x.y.9xxx)
+        run: ./scripts/build-webos.sh --test
 
       - uses: actions/upload-artifact@v4
         with:

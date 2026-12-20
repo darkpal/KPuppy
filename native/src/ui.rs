@@ -48,6 +48,9 @@ pub struct View {
     /// Where the journal is kept.
     pub journal_place: String,
     pub texture_bytes: usize,
+    /// Test builds: the text of the yellow banner shown on every screen
+    /// (build marking and control-channel pairing code). None in releases.
+    pub test_banner: Option<String>,
 }
 
 pub fn uptime_text(seconds: f64) -> String {
@@ -120,6 +123,13 @@ pub fn draw(sc: &mut Screen, app: &App, view: &View, now: f64, cursor_px: Option
         Page::Probe => draw_probe(sc, app, view, now),
         Page::Diagnostics => draw_diagnostics(sc, app, view, now),
         Page::Report(report) => draw_report(sc, report),
+    }
+    if let Some(banner) = &view.test_banner {
+        // Test builds are marked on every screen so they cannot pass for a
+        // release.
+        let bw = sc.base_width();
+        sc.rect(0.0, 0.0, bw, 30.0, REMOTE_YELLOW);
+        sc.label(MEDIUM, 20.0, 48.0, 22.0, banner, BG, bw - 96.0);
     }
     if let Some((cx, cy)) = cursor_px {
         // Pointer marker in pixels: a ring with a dot, drawn on top.

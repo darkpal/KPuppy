@@ -7,10 +7,17 @@ description = "Native (non-browser) KPuppy client for LG webOS TVs"
 license = "MIT"
 publish = false
 
+[features]
+# Test builds only (native/SPEC.md, section 9): the control channel for the
+# agent's tests on the TV. Release builds are built without it, so they do
+# not contain the channel at all.
+test-channel = ["dep:miniz_oxide"]
+
 [dependencies]
 fontdue = "0.9"
 glow = "0.18"
 libc = "0.2"
+miniz_oxide = { version = "0.9", optional = true }
 
 [profile.release]
 opt-level = 3

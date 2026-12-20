@@ -1,3 +1,5 @@
 target/
 build/
 dist/
+__pycache__/
+scenario-out/

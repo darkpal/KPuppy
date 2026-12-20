@@ -6,6 +6,8 @@
 mod app;
 mod atlas;
 mod compat;
+#[cfg(feature = "test-channel")]
+mod control;
 mod fonts;
 mod gfx;
 mod input;
@@ -28,6 +30,14 @@ use sdl::{Sdl, gl_attr};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const APP_ID: &str = report::APP_ID;
+/// The appinfo.json version; test builds get the patch number plus 9000
+/// (webOS accepts only three numbers), see build.rs.
+const PACKAGE_VERSION: &str = env!("KPUPPY_PACKAGE_VERSION");
+
+/// The version shown and logged: test builds say so.
+fn version_label() -> String {
+    if cfg!(feature = "test-channel") { format!("{VERSION}-test") } else { VERSION.to_owned() }
+}
 
 static START: OnceLock<Instant> = OnceLock::new();
 /// Where the journal file lives, for the panic hook and fatal errors.
@@ -293,7 +303,7 @@ fn choose_data_dir(storage: &[probe::StorageResult]) -> Option<(PathBuf, &'stati
 fn show_report(app: &mut App, view: &ui::View, text: &mut text::Text, build: &str, now: f64, scale: f32, draw_w: i32) {
     let now_unix = probe::unix_now();
     let seed = now_unix ^ (u64::from(std::process::id()) << 32) ^ (now * 1e6) as u64;
-    let mut report = report::Report::new(report::short_id(seed), now_unix, VERSION, build);
+    let mut report = report::Report::new(report::short_id(seed), now_unix, &version_label(), build);
     let perf = match app.stats.frame_ms(now, 10.0) {
         Some((avg, max)) => format!(
             "{:.0} fps · frame {avg:.1} ms, worst in 10 s {max:.1} ms · slow frames {} in 10 s, {} in total",
@@ -348,6 +358,7 @@ fn main() {
     let commit = option_env!("KPUPPY_BUILD_COMMIT").unwrap_or("dev");
     let date = option_env!("KPUPPY_BUILD_DATE").unwrap_or("local build");
     let build = format!("{commit} {date}");
+    let version = version_label();
 
     let mut sdl = Sdl::load().unwrap_or_else(|e| fatal(&e));
 
@@ -371,9 +382,9 @@ fn main() {
     }
     storage_dirs.push(("/tmp".into(), PathBuf::from("/tmp")));
     let storage: Vec<probe::StorageResult> =
-        storage_dirs.iter().map(|(label, path)| probe::probe_dir(label, path, VERSION, now_unix)).collect();
+        storage_dirs.iter().map(|(label, path)| probe::probe_dir(label, path, &version, now_unix)).collect();
     let data_dir = choose_data_dir(&storage);
-    let journal = journal::Journal::open(data_dir.as_ref().map(|(d, _)| d.as_path()), VERSION, now_unix);
+    let journal = journal::Journal::open(data_dir.as_ref().map(|(d, _)| d.as_path()), &version, now_unix);
     if let Some(dir) = journal.dir() {
         let _ = JOURNAL_DIR.set(dir.to_path_buf());
     }
@@ -383,11 +394,17 @@ fn main() {
     };
     install_crash_handlers();
     let mut app = App::new(journal);
-    app.journal.log(uptime_ms(), "info", &format!("start {APP_ID} {VERSION} build {build}"));
+    app.journal.log(
+        uptime_ms(),
+        "info",
+        &format!("start {APP_ID} {version} (package {PACKAGE_VERSION}) build {build}"),
+    );
     app.journal.log(uptime_ms(), "info", &format!("previous run: {}", app.journal.previous.describe()));
     if let Some(params) = &args.launch_params {
         app.journal.log(uptime_ms(), "info", &format!("launch params {params}"));
     }
+    #[cfg(feature = "test-channel")]
+    let mut control = test_build::start(&mut app);
 
     // Receive Back and Exit instead of letting the TV handle them
     // (LG SDL hints from SDL_webOS.h; ignored by other SDL builds).
@@ -415,7 +432,7 @@ fn main() {
     let t_fonts = Instant::now();
 
     // Platform facts, gathered once.
-    let version = sdl.linked_version();
+    let sdl_version = sdl.linked_version();
     let driver = sdl.video_driver().unwrap_or_else(|| "?".into());
     let mode = sdl.current_display_mode(0).or_else(|| sdl.desktop_display_mode(0));
     let panel = sdl.webos_panel_resolution();
@@ -473,9 +490,9 @@ fn main() {
     });
     system.push(format!(
         "SDL {}.{}.{} · driver {driver} · webOS extensions {} · {}",
-        version.major,
-        version.minor,
-        version.patch,
+        sdl_version.major,
+        sdl_version.minor,
+        sdl_version.patch,
         yes_no(sdl.has_webos_extensions()),
         sdl.library_path
     ));
@@ -551,7 +568,11 @@ fn main() {
 
     let mut view = ui::View {
         title: "KPuppy Native · этап 0".into(),
-        meta: format!("v{VERSION} · {commit} · {date}"),
+        meta: if cfg!(feature = "test-channel") {
+            format!("v{version} (пакет {PACKAGE_VERSION}) · {commit} · {date}")
+        } else {
+            format!("v{version} · {commit} · {date}")
+        },
         system,
         refresh_hz,
         frames: 0,
@@ -559,6 +580,7 @@ fn main() {
         display,
         journal_place,
         texture_bytes: gfx.texture_bytes(),
+        test_banner: None,
     };
 
     // Test-only: KPUPPY_TEST_CRASH=panic|segv crashes after
@@ -569,6 +591,8 @@ fn main() {
 
     let expected_ms = 1000.0 / refresh_hz;
     let mut last_frame_end = Instant::now();
+    #[cfg(feature = "test-channel")]
+    let mut snapshot_replies: Vec<std::sync::mpsc::Sender<control::Reply>> = Vec::new();
     let (mut slow_pending, mut slow_worst, mut slow_logged_at) = (0u32, 0.0f32, 0.0f64);
     loop {
         let now = start.elapsed().as_secs_f64();
@@ -585,6 +609,12 @@ fn main() {
             (draw_w, draw_h) = sdl.drawable_size(window);
         }
         let scale = draw_h.max(1) as f32 / 1080.0;
+        #[cfg(feature = "test-channel")]
+        {
+            let frame_info = test_build::FrameInfo { draw_w, draw_h, refresh_hz };
+            snapshot_replies.extend(test_build::handle(&mut control, &mut app, &view, &frame_info, now));
+            view.test_banner = Some(test_build::banner(&control));
+        }
         if app.report_requested {
             app.report_requested = false;
             show_report(&mut app, &view, &mut text, &build, now, scale, draw_w);
@@ -605,6 +635,14 @@ fn main() {
             ui::draw(&mut screen, &app, &view, now, cursor_px);
         }
         gfx.end();
+        #[cfg(feature = "test-channel")]
+        if !snapshot_replies.is_empty() {
+            let rgba = gfx.read_pixels(draw_w, draw_h);
+            for reply in snapshot_replies.drain(..) {
+                let pixels = control::Reply::Pixels { width: draw_w as u32, height: draw_h as u32, rgba: rgba.clone() };
+                let _ = reply.send(pixels);
+            }
+        }
         sdl.gl_swap_window(window);
         view.frames += 1;
 
@@ -672,6 +710,234 @@ fn main() {
     sdl.quit();
     // Marked clean only after SDL shut down without crashing.
     app.journal.close(probe::unix_now());
+}
+
+/// Test builds only: the control channel's side in the app (native/SPEC.md,
+/// section 9). Commands arrive on the channel's thread and are carried out
+/// here, on the render thread, between frames.
+#[cfg(feature = "test-channel")]
+mod test_build {
+    use std::sync::mpsc::Sender;
+
+    use crate::app::{App, Screen};
+    use crate::control::{self, Command, Control, Reply, Status};
+    use crate::input::Button;
+    use crate::report::json_escape;
+    use crate::{APP_ID, PACKAGE_VERSION, ui, uptime_ms, version_label};
+
+    pub struct FrameInfo {
+        pub draw_w: i32,
+        pub draw_h: i32,
+        pub refresh_hz: f32,
+    }
+
+    /// The control channel and what the journal last heard of it.
+    pub struct Channel {
+        control: Control,
+        last: String,
+    }
+
+    /// Starts listening with a fresh code. The code is shown on screen and
+    /// also written to the app's own data folder, readable over the TV's root
+    /// SSH, so a scripted test can pair without anyone reading the screen.
+    /// The code itself never goes into the journal or reports.
+    pub fn start(app: &mut App) -> Channel {
+        let code = control::new_code();
+        if let Some(dir) = app.journal.dir() {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join("control-code");
+            let _ = std::fs::remove_file(&path);
+            if std::fs::write(&path, format!("{code}\n")).is_ok() {
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+        let mut channel = Channel { control: Control::start(code), last: String::new() };
+        channel.note_status(app);
+        channel
+    }
+
+    impl Channel {
+        /// Journals pairing, disconnects, the lock and failures.
+        fn note_status(&mut self, app: &mut App) {
+            let (key, text) = match self.control.status() {
+                Status::Listening { .. } if self.last.is_empty() => {
+                    ("listening".to_owned(), format!("control channel listening on port {}", control::PORT))
+                }
+                Status::Listening { .. } => ("listening".to_owned(), "control channel connection closed".to_owned()),
+                Status::Paired { peer } => (format!("paired {peer}"), format!("control channel paired with {peer}")),
+                Status::Locked => ("locked".to_owned(), "control channel locked after 5 wrong codes".to_owned()),
+                Status::Failed(e) => (format!("failed {e}"), format!("control channel not working: {e}")),
+            };
+            if key != self.last {
+                let kind = if key.starts_with("failed") || key == "locked" { "warn" } else { "ctrl" };
+                app.journal.log(uptime_ms(), kind, &text);
+                self.last = key;
+            }
+        }
+    }
+
+    pub fn banner(channel: &Channel) -> String {
+        let state = match channel.control.status() {
+            Status::Listening { code } => format!("канал управления: порт {}, код {code}", control::PORT),
+            Status::Paired { peer } => format!("канал управления: подключён {peer}"),
+            Status::Locked => "канал управления заблокирован: неверный код 5 раз, перезапустите приложение".to_owned(),
+            Status::Failed(e) => format!("канал управления не работает: {e}"),
+        };
+        format!("ТЕСТОВАЯ СБОРКА {} · пакет {PACKAGE_VERSION} · {state}", version_label())
+    }
+
+    fn json_list<T>(items: impl IntoIterator<Item = T>, f: impl Fn(T) -> String) -> String {
+        format!("[{}]", items.into_iter().map(f).collect::<Vec<_>>().join(","))
+    }
+
+    fn screen_name(screen: &Screen) -> &'static str {
+        match screen {
+            Screen::Probe => "probe",
+            Screen::Diagnostics => "diagnostics",
+            Screen::Report(_) => "report",
+        }
+    }
+
+    /// The visible elements of the current screen and where the focus is.
+    pub fn tree(app: &App, view: &ui::View) -> String {
+        let stack = json_list(&app.screens, |s| format!("\"{}\"", screen_name(s)));
+        let (focus, elements) = match app.top() {
+            Screen::Probe => {
+                let keys = [
+                    Button::Red,
+                    Button::Green,
+                    Button::Yellow,
+                    Button::Blue,
+                    Button::Up,
+                    Button::Left,
+                    Button::Ok,
+                    Button::Right,
+                    Button::Down,
+                    Button::Back,
+                    Button::Exit,
+                ];
+                let keys = json_list(keys, |b| {
+                    format!(
+                        "{{\"role\":\"key\",\"name\":\"{}\",\"seen\":{},\"held\":{}}}",
+                        b.label(),
+                        app.seen.find(b).is_some(),
+                        app.held.contains(&b)
+                    )
+                });
+                let elements = format!(
+                    "[{{\"role\":\"group\",\"name\":\"remote-keys\",\"children\":{keys}}},\
+                     {{\"role\":\"list\",\"name\":\"seen-keys\",\"count\":{}}},\
+                     {{\"role\":\"panel\",\"name\":\"system\",\"lines\":{}}},\
+                     {{\"role\":\"list\",\"name\":\"events\",\"count\":{}}},\
+                     {{\"role\":\"banner\",\"name\":\"back-again\",\"visible\":{}}}]",
+                    app.seen.keys.len(),
+                    view.system.len(),
+                    app.log.lines.len(),
+                    app.back.is_armed(crate::START.get().map_or(0.0, |s| s.elapsed().as_secs_f64()))
+                );
+                ("none", elements)
+            }
+            Screen::Diagnostics => (
+                "send-report",
+                format!(
+                    "[{{\"role\":\"button\",\"name\":\"send-report\",\"focused\":true}},\
+                     {{\"role\":\"list\",\"name\":\"journal\",\"count\":{}}}]",
+                    app.journal.entries().len()
+                ),
+            ),
+            Screen::Report(r) => (
+                "pager",
+                format!(
+                    "[{{\"role\":\"pager\",\"name\":\"report\",\"id\":\"{}\",\"page\":{},\"pages\":{},\"lines\":{}}}]",
+                    json_escape(&r.id),
+                    r.page + 1,
+                    r.pages.len(),
+                    r.pages.get(r.page).map_or(0, |p| p.len())
+                ),
+            ),
+        };
+        format!(
+            "{{\"ok\":true,\"screen\":\"{}\",\"stack\":{stack},\"focus\":\"{focus}\",\"elements\":{elements}}}",
+            screen_name(app.top())
+        )
+    }
+
+    pub fn stats(app: &App, view: &ui::View, now: f64) -> String {
+        let (avg2, max2) = app.stats.frame_ms(now, 2.0).unwrap_or((0.0, 0.0));
+        let (avg10, max10) = app.stats.frame_ms(now, 10.0).unwrap_or((0.0, 0.0));
+        let (rss, peak) = control::memory_kb();
+        let opt = |v: Option<u64>| v.map_or("null".to_owned(), |v| v.to_string());
+        format!(
+            "{{\"ok\":true,\"uptime_s\":{now:.1},\"frames\":{},\"fps\":{:.1},\"frame_avg_ms_2s\":{avg2:.2},\
+             \"frame_max_ms_2s\":{max2:.2},\"frame_avg_ms_10s\":{avg10:.2},\"frame_max_ms_10s\":{max10:.2},\
+             \"slow_frames_10s\":{},\"slow_frames_total\":{},\"texture_bytes\":{},\"rss_kb\":{},\"rss_peak_kb\":{},\
+             \"journal_entries\":{}}}",
+            view.frames,
+            app.stats.fps(now),
+            app.stats.long_recent(),
+            app.stats.long_frames,
+            view.texture_bytes,
+            opt(rss),
+            opt(peak),
+            app.journal.total
+        )
+    }
+
+    fn info(view: &ui::View, frame: &FrameInfo) -> String {
+        format!(
+            "{{\"ok\":true,\"channel\":\"{}/1\",\"app\":\"{APP_ID}\",\"version\":\"{}\",\"package_version\":\"{PACKAGE_VERSION}\",\
+             \"kind\":\"test\",\"meta\":\"{}\",\"device\":\"{}\",\"drawable\":[{},{}],\"refresh_hz\":{}}}",
+            control::MARKER,
+            version_label(),
+            json_escape(&view.meta),
+            json_escape(&view.device),
+            frame.draw_w,
+            frame.draw_h,
+            frame.refresh_hz
+        )
+    }
+
+    /// Carries out waiting commands; returns the snapshot requests, which
+    /// are answered after the next frame is drawn.
+    pub fn handle(
+        channel: &mut Channel,
+        app: &mut App,
+        view: &ui::View,
+        frame: &FrameInfo,
+        now: f64,
+    ) -> Vec<Sender<Reply>> {
+        channel.note_status(app);
+        let mut snapshots = Vec::new();
+        for request in channel.control.poll() {
+            let answer = match request.command {
+                // Answered by the channel's own thread; never sent here.
+                Command::Pair(_) | Command::Ping => "{\"ok\":true}".to_owned(),
+                Command::Press(button) => {
+                    app.press(button, now);
+                    format!("{{\"ok\":true,\"screen\":\"{}\"}}", screen_name(app.top()))
+                }
+                Command::Screen(target) => {
+                    app.go_to(target, now);
+                    format!("{{\"ok\":true,\"screen\":\"{}\"}}", target.name())
+                }
+                Command::Snapshot => {
+                    if app.visible {
+                        snapshots.push(request.reply);
+                    } else {
+                        let _ =
+                            request.reply.send(Reply::Json("{\"ok\":false,\"error\":\"the app is hidden\"}".into()));
+                    }
+                    continue;
+                }
+                Command::Stats => stats(app, view, now),
+                Command::Tree => tree(app, view),
+                Command::Player => "{\"ok\":true,\"player\":null,\"note\":\"no player before stage 3\"}".to_owned(),
+                Command::Info => info(view, frame),
+            };
+            let _ = request.reply.send(Reply::Json(answer));
+        }
+        snapshots
+    }
 }
 
 #[cfg(test)]

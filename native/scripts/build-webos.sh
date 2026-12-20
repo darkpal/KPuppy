@@ -4,12 +4,25 @@
 #   com.kpuppy.native_<version>_arm.ipk
 #   com.kpuppy.native.manifest.json   (Homebrew Channel manifest)
 #
+# With --test it builds the test build instead (native/SPEC.md, section 9):
+# the control channel is compiled in, the package version is the patch
+# number plus 9000 (0.1.0 -> 0.1.9000), the title says TEST, and there is
+# no Homebrew Channel manifest:
+#   com.kpuppy.native_<major>.<minor>.<patch + 9000>_arm.ipk
+#
 # Needs: rustup (installs the toolchain from rust-toolchain.toml), the
 # Debian/Ubuntu package gcc-arm-linux-gnueabi, python3 and readelf, Node.js
 # (npx runs ares-package), curl and tar (sysroot download).
 # Set WEBOS_SYSROOT to use an already unpacked sysroot.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+KIND=release
+case "${1:-}" in
+  "") ;;
+  --test) KIND=test ;;
+  *) echo "usage: $0 [--test]" >&2; exit 2 ;;
+esac
 
 TARGET=armv7-unknown-linux-gnueabi
 APP_ID=com.kpuppy.native
@@ -22,6 +35,24 @@ command -v arm-linux-gnueabi-gcc >/dev/null || {
 }
 SYSROOT="${WEBOS_SYSROOT:-$(scripts/fetch-webos-sysroot.sh)}"
 VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+if ! [[ "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+  echo "Cargo.toml version $VERSION is not three numbers, which webOS requires" >&2
+  exit 1
+fi
+if (( BASH_REMATCH[3] >= 9000 )); then
+  echo "patch numbers from 9000 up are reserved for test builds" >&2
+  exit 1
+fi
+MARKER=kpuppy-control-channel
+TITLE="KPuppy Native"
+FEATURES=()
+PACKAGE_VERSION="$VERSION"
+if [ "$KIND" = test ]; then
+  PACKAGE_VERSION="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 9000))"
+  TITLE="KPuppy Native TEST"
+  FEATURES=(--features test-channel)
+fi
+export KPUPPY_PACKAGE_VERSION="$PACKAGE_VERSION"
 
 # Link against the sysroot's glibc 2.12 rather than the cross compiler's own
 # newer one: -B and -L put the sysroot's start files and libraries first.
@@ -38,9 +69,16 @@ fi
 export KPUPPY_BUILD_COMMIT="$commit"
 export KPUPPY_BUILD_DATE="$(date -u +%Y-%m-%d)"
 
-cargo build --release --locked --target "$TARGET"
+cargo build --release --locked --target "$TARGET" "${FEATURES[@]}"
 BIN="target/$TARGET/release/kpuppy-native"
 python3 -I scripts/check-elf.py "$BIN" "$SYSROOT"
+# The control channel must be physically absent from release builds.
+if LC_ALL=C grep -qaF "$MARKER" "$BIN"; then
+  [ "$KIND" = test ] || { echo "release binary contains the control channel" >&2; exit 1; }
+else
+  [ "$KIND" = release ] || { echo "test binary lacks the control channel" >&2; exit 1; }
+fi
+echo "$KIND build: control channel $([ "$KIND" = test ] && echo present || echo absent)"
 
 stage="build/ipk/$APP_ID"
 rm -rf build/ipk
@@ -49,13 +87,20 @@ cp "$BIN" "$stage/kpuppy-native"
 cp webos/icon.png webos/largeIcon.png "$stage/"
 cp assets/fonts/LICENSE-Roboto.txt "$stage/licenses/"
 cp ../LICENSE "$stage/licenses/LICENSE-KPuppy.txt"
-sed "s/0\.0\.0-placeholder/$VERSION/" webos/appinfo.json > "$stage/appinfo.json"
+sed -e "s/0\.0\.0-placeholder/$PACKAGE_VERSION/" -e "s/\"title\": \"KPuppy Native\"/\"title\": \"$TITLE\"/" \
+  webos/appinfo.json > "$stage/appinfo.json"
+grep -qF "\"title\": \"$TITLE\"" "$stage/appinfo.json"
 
-ipk="${APP_ID}_${VERSION}_arm.ipk"
+ipk="${APP_ID}_${PACKAGE_VERSION}_arm.ipk"
 rm -f "dist/$ipk"
 npx --yes -p "$ARES_CLI" ares-package "$stage" -o dist
 test -f "dist/$ipk"
 sha="$(sha256sum "dist/$ipk" | cut -d' ' -f1)"
+if [ "$KIND" = test ]; then
+  echo "dist/$ipk"
+  echo "sha256 $sha"
+  exit 0
+fi
 cat > "dist/$APP_ID.manifest.json" <<JSON
 {
   "id": "$APP_ID",

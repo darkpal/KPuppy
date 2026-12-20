@@ -11,7 +11,8 @@ of every remote key pressed, the Magic Remote pointer position, frame timing
 and platform facts, and exits on Back (pressed twice) or when OK is held for
 three seconds. It already has the diagnostics required from the first stage:
 a crash-proof journal, the diagnostics screen and "Send report" (shown on the
-TV page by page until the report relay is deployed). There is no KinoPub
+TV page by page until the report relay is deployed). Test builds add a
+control channel for scenario tests on the TV. There is no KinoPub
 functionality yet.
 
 The web app in the repository root is unaffected by anything in `native/`.
@@ -33,12 +34,15 @@ native/
     probe.rs                  platform facts (CPU, memory, storage, libraries)
     ui.rs                     probe, diagnostics and report screens
     compat.rs                 getauxval for the glibc 2.12 sysroot
+    control.rs                control channel (test builds only)
+  build.rs                    package version (x.y.z, test builds x.y.z+9000)
   assets/fonts/               Roboto Regular and Medium (Apache License 2.0)
   webos/                      appinfo.json template and icons
   scripts/
     build-webos.sh            ARM build, ELF check, IPK and Homebrew manifest
     fetch-webos-sysroot.sh    downloads the webOS sysroot (checksum pinned)
     check-elf.py              verifies the binary can load on the TV
+  scenarios/                  scenario tests over the control channel
   report-relay/               the report relay (one function, own README)
 ```
 
@@ -98,7 +102,10 @@ cd native
 ```
 
 The result is `native/dist/com.kpuppy.native_<version>_arm.ipk` and
-`native/dist/com.kpuppy.native.manifest.json`.
+`native/dist/com.kpuppy.native.manifest.json`. `./scripts/build-webos.sh
+--test` builds the test build instead (next section):
+`native/dist/com.kpuppy.native_<major>.<minor>.<patch + 9000>_arm.ipk`, no
+manifest.
 
 How the build works:
 
@@ -123,6 +130,9 @@ How the build works:
   the sysroot has, needs no glibc newer than 2.12 and no libgcc newer than
   GCC 7 (webOS 5/6 ship GCC 8 runtimes), and does not export `getauxval`.
 - **Package.** `ares-package` from `@webos-tools/cli` (pinned) builds the IPK.
+- **Release or test.** The script fails if a release binary contains the
+  control channel or a test binary lacks it (it looks for the channel's
+  marker string in the executable).
 
 ## Installing on the TV
 
@@ -135,7 +145,107 @@ ares-install --device <tv> com.kpuppy.native_<version>_arm.ipk
 ares-launch --device <tv> com.kpuppy.native
 ```
 
-webOS Dev Manager can install the same file.
+webOS Dev Manager can install the same file. The test build has the same
+app id, so installing it replaces the release build and the other way round;
+the launcher shows it as "KPuppy Native TEST".
+
+## Test builds and the control channel
+
+native/SPEC.md (section 9) asks for a service channel through which an agent
+drives the app on the TV and reads results back, so that scenario tests run
+without the owner. It is in `src/control.rs`, behind the Cargo feature
+`test-channel`:
+
+- **Only in test builds.** The module is compiled only with the feature
+  (`#[cfg]`, not a setting), and `build-webos.sh` checks that release
+  binaries do not contain it.
+- **Marked.** A yellow strip across the top of every screen says
+  "ТЕСТОВАЯ СБОРКА", the version is `0.1.0-test`, the package version is
+  `0.1.9000` (webOS accepts only three numbers, so test builds add 9000 to
+  the patch number) and the launcher title ends in TEST.
+- **Pairing.** The app picks a random six-digit code at start, shows it in
+  the strip and writes it to `control-code` (mode 0600) in its data folder,
+  where a scripted test can read it over SSH. Every command except `PING`
+  needs `PAIR <code>` first, on each connection. Five wrong codes lock the
+  channel until the app restarts. The code never goes into the journal or
+  reports; pairing, disconnects and the lock do.
+- **Local network only.** TCP port 5787; connections from addresses other
+  than loopback, private (10/8, 172.16/12, 192.168/16), link-local and IPv6
+  unique-local ones are closed without an answer. One connection at a time.
+- **Nothing beyond the list.** One text command per line, one JSON object
+  per line back:
+
+| Command | Answer |
+| --- | --- |
+| `PING` | `{"ok":true}` (works before pairing) |
+| `PAIR <code>` | pairs this connection |
+| `INFO` | app, version, package version, build, device, drawable size, refresh rate |
+| `PRESS <button>` | acts like a remote key: `Up Down Left Right Ok Back Exit Red Green Yellow Blue` |
+| `SCREEN probe\|diagnostics\|report` | opens that screen (`report` builds a new report) |
+| `SNAPSHOT` | the next frame as PNG in base64, read from the GL back buffer |
+| `STATS` | frame rate, average and worst frame time, slow frames, memory (RSS and peak), texture memory |
+| `TREE` | the screen stack, the visible elements and the focus |
+| `PLAYER` | the player state (`null` until stage 3) |
+
+  Synthetic presses are journalled as `ctrl press <button>` and not counted
+  as remote keys, so the key table still shows only what the real remote
+  sent. A synthetic OK never triggers the hold-to-exit; two Backs on the
+  probe screen do close the app, as from the remote.
+
+To run a test build on a computer:
+
+```bash
+cargo run --release --features test-channel -- --windowed
+```
+
+## Scenario tests
+
+`scenarios/` holds Python 3 (standard library only) scripts that talk to the
+control channel: `kpuppy_control.py` (client), `tv.py` (the TV commands
+below, limited in code to what section 9 of the specification allows) and
+`smoke.py`, the stage 0 scenario:
+
+1. pairs, checks it is a test build, reads the player state;
+2. opens diagnostics and the probe screen by name;
+3. opens diagnostics with the key combination, opens the report, turns its
+   pages, goes back with Back, taking a snapshot of each screen;
+4. opens and closes diagnostics ten times with keys and checks that no frame
+   was slower than 1.5 refresh intervals and memory grew by at most 1 MiB;
+5. checks it ends on the probe screen and that Back twice closes the app.
+
+```bash
+# against a desktop test build (code file in the SDL pref path)
+python3 scenarios/smoke.py --code-file ~/.local/share/KPuppy/native/control-code
+
+# against the TV (code from the screen, or --tv-ssh root@<tv> --code-path <file>)
+python3 scenarios/smoke.py --host <tv address> --code <code> --out scenario-out
+```
+
+It prints each check, writes snapshots and `summary.json` to `--out`, and
+exits with 0 when every check passed. `--max-slow-frames` and
+`--max-rss-growth-kb` change the limits; `--keep-running` skips closing the
+app.
+
+## Access to the TV
+
+Not verified yet: the first connection waits for the owner's consent to the
+exact commands (native/SPEC.md, section 9), and which of them work on the
+owner's model is then recorded here. The planned set, all from the owner's
+computer:
+
+| Purpose | Command |
+| --- | --- |
+| install | `ares-install com.kpuppy.native_<version>_arm.ipk` |
+| start / stop | `ares-launch com.kpuppy.native`, `ares-launch --close com.kpuppy.native` |
+| remove | `ares-install --remove com.kpuppy.native` |
+| list installed apps (read-only) | `ares-install --list` |
+| pairing code, journal, report | `ssh root@<tv> cat <app data folder>/{control-code,journal.log,journal.prev.log,session,last-report.json}` |
+| memory and load | `ssh root@<tv> cat /proc/meminfo`, `ssh root@<tv> cat /proc/loadavg` |
+| screen contents | `SNAPSHOT` over the control channel (port 5787) |
+
+Nothing else runs on the TV: no system files or settings, no other apps or
+their data, no reboots, no packages or services. The app's data folder is
+shown on the diagnostics screen ("Journal: …").
 
 ## Dependencies and why
 
@@ -159,5 +269,7 @@ webOS Dev Manager can install the same file.
   stage 1 decision.
 - **[`libc`](https://crates.io/crates/libc)** for `dlopen`, `uname` and the
   getauxval replacement.
+- **[`miniz_oxide`](https://crates.io/crates/miniz_oxide)**, test builds
+  only: compresses `SNAPSHOT` PNGs.
 
 No other dependencies; nothing is compiled from C.
