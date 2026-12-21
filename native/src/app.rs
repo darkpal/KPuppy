@@ -130,6 +130,8 @@ pub struct App {
     home_saved_at: f64,
     /// Test builds: focus moves go to navigation.log.
     pub navigation_log: Option<std::fs::File>,
+    /// A remote key was pressed: the main loop hides the pointer.
+    pub hide_pointer: bool,
 }
 
 impl Default for App {
@@ -197,6 +199,7 @@ impl App {
             network: None,
             home_saved_at: f64::NEG_INFINITY,
             navigation_log: None,
+            hide_pointer: false,
         }
     }
 
@@ -582,6 +585,9 @@ impl App {
             _ => {}
         }
         let Some(b) = button else { return };
+        if self.cursor_visible != Some(false) && matches!(self.top(), Screen::Browse | Screen::Auth) {
+            self.hide_pointer = true;
+        }
         self.act(b, repeat, now);
     }
 
@@ -829,6 +835,22 @@ mod tests {
         assert!(app.exit.is_none(), "OK on the browsing screens never exits");
         app.update(10.0);
         assert!(app.exit.is_none());
+    }
+
+    #[test]
+    fn remote_keys_hide_the_pointer() {
+        let mut app = App::default();
+        press(&mut app, SC_RIGHT, 1.0);
+        assert!(app.hide_pointer, "a key hides the pointer");
+        app.hide_pointer = false;
+        // Once webOS says it is hidden, keys do not ask again.
+        app.handle(&key(true, crate::input::SC_WEBOS_CURSOR_HIDE), 2.0, &Names);
+        press(&mut app, SC_RIGHT, 2.1);
+        assert!(!app.hide_pointer);
+        // Moving the remote shows it; the next key hides it again.
+        app.handle(&key(true, crate::input::SC_WEBOS_CURSOR_SHOW), 3.0, &Names);
+        press(&mut app, SC_LEFT, 3.1);
+        assert!(app.hide_pointer);
     }
 
     #[test]

@@ -325,6 +325,7 @@ struct Fns {
     // LG webOS extensions (`SDL_webOS.h`); absent on desktop SDL builds.
     webos_get_panel_resolution: Option<unsafe extern "C" fn(*mut c_int, *mut c_int) -> c_int>,
     webos_get_refresh_rate: Option<unsafe extern "C" fn(*mut c_int) -> c_int>,
+    webos_cursor_visibility: Option<unsafe extern "C" fn(c_int) -> c_int>,
 }
 
 pub struct Sdl {
@@ -440,6 +441,7 @@ impl Sdl {
             free: required!("SDL_free"),
             webos_get_panel_resolution: optional!("SDL_webOSGetPanelResolution"),
             webos_get_refresh_rate: optional!("SDL_webOSGetRefreshRate"),
+            webos_cursor_visibility: optional!("SDL_webOSCursorVisibility"),
         };
 
         let library_path = loaded_file_of(fns.init as *const c_void).unwrap_or_else(|| requested.clone());
@@ -510,6 +512,13 @@ impl Sdl {
         let f = self.fns.webos_get_panel_resolution?;
         let (mut w, mut h) = (0, 0);
         (unsafe { f(&mut w, &mut h) } != 0).then_some((w, h))
+    }
+
+    /// Shows or hides the Magic Remote's pointer (webOS only); None where
+    /// the library has no such function.
+    pub fn webos_cursor_visibility(&self, visible: bool) -> Option<bool> {
+        let f = self.fns.webos_cursor_visibility?;
+        Some(unsafe { f(c_int::from(visible)) } != 0)
     }
 
     pub fn webos_refresh_rate(&self) -> Option<i32> {

@@ -5,20 +5,21 @@ app in this repository and installed side by side with it as
 `com.kpuppy.native`. The specification is in [`SPEC.md`](SPEC.md) (in
 Russian); progress reports for the owner are in [`STATUS.md`](STATUS.md).
 
-Status: **stage 1** — the interface engine. The app opens on the home
-screen of the web app: the side menu, the rows of posters with the fixed
-focus slot, and a category grid for each section of the menu (movies,
-series, concerts, 3D, documentaries, TV shows), drawn by its own frame loop
-with OpenGL ES 2. The cards carry what the web cards carry (quality, year,
-episode, three ratings, two-line title). The data is test data: real
-public-domain posters with made-up ratings (`testdata/`). A frame counter is
-drawn over the screens; the diagnostics screen (Up Up Down Down Left Right
-Left Right) has the journal, "Send report", the counter switch and stage 0's
-probe of remote codes and platform facts. Test builds add a control channel
-for scenario tests on the TV. On the owner's TV the rows and grids scroll
-without dropped frames, with about 2 ms of work in each 16.7 ms frame (the
-measurements are in `STATUS.md`). There is no KinoPub functionality yet: that
-is stage 2.
+Status: **stage 2** — KinoPub sign-in, home and catalogs. The app signs in
+with KinoPub's device code (and a QR code of the sign-in page), then opens
+on the web app's home screen: the side menu, the rows of posters (continue
+watching, popular and fresh movies and series, new concerts, documentaries
+and TV shows) and a grid for each section of the menu with the web app's
+filters and sorting, all from KinoPub, paging as the focus nears the end.
+The profile page shows the subscription and signs out. The interface is in
+the TV's menu language (Russian, Ukrainian, English or German). Posters are
+downloaded on worker threads and kept on disk; the last home screen is
+shown at once on the next start. Stage 1's engine draws it all: on the
+owner's TV the rows and grids scroll without dropped frames (measurements
+in `STATUS.md`). The diagnostics screen (Up Up Down Down Left Right Left
+Right) has the journal, "Send report", the frame counter switch and stage
+0's probe; test builds add a control channel for scenario tests. Titles,
+playback and the other sections come in later stages (SPEC.md, section 10).
 
 The web app in the repository root is unaffected by anything in `native/`.
 
@@ -33,10 +34,16 @@ native/
     gfx.rs, atlas.rs          GLES 2 batch renderer and glyph atlas packer
     text.rs, fonts.rs         fontdue text rendering with a layout cache
     icons.rs                  menu icons and rating logos from SVG paths
-    images.rs                 posters: worker threads, JPEG, scaling, texture budget
-    browse.rs                 menu, rows and grids: layout and navigation
-    browse_ui.rs              drawing of the menu, rows, grids, cards, frame counter
-    catalog.rs                stage 1 test data (testdata/catalog.tsv)
+    images.rs                 posters: download, disk cache, JPEG, scaling, texture budget
+    net.rs                    HTTPS client (rustls) and URL cleaning for the journal
+    kinopub.rs                KinoPub requests and answers, as the web app uses them
+    api.rs                    requests on worker threads, 5-minute answer cache
+    session.rs                the KinoPub tokens on disk, refresh
+    auth.rs                   sign-in with a device code, QR code
+    feed.rs                   what the home rows and grids show, paging, filters
+    browse.rs                 menu, rows, grids, filters, profile: layout and navigation
+    browse_ui.rs              drawing of the screens, cards, sign-in, clock, frame counter
+    i18n.rs, locale.rs        the four languages, the TV's menu language
     anim.rs                   ease-out scrolling
     app.rs, input.rs          state, screen stack, remote keys, exit rules
     journal.rs                journal on disk, data cleaning, crash records
@@ -48,13 +55,16 @@ native/
     control.rs                control channel (test builds only)
   build.rs                    package version (x.y.z, test builds x.y.z+9000)
   assets/fonts/               Roboto Regular, Medium and Bold (Apache License 2.0)
-  testdata/                   test posters (public domain) and their titles
+  assets/i18n.tsv             the web app's strings (scripts/import-translations.py)
+  assets/i18n-native.tsv      strings only the native app has
+  testdata/                   test posters (public domain) and titles, for tests and the fake server
   webos/                      appinfo.json template and icons
   scripts/
     build-webos.sh            ARM build, ELF check, IPK and Homebrew manifest
     fetch-webos-sysroot.sh    downloads the webOS sysroot (checksum pinned)
     check-elf.py              verifies the binary can load on the TV
-  scenarios/                  scenario tests over the control channel
+    import-translations.py    copies the web app's strings to assets/i18n.tsv
+  scenarios/                  scenario tests over the control channel, fake KinoPub server
   report-relay/               the report relay (one function, own README)
 ```
 
@@ -71,10 +81,54 @@ cargo run --release -- --size 1920x1080      # TV-sized window
 ```
 
 On a keyboard, the arrows move the focus, Enter stands in for OK, Escape
-for Back and F1–F4 for the colour buttons; the mouse stands in for the Magic
-Remote's pointer (hover, click, wheel). `--frames N` exits after N frames. For testing crash records,
+for Back, F1–F4 for the colour buttons and Page Down/Up for CH+/CH−; the
+mouse stands in for the Magic Remote's pointer (hover, click, wheel).
+`--frames N` exits after N frames.
+
+Without a KinoPub account, a test build talks to a fake server that answers
+the app's requests from the test posters (`scenarios/fake_kinopub.py`; it
+approves the sign-in code by itself and can simulate no network or a
+session the server ended):
+
+```bash
+python3 scenarios/fake_kinopub.py --approve-after 3 &
+KPUPPY_API_BASE=http://127.0.0.1:8765 \
+    cargo run --release --features test-channel -- --windowed --size 1920x1080
+```
+
+`KPUPPY_API_BASE` is read only by test builds; release builds always talk
+to KinoPub. For testing crash records,
 `KPUPPY_TEST_CRASH=panic` or `=segv` crashes the app after
 `KPUPPY_TEST_CRASH_FRAME` frames (default 60); the next run reports it.
+
+## KinoPub and the data folder
+
+The app keeps its files in its data folder (on the TV, the folder it is
+installed in; on a computer, SDL's preference path):
+
+| File | What | Who reads it |
+| --- | --- | --- |
+| `kinopub-session.json` | access and refresh tokens, mode 0600 | the app only: never read by tools, never in reports |
+| `home.json` | the last home screen, mode 0600 | the next start, shown until fresh rows arrive |
+| `posters/` | downloaded posters by a hash of their address, at most 150 MB (oldest go first) | the app |
+| `system-language` | the TV's menu language found last time | the next start |
+| `device-registration` | how the device was registered with KinoPub | the app |
+| `journal.log`, `journal.prev.log`, `session`, `last-report.json` | the journal (see below) | reports |
+| `navigation.log` | test builds: focus moves for the navigation test, positions only | the agent, over SSH |
+| `control-code` | test builds: the pairing code | scenario scripts, over SSH |
+
+What the app sends: the requests of the web app (src/api/kinopub.ts) with
+its client id, and the same device registration as the web app on that TV
+(`Kinopub TV`, the web engine's Chrome build as hardware, `Web OS TV
+(Kinopub TV)`, and its user agent), so KinoPub lists the native app like
+the web app, without the app's name. The journal records each request as
+method, path with numbers replaced by `{id}`, parameter names without
+values, status, time and size; never tokens, codes, account names, titles
+or ids of what was watched.
+
+Logging out deletes the tokens and the saved home screen. A refresh that
+fails for lack of network keeps the session (the web app would sign out);
+only a server that refuses the refresh ends it.
 
 ## Diagnostics and reports
 
@@ -248,11 +302,14 @@ without the owner. It is in `src/control.rs`, behind the Cargo feature
 | `PING` | `{"ok":true}` (works before pairing) |
 | `PAIR <code>` | pairs this connection |
 | `INFO` | app, version, package version, build, device, data folder, drawable size, refresh rate |
-| `PRESS <button>` | acts like a remote key: `Up Down Left Right Ok Back Exit Red Green Yellow Blue` |
-| `SCREEN probe\|diagnostics\|report` | opens that screen (`report` builds a new report) |
+| `PRESS <button>` | acts like a remote key: `Up Down Left Right Ok Back Exit Red Green Yellow Blue ChannelUp ChannelDown` |
+| `POINTER <x>,<y>` | moves the pointer to a point in 1920×1080 units, as the Magic Remote does |
+| `CLICK` | the wheel pressed where the pointer is |
+| `WHEEL <n>` | wheel notches where the pointer is |
+| `SCREEN <page>\|probe\|diagnostics\|report` | opens a menu page (`home`, `movies`, `series`, …, `user`) or that screen (`report` builds a new report) |
 | `SNAPSHOT` | the next frame as PNG in base64, read from the GL back buffer |
 | `STATS` | frame rate, average and worst frame time, slow frames, memory (RSS and peak), texture memory |
-| `TREE` | the screen stack, the visible elements and the focus |
+| `TREE` | the screen stack, the visible elements and the focus: positions, counts and states, never titles, ids, codes or account names |
 | `PLAYER` | the player state (`null` until stage 3) |
 
   Synthetic presses are journalled as `ctrl press <button>` and not counted
@@ -273,14 +330,14 @@ control channel: `kpuppy_control.py` (client), `tv.py` (the TV commands
 below, limited in code to what section 9 of the specification allows) and
 two scenarios.
 
-`browse.py` (stage 1) scrolls what the owner will scroll and checks every
+`browse.py` (stages 1 and 2) scrolls what the owner will scroll and checks every
 phase for frames slower than 1.5 presentation intervals. A slow frame the
 TV held, where the app had that frame and the one before ready within half
 an interval and the display gave the buffer back late, is reported apart
 and does not fail a phase (`smoke.py` counts the same way):
 
-1. waits for the home screen, the measured presentation rate and the first
-   screen of posters;
+1. waits for the home screen with its rows loaded, the measured
+   presentation rate and the first screen of posters;
 2. walks the second row to its last card and back, one card every 0.15 s,
    checking that the focused card sits in the fixed slot and the first card
    at the row's edge; then the same with a "held" key (0.05 s apart);
@@ -289,8 +346,19 @@ and does not fail a phase (`smoke.py` counts the same way):
    and Right;
 5. opens the menu with Left from the first column and the series grid
    with OK;
-6. checks the poster textures stay within their budget and, once the
+6. moves the pointer onto a card, then checks that Down lands on the card
+   under it, Right moves on without the row jumping, and a trembling
+   pointer (a few units) leaves the focus where the keys put it;
+7. pages a grid with CH+ and returns to its start with Back;
+8. sets a filter (4K only) through its list, checks the grid reloads, and
+   clears it with «Reset»;
+9. checks the poster textures stay within their budget and, once the
    budget is full, that scrolling the grid again takes no more memory.
+
+The app must be signed in: on the TV the owner signs in once; on a
+computer the fake server approves the code by itself. Snapshots taken on
+the TV show the owner's rows; they stay in the output folder on his
+computer.
 
 `smoke.py` checks the screens behind the diagnostics combination:
 
@@ -418,18 +486,31 @@ Facts the probe and the scenarios found on the OLED55GX3LA (webOS 5.4.1):
   coverage once per size, into the atlas. Both are small and pure Rust.
 - **Posters with [`zune-jpeg`](https://crates.io/crates/zune-jpeg).** A pure
   Rust JPEG decoder with DCT scaling (decoding a large poster straight at a
-  half, quarter or eighth of its size). Decoding, the cover crop and the
-  Catmull-Rom scaling (`images.rs`) run on two worker threads at a lower
-  priority; the render thread uploads at most four finished posters per
-  frame and stops after 2 ms. Textures stay under 48 MB, the least recently
-  drawn go first. The disk cache of scaled posters comes with the network
-  in stage 2.
+  half, quarter or eighth of its size). Downloading, decoding, the cover
+  crop and the Catmull-Rom scaling (`images.rs`) run on four worker threads
+  at a lower priority (they mostly wait for the network); the render thread
+  uploads at most four finished posters per frame and stops after 2 ms.
+  Textures stay under 48 MB, the least recently drawn go first. Downloaded
+  posters stay on disk, 150 MB at most.
+- **HTTPS with [`ureq`](https://crates.io/crates/ureq) 2 and
+  [`rustls`](https://crates.io/crates/rustls)** (crypto from
+  [`ring`](https://crates.io/crates/ring), root certificates from
+  `webpki-roots`). A blocking client is enough: requests run on worker
+  threads, never on the render thread. rustls instead of the TV's OpenSSL:
+  no dependency on the system's library version, and certificates the
+  app carries. ring is the one piece of C and assembly, compiled without
+  the stack protector (its canary would tie the binary to the dynamic
+  loader on 32-bit ARM).
+- **[`serde_json`](https://crates.io/crates/serde_json)** reads KinoPub's
+  answers leniently (numbers that come as strings, nulls).
+- **[`qrcode`](https://crates.io/crates/qrcode)** (without its image
+  dependencies) makes the QR code of the sign-in page.
 - **[`libc`](https://crates.io/crates/libc)** for `dlopen`, `uname` and the
   getauxval replacement.
 - **[`miniz_oxide`](https://crates.io/crates/miniz_oxide)**, test builds
   only: compresses `SNAPSHOT` PNGs.
 
-No other dependencies; nothing is compiled from C.
+No other dependencies; nothing else is compiled from C.
 
 ## Test data
 
@@ -437,7 +518,6 @@ No other dependencies; nothing is compiled from C.
 and years; `testdata/posters/` holds their posters, public domain in the
 United States according to Wikimedia Commons (sources in
 [`testdata/README.md`](testdata/README.md)), cropped to 2:3 and scaled to
-270×405, about the size KinoPub serves. The rows and grids repeat them with
-different ids, so every card has a texture of its own, as with KinoPub.
-Quality, ratings and episode numbers are made up. The package carries the
-posters next to the executable.
+270×405, about the size KinoPub serves. Unit tests decode them, and the fake
+KinoPub server builds its catalog from them with made-up quality, ratings
+and episodes. The package no longer carries them.

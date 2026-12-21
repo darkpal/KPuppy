@@ -523,6 +523,9 @@ fn main() {
     // (LG SDL hints from SDL_webOS.h; ignored by other SDL builds).
     sdl.set_hint("SDL_WEBOS_ACCESS_POLICY_KEYS_BACK", "true");
     sdl.set_hint("SDL_WEBOS_ACCESS_POLICY_KEYS_EXIT", "true");
+    // The pointer hides after 5 s without moving, as in other webOS apps
+    // (without the hint it stays on screen).
+    sdl.set_hint("SDL_WEBOS_CURSOR_SLEEP_TIME", "5000");
     sdl.init(sdl::INIT_VIDEO).unwrap_or_else(|e| fatal(&format!("SDL_Init: {e}")));
     let t_sdl = Instant::now();
 
@@ -758,6 +761,7 @@ fn main() {
     #[cfg(feature = "test-channel")]
     let mut snapshot_replies: Vec<std::sync::mpsc::Sender<control::Reply>> = Vec::new();
     let (mut slow_pending, mut slow_worst, mut slow_logged_at) = (0u32, 0.0f32, 0.0f64);
+    let mut pointer_hide_failed = false;
     loop {
         let now = start.elapsed().as_secs_f64();
         let (journal_before, layouts_before, glyphs_before) = (app.journal.total, text.layouts_built, text.rasterized);
@@ -793,6 +797,16 @@ fn main() {
             }
         }
         app.network(now);
+        // A remote key hides the pointer: the keys lead now (webOS apps do
+        // the same); moving the remote shows it again.
+        if std::mem::take(&mut app.hide_pointer)
+            && let Some(done) = sdl.webos_cursor_visibility(false)
+            && !done
+            && !pointer_hide_failed
+        {
+            pointer_hide_failed = true;
+            app.journal.log(uptime_ms(), "warn", "SDL_webOSCursorVisibility(false) failed");
+        }
         if app.size_changed {
             app.size_changed = false;
             (win_w, win_h) = sdl.window_size(window);
