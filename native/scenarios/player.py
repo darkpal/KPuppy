@@ -267,9 +267,16 @@ class PlayerRun(Scenario):
         self.check(label + ": 0 shows and hides the stream details", shown and self.player().get("info") is False, "")
 
     def leave(self, label, screen):
+        # Back first closes what is over the picture: the «Continue» prompt
+        # of an episode that was started before, a panel, the next card.
+        p = self.player()
+        over = p.get("resume_prompt") or p.get("next_card") is not None or p.get("panel") not in (None, "none")
+        if over:
+            self.press("Back", pause=0.6)
         self.press("Back", pause=0.6)
         tree = self.wait_screen(screen, timeout=6.0)
-        return self.check(label + ": Back leaves the player", tree["screen"] == screen, "stack {}".format(tree["stack"]))
+        detail = "stack {}{}".format(tree["stack"], ", after closing what was over the picture" if over else "")
+        return self.check(label + ": Back leaves the player", tree["screen"] == screen, detail)
 
     # ---- The film ----
 
