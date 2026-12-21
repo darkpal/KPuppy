@@ -1885,6 +1885,13 @@ mod test_build {
                             Some(f) => format!("{{\"ok\":true,\"fake\":{}}}", f.state()),
                             None => "{\"ok\":true,\"fake\":null}".to_owned(),
                         },
+                        (FakeCommand::Slow(ms), _) => match fake {
+                            Some(f) => {
+                                f.delay_ms.store(ms, std::sync::atomic::Ordering::Relaxed);
+                                format!("{{\"ok\":true,\"slow_ms\":{ms}}}")
+                            }
+                            None => "{\"ok\":false,\"error\":\"not the made-up KinoPub\"}".to_owned(),
+                        },
                         (FakeCommand::Next, Some(m)) => match std::fs::write(&m, "1") {
                             Ok(()) => "{\"ok\":true,\"next_launch\":\"fake\"}".to_owned(),
                             Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e.to_string())),

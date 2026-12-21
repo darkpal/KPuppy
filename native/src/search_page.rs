@@ -17,7 +17,7 @@ use crate::icons::Icon;
 use crate::input::Button;
 use crate::keyboard::{KeyOut, Keyboard};
 use crate::lists::{ContentType, Sort, sorted};
-use crate::pages::{PageOut, centred_note, sort_hints};
+use crate::pages::{PageOut, centred_note};
 use crate::text::{MEDIUM, REGULAR};
 
 static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -34,6 +34,16 @@ const FIELDS: [(Option<&str>, &str); 4] = [
 ];
 const HEADER_TOP: f32 = GRID_TITLE_TOP;
 const HEADER_H: f32 = 64.0;
+/// .search-filter-label.
+const FILTER_LABEL_PX: f32 = 19.0;
+
+/// A filter button's width: its label and value, as .search-filter-button
+/// (content-sized, at least 180 px).
+fn filter_width(p: &mut Painter, label: &str, value: &str) -> f32 {
+    let lw = p.measure(REGULAR, FILTER_LABEL_PX, &format!("{label}:"));
+    let vw = p.measure(MEDIUM, 21.0, value);
+    (18.0 + lw + 8.0 + vw + 12.0 + 16.0 + 18.0).ceil().max(180.0)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Area {
@@ -72,6 +82,10 @@ pub struct SearchPage {
     /// Layout as last drawn: results top, filter buttons, keyboard origin.
     results_top: Cell<f32>,
     buttons: Cell<[[f32; 4]; 2]>,
+    /// The sort hints (year, rating), for the pointer.
+    hints: Cell<[[f32; 4]; 2]>,
+    /// A click on a sort hint, done by the OK that follows it.
+    clicked_sort: Option<Sort>,
     keyboard_at: Cell<(f32, f32)>,
     /// The open list's options as drawn.
     options: std::cell::RefCell<Vec<[f32; 4]>>,
@@ -101,6 +115,8 @@ impl Default for SearchPage {
             types_requested: false,
             results_top: Cell::new(300.0),
             buttons: Cell::new([[0.0; 4]; 2]),
+            hints: Cell::new([[0.0; 4]; 2]),
+            clicked_sort: None,
             keyboard_at: Cell::new((0.0, 0.0)),
             options: std::cell::RefCell::new(Vec::new()),
         }
@@ -220,6 +236,12 @@ impl SearchPage {
     }
 
     pub fn press(&mut self, b: Button, view: (f32, f32), now: f64) -> PageOut {
+        if b == Button::Ok
+            && let Some(sort) = self.clicked_sort.take()
+        {
+            self.set_sort(sort, now);
+            return PageOut::None;
+        }
         if matches!(b, Button::Yellow | Button::Blue) && self.dropdown.is_none() && self.area != Area::Retry {
             self.set_sort(if b == Button::Yellow { Sort::Year } else { Sort::Rating }, now);
             return PageOut::None;
@@ -348,6 +370,12 @@ impl SearchPage {
             }
             return hit.is_some();
         }
+        self.clicked_sort = None;
+        let [year, rating] = self.hints.get();
+        if !self.grid.is_empty() && (inside(year) || inside(rating)) {
+            self.clicked_sort = Some(if inside(year) { Sort::Year } else { Sort::Rating });
+            return true;
+        }
         let [type_box, field_box] = self.buttons.get();
         if inside(type_box) {
             self.area = Area::Type;
@@ -384,11 +412,21 @@ impl SearchPage {
         let y0 = HEADER_TOP + p.top_inset;
         // The search icon, the query, the type and the field.
         p.icon(Icon::Search, left, y0 + (HEADER_H - 28.0) / 2.0, 28.0, Color::rgb(0x808080));
-        let filters_w = 2.0 * 300.0 + 24.0;
+        let type_name = self
+            .kind
+            .as_ref()
+            .and_then(|k| self.types.iter().find(|t| &t.id == k))
+            .map_or_else(|| tr(lang, "allTypes").to_owned(), |t| t.title.clone());
+        let field_name = tr(lang, FIELDS.iter().find(|f| f.0 == self.field).map_or("searchFieldAny", |f| f.1));
+        let filters =
+            [(tr(lang, "type"), type_name.as_str(), Area::Type), (tr(lang, "searchField"), field_name, Area::Field)];
+        // One row as .search-header: the query takes what the filters, the
+        // sort (with results) and the clock in the corner leave.
+        let widths = filters.map(|(label, value, _)| filter_width(p, label, value));
+        let sort_w = if self.grid.is_empty() { 0.0 } else { 24.0 + crate::pages::sort_hints_width(p) };
         let qx = left + 28.0 + 20.0;
-        // The filters end before the clock in the corner.
         let right = crate::browse_ui::clock_left(p, view.0) - 24.0;
-        let qw = (right - filters_w - 24.0 - qx).max(260.0);
+        let qw = (right - (widths[0] + 20.0 + widths[1]) - sort_w - 24.0 - qx).max(260.0);
         let query_focus = has_focus && self.area == Area::Query;
         if query_focus {
             p.bordered(qx, y0, qw, HEADER_H, 6.0, 2.0, RED, Color::rgb(0x3a3a3a));
@@ -428,20 +466,10 @@ impl SearchPage {
             p.rect(tx, y0 + 14.0, 2.0, HEADER_H - 28.0, WHITE);
         }
         let mut bx = qx + qw + 24.0;
-        let type_name = self
-            .kind
-            .as_ref()
-            .and_then(|k| self.types.iter().find(|t| &t.id == k))
-            .map_or_else(|| tr(lang, "allTypes").to_owned(), |t| t.title.clone());
-        let field_name = tr(lang, FIELDS.iter().find(|f| f.0 == self.field).map_or("searchFieldAny", |f| f.1));
         let mut boxes = [[0.0; 4]; 2];
-        for (i, (label, value, area)) in
-            [(tr(lang, "type"), type_name.as_str(), Area::Type), (tr(lang, "searchField"), field_name, Area::Field)]
-                .into_iter()
-                .enumerate()
-        {
+        for (i, (label, value, area)) in filters.into_iter().enumerate() {
             let focused = has_focus && self.area == area;
-            let w = 300.0;
+            let w = widths[i];
             if focused {
                 p.bordered(bx, y0, w, HEADER_H, 6.0, 2.0, RED, FILTER_FOCUS_BG);
             } else {
@@ -449,27 +477,31 @@ impl SearchPage {
             }
             let lw = p.text_box(
                 REGULAR,
-                17.0,
+                FILTER_LABEL_PX,
                 HEADER_H,
                 bx + 18.0,
                 y0,
                 &format!("{label}:"),
                 if focused { FILTER_LABEL_FOCUSED } else { FILTER_LABEL },
-                120.0,
+                160.0,
             );
             p.text_box(MEDIUM, 21.0, HEADER_H, bx + 18.0 + lw + 8.0, y0, value, WHITE, w - lw - 70.0);
             let open = self.dropdown.is_some() && self.area == area;
-            p.icon(if open { Icon::TriangleUp } else { Icon::TriangleDown }, bx + w - 34.0, y0 + 24.0, 16.0, SOFT);
+            let arrow = if focused { RED } else { Color::rgb(0x808080) };
+            p.icon(if open { Icon::TriangleUp } else { Icon::TriangleDown }, bx + w - 34.0, y0 + 22.0, 16.0, arrow);
             boxes[i] = [bx, y0, w, HEADER_H];
-            bx += w + 24.0;
+            bx += w + 20.0;
         }
         self.buttons.set(boxes);
-        let mut y = y0 + HEADER_H + 20.0;
-        // Sort hints under the filters when there are results.
+        // The sort hints end the row when there are results (.search-sort).
         if !self.grid.is_empty() {
-            sort_hints(p, qx, y, self.sort);
-            y += 48.0 + 16.0;
+            let sx = bx - 20.0 + 24.0;
+            let hy = y0 + (HEADER_H - 48.0) / 2.0;
+            self.hints.set(crate::pages::sort_hints_boxes(p, sx, hy, self.sort));
+        } else {
+            self.hints.set([[0.0; 4]; 2]);
         }
+        let mut y = y0 + HEADER_H + 24.0;
         if self.failed {
             let lw = p.text_box(REGULAR, 18.0, 48.0, qx, y, tr(lang, "errorLoading"), SOFT, 400.0);
             let label = tr(lang, "retry");

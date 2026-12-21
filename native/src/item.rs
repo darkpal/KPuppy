@@ -119,6 +119,8 @@ pub enum Hit {
 
 /// Seconds the details may take before the card shows an error (the web
 /// app's safety timer).
+/// The full information's slide (.item-details-page transform, 260 ms).
+pub const DETAILS_SLIDE: f64 = 0.26;
 const LOAD_TIMEOUT: f64 = 25.0;
 /// People on the summary (the full information shows them all).
 pub const SUMMARY_CAST: usize = 6;
@@ -153,6 +155,8 @@ pub struct ItemPage {
     folders_wait: (Option<Vec<Folder>>, Option<Vec<u64>>),
     /// The full information is open.
     pub expanded: bool,
+    /// 0: the summary, 1: the full information; glides between them.
+    pub details_anim: crate::anim::Tween,
     /// Its scroll position, base units (the drawing keeps it in range).
     pub scroll: Cell<f32>,
     pub scroll_max: Cell<f32>,
@@ -197,6 +201,7 @@ impl ItemPage {
             folders_busy: false,
             folders_wait: (None, None),
             expanded: false,
+            details_anim: crate::anim::Tween::new(0.0),
             scroll: Cell::new(0.0),
             scroll_max: Cell::new(0.0),
             wanted: Vec::new(),
@@ -514,8 +519,10 @@ impl ItemPage {
         self.want_links();
     }
 
-    fn open_details(&mut self) {
+    fn open_details(&mut self, now: f64) {
         self.expanded = true;
+        // .item-details-page slides up as .item-summary fades (260 ms).
+        self.details_anim.go(1.0, now, DETAILS_SLIDE);
         self.scroll.set(0.0);
         if self.cast().is_empty() {
             self.focus = Focus::Details;
@@ -529,8 +536,9 @@ impl ItemPage {
         }
     }
 
-    fn close_details(&mut self) {
+    fn close_details(&mut self, now: f64) {
         self.expanded = false;
+        self.details_anim.go(0.0, now, DETAILS_SLIDE);
         self.scroll.set(0.0);
         self.set_focus(Focus::Play, None);
     }
@@ -632,7 +640,7 @@ impl ItemPage {
             },
             Focus::Cast => match b {
                 Button::Back if self.expanded => {
-                    self.close_details();
+                    self.close_details(now);
                     Outcome::None
                 }
                 Button::Back => Outcome::Back,
@@ -647,7 +655,7 @@ impl ItemPage {
                 }
                 Button::Up => {
                     if self.expanded {
-                        self.close_details();
+                        self.close_details(now);
                     } else if genres > 0 {
                         self.focus = Focus::Genres;
                         self.meta_focus = 0;
@@ -658,7 +666,7 @@ impl ItemPage {
                 }
                 Button::Down => {
                     if !self.expanded {
-                        self.open_details();
+                        self.open_details(now);
                     } else if !self.similar.is_empty() {
                         self.focus = Focus::Similar;
                         self.similar_focus = 0;
@@ -676,7 +684,7 @@ impl ItemPage {
                 let i = self.similar_focus;
                 match b {
                     Button::Back if self.expanded => {
-                        self.close_details();
+                        self.close_details(now);
                         Outcome::None
                     }
                     Button::Back => Outcome::Back,
@@ -723,11 +731,11 @@ impl ItemPage {
             }
             Focus::Details => {
                 match b {
-                    Button::Back => self.close_details(),
+                    Button::Back => self.close_details(now),
                     Button::Up if self.scroll.get() > 0.0 => {
                         self.scroll.set((self.scroll.get() - SCROLL_STEP).max(0.0))
                     }
-                    Button::Up => self.close_details(),
+                    Button::Up => self.close_details(now),
                     Button::Down if !self.similar.is_empty() => {
                         self.focus = Focus::Similar;
                         self.similar_focus = 0;
@@ -755,7 +763,7 @@ impl ItemPage {
                     Outcome::None
                 }
                 Button::Down => {
-                    self.open_details();
+                    self.open_details(now);
                     Outcome::None
                 }
                 Button::Left => {
@@ -911,11 +919,11 @@ impl ItemPage {
                 self.press(Button::Up, remembered, now)
             }
             Hit::OpenDetails => {
-                self.open_details();
+                self.open_details(now);
                 Outcome::None
             }
             Hit::CloseDetails => {
-                self.close_details();
+                self.close_details(now);
                 Outcome::None
             }
             Hit::Button(f) => {
@@ -937,15 +945,15 @@ impl ItemPage {
     }
 
     /// The wheel: down opens the full information, up at its top closes it.
-    pub fn wheel(&mut self, notches: i32) {
+    pub fn wheel(&mut self, notches: i32, now: f64) {
         if self.folders.is_some() || matches!(self.focus, Focus::QualitySelect | Focus::VersionSelect) {
             return;
         }
         if notches < 0 && !self.expanded && self.details.is_some() {
-            self.open_details();
+            self.open_details(now);
         } else if self.expanded {
             if notches > 0 && self.scroll.get() <= 0.0 {
-                self.close_details();
+                self.close_details(now);
             } else {
                 let max = self.scroll_max.get().max(0.0);
                 self.scroll.set((self.scroll.get() - notches as f32 * 120.0).clamp(0.0, max));

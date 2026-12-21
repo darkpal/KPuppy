@@ -32,8 +32,6 @@ use crate::subtitles::{self, Cue};
 pub const MARK_EVERY: f64 = 10.0;
 /// The controls hide after this long without a key.
 pub const CONTROLS_HIDE: f64 = 5.0;
-/// Up and down in the voice and subtitle lists apply after this pause.
-pub const SELECT_DEBOUNCE: f64 = 0.5;
 /// "Continue from …" stays this long (proposal 7).
 pub const RESUME_PROMPT: f64 = 5.0;
 /// The next episode card shows this long before the end … (proposal 8)
@@ -42,9 +40,15 @@ pub const NEXT_CARD_BEFORE: f64 = 20.0;
 pub const NEXT_COUNTDOWN: f64 = 10.0;
 /// The pause screen comes after this long paused (proposal 5).
 pub const PAUSE_SCREEN_AFTER: f64 = 5.0;
-/// Held seeking: steps of 10 s, then 30 s, then 60 s (proposal 6).
+/// Held seeking (proposal 6): after the first 10 s, 5 s every 0.1 s; from
+/// 0.9 s held the speed doubles every 0.3 s, up to a third of the film a
+/// second — the middle of a two-hour film in about 3.5 s (the owner found
+/// the old 10/30/60 s steps too slow, 21 Dec 2026).
 const HOLD_DELAY: f64 = 0.4;
-const HOLD_EVERY: f64 = 0.2;
+const HOLD_EVERY: f64 = 0.1;
+const HOLD_FINE_UNTIL: f64 = 0.9;
+const HOLD_DOUBLING: f64 = 0.3;
+const HOLD_BASE_SPEED: f64 = 50.0;
 
 /// A stream in the media server, or a simulated one off the TV.
 pub trait Stream {
@@ -271,6 +275,17 @@ pub struct Hold {
     pub target: f64,
 }
 
+/// How far one step of a held seek goes, `held` seconds into the hold.
+fn hold_step(held: f64, duration: f64) -> f64 {
+    let speed = if held < HOLD_FINE_UNTIL {
+        HOLD_BASE_SPEED
+    } else {
+        HOLD_BASE_SPEED * 2f64.powf((held - HOLD_FINE_UNTIL) / HOLD_DOUBLING)
+    };
+    let cap = if duration > 0.0 { (duration / 3.0).max(HOLD_BASE_SPEED) } else { 300.0 };
+    speed.min(cap) * HOLD_EVERY
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VideoInfo {
     pub width: u32,
@@ -327,8 +342,10 @@ pub struct Player {
     pub subtitle_cursor: i32,
     pub episodes_focus: (usize, usize),
     pub primary: Option<Primary>,
-    pending_audio: Option<(usize, f64)>,
-    pending_subtitle: Option<(Option<usize>, f64)>,
+    /// The voice list's cursor: OK chooses it (the owner, 21 Dec 2026).
+    pub audio_focus: usize,
+    /// The pointer over the progress bar (base x): its time shows above it.
+    pub bar_hover: Option<f32>,
     pub cues: Vec<Cue>,
     pub cues_for: Option<String>,
     pub cues_loading: bool,
@@ -405,8 +422,8 @@ impl Player {
             subtitle_cursor: -1,
             episodes_focus: (0, 0),
             primary: None,
-            pending_audio: None,
-            pending_subtitle: None,
+            audio_focus: 0,
+            bar_hover: None,
             cues: Vec::new(),
             cues_for: None,
             cues_loading: false,
@@ -722,7 +739,7 @@ impl Player {
     }
 
     /// Once a frame: the stream's events, timers and progress.
-    pub fn update(&mut self, store: &mut Store, open: &Opener, now: f64) -> Outcome {
+    pub fn update(&mut self, store: &mut Store, _open: &Opener, now: f64) -> Outcome {
         self.releasing.retain_mut(|s| !s.released());
         let events = self.stream.as_mut().map(|s| s.poll()).unwrap_or_default();
         for e in events {
@@ -734,19 +751,6 @@ impl Player {
             return Outcome::None;
         }
         let t = self.time(now);
-        // Debounced choices.
-        if let Some((i, at)) = self.pending_audio
-            && now - at >= SELECT_DEBOUNCE
-        {
-            self.pending_audio = None;
-            self.apply_audio(i, store, open, now);
-        }
-        if let Some((i, at)) = self.pending_subtitle
-            && now - at >= SELECT_DEBOUNCE
-        {
-            self.pending_subtitle = None;
-            self.apply_subtitle(i, store);
-        }
         // Controls hide after 5 s without keys, unless a panel is open or
         // the video is paused or seeking.
         if self.controls
@@ -767,14 +771,7 @@ impl Player {
         if let Some(h) = &mut self.hold
             && now >= h.next_step
         {
-            let held = now - h.since;
-            let step = if held < 1.5 {
-                10.0
-            } else if held < 4.0 {
-                30.0
-            } else {
-                60.0
-            };
+            let step = hold_step(now - h.since, self.duration);
             let max = if self.duration > 0.0 { self.duration } else { f64::MAX };
             h.target = (h.target + if h.forward { step } else { -step }).clamp(0.0, max);
             h.next_step = now + HOLD_EVERY;
@@ -1080,7 +1077,6 @@ impl Player {
     }
 
     fn panel_toggle(&mut self, panel: Panel, now: f64) {
-        self.flush_pending();
         self.show_controls(now);
         let available = match panel {
             Panel::Audio => !self.playback.audios.is_empty(),
@@ -1102,22 +1098,13 @@ impl Player {
                 let current = self.playback.quality.as_deref();
                 self.quality_focus = self.playback.qualities.iter().position(|q| Some(*q) == current).unwrap_or(0);
             }
+            Panel::Audio => self.audio_focus = self.playback.audio,
             Panel::Subtitles => self.subtitle_cursor = self.playback.subtitle.map_or(-1, |i| i as i32),
             Panel::Episodes => {
                 let (s, e) = (self.playback.season.unwrap_or(0), self.playback.video);
                 self.episodes_focus = self.list_position(s, e);
             }
             _ => {}
-        }
-    }
-
-    /// Pending debounced choices apply at once (closing the panel).
-    fn flush_pending(&mut self) {
-        if let Some((i, _)) = self.pending_audio {
-            self.pending_audio = Some((i, f64::NEG_INFINITY));
-        }
-        if let Some((i, _)) = self.pending_subtitle {
-            self.pending_subtitle = Some((i, f64::NEG_INFINITY));
         }
     }
 
@@ -1416,14 +1403,19 @@ impl Player {
             }
             Panel::Audio => {
                 let n = self.playback.audios.len();
-                let current = self.pending_audio.map_or(self.playback.audio, |(i, _)| i);
                 match b {
-                    Button::Up if current > 0 => self.pending_audio = Some((current - 1, now)),
-                    Button::Down if current + 1 < n => self.pending_audio = Some((current + 1, now)),
-                    Button::Ok | Button::Back | Button::Green => {
-                        self.flush_pending();
+                    Button::Up => self.audio_focus = self.audio_focus.saturating_sub(1),
+                    Button::Down => self.audio_focus = (self.audio_focus + 1).min(n.saturating_sub(1)),
+                    // The cursor moves; OK chooses, and only then the voice
+                    // changes (the owner, 21 Dec 2026).
+                    Button::Ok => {
+                        let i = self.audio_focus;
                         self.panel = Panel::None;
+                        if i != self.playback.audio {
+                            self.apply_audio(i, store, open, now);
+                        }
                     }
+                    Button::Back | Button::Green => self.panel = Panel::None,
                     Button::Red => self.panel_toggle(Panel::Quality, now),
                     Button::Yellow => self.panel_toggle(Panel::Subtitles, now),
                     Button::Blue => self.panel_toggle(Panel::Episodes, now),
@@ -1434,8 +1426,8 @@ impl Player {
                 let n = self.playback.subtitles.len() as i32;
                 let cursor = self.subtitle_cursor;
                 match b {
-                    Button::Up if cursor > -1 => self.move_subtitle_cursor(cursor - 1, now),
-                    Button::Down if cursor < n + 1 => self.move_subtitle_cursor(cursor + 1, now),
+                    Button::Up if cursor > -1 => self.move_subtitle_cursor(cursor - 1),
+                    Button::Down if cursor < n + 1 => self.move_subtitle_cursor(cursor + 1),
                     Button::Ok | Button::Left | Button::Right if cursor >= n => {
                         let back = b == Button::Left;
                         if cursor == n {
@@ -1446,10 +1438,14 @@ impl Player {
                         }
                         store.set_subtitle_style(self.subtitle_size, self.subtitle_background);
                     }
-                    Button::Ok | Button::Back | Button::Yellow => {
-                        self.flush_pending();
+                    Button::Ok => {
+                        let index = (cursor >= 0).then_some(cursor as usize);
                         self.panel = Panel::None;
+                        if index != self.playback.subtitle {
+                            self.apply_subtitle(index, store);
+                        }
                     }
+                    Button::Back | Button::Yellow => self.panel = Panel::None,
                     Button::Red => self.panel_toggle(Panel::Quality, now),
                     Button::Green => self.panel_toggle(Panel::Audio, now),
                     Button::Blue => self.panel_toggle(Panel::Episodes, now),
@@ -1461,26 +1457,34 @@ impl Player {
         Outcome::None
     }
 
-    fn move_subtitle_cursor(&mut self, cursor: i32, now: f64) {
-        let n = self.playback.subtitles.len() as i32;
+    /// The cursor moves; OK on a track chooses it.
+    fn move_subtitle_cursor(&mut self, cursor: i32) {
         self.subtitle_cursor = cursor;
-        if cursor < n {
-            let index = (cursor >= 0).then_some(cursor as usize);
-            self.pending_subtitle = Some((index, now));
-        } else {
-            // Passing the tracks on the way to the size and background
-            // lines does not choose the last of them.
-            self.pending_subtitle = None;
-        }
     }
 
-    /// The subtitle chosen now (with a choice still waiting to apply).
+    /// The subtitle in use.
     pub fn shown_subtitle(&self) -> Option<usize> {
-        self.pending_subtitle.map_or(self.playback.subtitle, |(i, _)| i)
+        self.playback.subtitle
     }
 
+    /// The voice in use.
     pub fn shown_audio(&self) -> usize {
-        self.pending_audio.map_or(self.playback.audio, |(i, _)| i)
+        self.playback.audio
+    }
+
+    /// The pointer over a panel's line: the cursor goes there, nothing is
+    /// chosen until a click or OK.
+    pub fn hover_item(&mut self, i: usize) {
+        match self.panel {
+            Panel::Quality => self.quality_focus = i.min(self.playback.qualities.len().saturating_sub(1)),
+            Panel::Audio => self.audio_focus = i.min(self.playback.audios.len().saturating_sub(1)),
+            Panel::Subtitles => self.subtitle_cursor = i as i32 - 1,
+            Panel::Episodes => {
+                let n = self.list.get(self.episodes_focus.0).map_or(0, |l| l.entries.len());
+                self.episodes_focus.1 = i.min(n.saturating_sub(1));
+            }
+            Panel::None => {}
+        }
     }
 
     /// The pointer pressed on the progress bar at a share of its length.
@@ -1780,14 +1784,14 @@ mod tests {
         p.playing = false;
         p.press(Button::Right, false, &mut store, &open, 0.0);
         assert_eq!(p.hold.map(|h| h.target), Some(110.0));
-        // 0.4 s delay, then a step every 0.2 s: 10 s steps for 1.5 s, then 30 s.
+        // 0.4 s delay, 5 s steps to 0.9 s, then faster and faster.
         let mut t = 0.0;
         while t < 2.0 {
             t += 0.05;
             p.update(&mut store, &open, t);
         }
         let target = p.hold.unwrap().target;
-        assert!(target > 160.0 && target < 260.0, "{target}");
+        assert!(target > 300.0 && target < 480.0, "{target}");
         p.release(Button::Right, &mut store, t);
         assert!(p.hold.is_none());
         assert_eq!(p.position, target);
@@ -1869,13 +1873,15 @@ mod tests {
         assert_eq!(p.panel, Panel::None);
         assert_eq!(p.playback.url, "https://c/720/master-v1a1.m3u8");
         assert_eq!(store.quality(77), Some("720p"), "remembered (proposal 9)");
-        // Green: voice 2 by address, after the pause.
+        // Green: the cursor moves to voice 2, which waits for OK; then by
+        // address.
         p.update(&mut store, &open, 1.3);
         p.press(Button::Green, false, &mut store, &open, 2.0);
         p.press(Button::Down, false, &mut store, &open, 2.0);
-        p.update(&mut store, &open, 2.2);
-        assert_eq!(p.playback.audio, 0, "not yet");
         p.update(&mut store, &open, 2.6);
+        assert_eq!((p.playback.audio, p.audio_focus, p.shown_audio()), (0, 1, 0), "not before OK");
+        p.press(Button::Ok, false, &mut store, &open, 2.7);
+        assert_eq!(p.panel, Panel::None);
         assert_eq!(p.playback.url, "https://c/720/master-v1a2.m3u8");
         assert_eq!(store.audio(77).map(|a| a.id), Some(10));
         // Yellow: Russian first in the list, then English; OK closes.

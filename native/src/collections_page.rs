@@ -307,8 +307,7 @@ impl CollectionsPage {
             return;
         }
         if self.failed {
-            centred_note(p, view, top + 120.0, tr(lang, "errorLoading"));
-            centred_note(p, view, top + 150.0, &format!("OK — {}", tr(lang, "retry")));
+            crate::pages::retry_note(p, view, top + 120.0, has_focus);
             return;
         }
         if self.items.is_empty() {

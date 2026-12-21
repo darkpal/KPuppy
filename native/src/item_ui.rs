@@ -213,11 +213,25 @@ pub fn draw_item(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
         }
         return;
     }
-    if page.expanded {
-        draw_full(p, page, view);
-    } else {
-        draw_summary(p, page, view);
+    // The summary fades and rises 48 px while the full information slides
+    // up from the bottom and fades in, and back (.item-summary,
+    // .item-details-page transitions).
+    let v = page.details_anim.value(p.now);
+    let (alpha, shift) = (p.gfx.alpha, p.gfx.shift_y);
+    if v < 1.0 {
+        p.gfx.alpha = alpha * (1.0 - v / 0.7).clamp(0.0, 1.0);
+        p.gfx.shift_y = shift - 48.0 * v;
+        if p.gfx.alpha > 0.0 {
+            draw_summary(p, page, view);
+        }
     }
+    if v > 0.0 {
+        p.gfx.alpha = alpha * (v / 0.7).clamp(0.0, 1.0);
+        p.gfx.shift_y = shift + (1.0 - v) * view.1;
+        draw_full(p, page, view);
+    }
+    p.gfx.alpha = alpha;
+    p.gfx.shift_y = shift;
     if let Some(f) = &page.folders {
         draw_folders(p, page, f, view);
     }

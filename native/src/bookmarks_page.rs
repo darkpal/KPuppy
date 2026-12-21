@@ -354,8 +354,7 @@ impl BookmarksPage {
         } else if self.loading {
             spinner(p, view, view.1 / 2.0);
         } else if self.failed {
-            centred_note(p, view, top + 120.0, tr(lang, "errorLoading"));
-            centred_note(p, view, top + 150.0, &format!("OK — {}", tr(lang, "retry")));
+            crate::pages::retry_note(p, view, top + 120.0, has_focus);
         } else {
             self.draw_folders(p, view, top, bottom, has_focus && self.dialog.is_none());
         }

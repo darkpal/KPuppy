@@ -138,6 +138,11 @@ pub struct Gfx {
     /// Pixels everything drawn moves right, clipping included: the content
     /// beside a side menu kept open.
     pub shift_x: f32,
+    /// Pixels everything drawn moves down, clipping included, and how
+    /// opaque it is: a layer sliding and fading in (the card's full
+    /// information).
+    pub shift_y: f32,
+    pub alpha: f32,
 }
 
 impl Gfx {
@@ -212,6 +217,8 @@ impl Gfx {
                 clip: None,
                 draw_calls: 0,
                 shift_x: 0.0,
+                shift_y: 0.0,
+                alpha: 1.0,
                 quads: 0,
                 image_bytes: 0,
                 scrim: None,
@@ -359,7 +366,8 @@ impl Gfx {
     /// draws everywhere again.
     pub fn clip(&mut self, rect: Option<(i32, i32, i32, i32)>) {
         let shift = self.shift_x.round() as i32;
-        let rect = rect.map(|(x, y, w, h)| (x + shift, y, w, h));
+        let shift_y = self.shift_y.round() as i32;
+        let rect = rect.map(|(x, y, w, h)| (x + shift, y + shift_y, w, h));
         if self.clip == rect {
             return;
         }
@@ -518,8 +526,14 @@ impl Gfx {
             self.flush();
         }
         let x = x + self.shift_x;
+        let y = y + self.shift_y;
         let [u0, v0, u1, v1] = uv;
-        let (top, bottom) = (colors[0].0, colors[1].0);
+        let (mut top, mut bottom) = (colors[0].0, colors[1].0);
+        if self.alpha < 1.0 {
+            let a = self.alpha.clamp(0.0, 1.0);
+            top[3] = (top[3] as f32 * a).round() as u8;
+            bottom[3] = (bottom[3] as f32 * a).round() as u8;
+        }
         let (hw, hh) = (w / 2.0, h / 2.0);
         let (radius, border) = rounded.unwrap_or((-1.0, 0.0));
         let vertex = |x: f32, y: f32, u: f32, v: f32, rgba: [u8; 4], lx: f32, ly: f32| Vertex {

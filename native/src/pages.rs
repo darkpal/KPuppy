@@ -6,7 +6,7 @@
 
 use crate::api::{Answer, Call, Ticket};
 use crate::browse::{GRID_PAD_X, GRID_TITLE_TOP, MENU_W, MenuId};
-use crate::browse_ui::{GREY, Painter, WHITE, draw_spinner};
+use crate::browse_ui::{FILTER_FOCUS_BG, GREY, Painter, RED, WHITE, draw_spinner};
 use crate::gfx::Color;
 use crate::i18n::tr;
 use crate::input::Button;
@@ -62,6 +62,32 @@ pub fn centred_note(p: &mut Painter, view: (f32, f32), y: f32, text: &str) {
     p.text_centred(REGULAR, 18.0, 24.0, cx, y, text, GREY);
 }
 
+thread_local! {
+    /// The «Retry» button of the page drawn last, for the pointer.
+    static RETRY_AT: std::cell::Cell<Option<[f32; 4]>> = const { std::cell::Cell::new(None) };
+}
+
+/// «Loading error» and a «Retry» button under it: OK or a click retries
+/// (the page's OK retries while it failed).
+pub fn retry_note(p: &mut Painter, view: (f32, f32), y: f32, focused: bool) {
+    let lang = p.lang;
+    centred_note(p, view, y, tr(lang, "errorLoading"));
+    let label = tr(lang, "retry");
+    let w = p.measure(MEDIUM, 18.0, label) + 48.0;
+    let (x, by, h) = (MENU_W + (view.0 - MENU_W - w) / 2.0, y + 40.0, 48.0);
+    if focused {
+        p.bordered(x, by, w, h, 6.0, 2.0, RED, FILTER_FOCUS_BG);
+    } else {
+        p.round_rect(x, by, w, h, 6.0, Color::rgb(0x333333));
+    }
+    p.text_centred(MEDIUM, 18.0, h, x + w / 2.0, by, label, WHITE);
+    RETRY_AT.with(|c| c.set(Some([x, by, w, h])));
+}
+
+fn over_retry(x: f32, y: f32) -> bool {
+    RETRY_AT.with(|c| c.get()).is_some_and(|r| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3])
+}
+
 pub fn spinner(p: &mut Painter, view: (f32, f32), y: f32) {
     draw_spinner(p, MENU_W + (view.0 - MENU_W) / 2.0, y, 20.0);
 }
@@ -111,13 +137,20 @@ pub fn sort_hints_width(p: &mut Painter) -> f32 {
 /// «Sort: [Year] [Rating]» with the yellow and blue keys (search and
 /// collections); returns its width.
 pub fn sort_hints(p: &mut Painter, x: f32, y: f32, sort: crate::lists::Sort) -> f32 {
+    let [_, rating] = sort_hints_boxes(p, x, y, sort);
+    rating[0] + rating[2] - x
+}
+
+/// The same, returning the two hints' boxes (year, rating) for the pointer.
+pub fn sort_hints_boxes(p: &mut Painter, x: f32, y: f32, sort: crate::lists::Sort) -> [[f32; 4]; 2] {
     use crate::lists::Sort;
     let lang = p.lang;
     let lw = p.text_box(MEDIUM, 20.0, 48.0, x, y, tr(lang, "sort"), Color::rgb(0xa8a8a8), 200.0);
-    let mut cx = x + lw + 12.0;
-    cx += key_hint(p, cx, y, 3, tr(lang, "sortYear"), sort == Sort::Year) + 14.0;
-    cx += key_hint(p, cx, y, 4, tr(lang, "sortRating"), sort == Sort::Rating);
-    cx - x
+    let yx = x + lw + 12.0;
+    let yw = key_hint(p, yx, y, 3, tr(lang, "sortYear"), sort == Sort::Year);
+    let rx = yx + yw + 14.0;
+    let rw = key_hint(p, rx, y, 4, tr(lang, "sortRating"), sort == Sort::Rating);
+    [[yx, y, yw, 48.0], [rx, y, rw, 48.0]]
 }
 
 /// The pages and their data.
@@ -217,6 +250,7 @@ impl Pages {
 
     /// A key that was held: only arrows repeat on pages.
     pub fn draw(&self, id: MenuId, p: &mut Painter, view: (f32, f32), has_focus: bool) {
+        RETRY_AT.with(|c| c.set(None));
         match id {
             MenuId::Watching => self.watching.draw(p, view, has_focus),
             MenuId::History => self.history.draw(p, view, has_focus),
@@ -232,6 +266,10 @@ impl Pages {
     /// The pointer moved over a page: the card or row under it takes the
     /// focus. Returns whether it is over something that can be chosen.
     pub fn pointer(&mut self, id: MenuId, x: f32, y: f32, now: f64) -> bool {
+        // A failed page's «Retry»: the click's OK retries.
+        if over_retry(x, y) {
+            return true;
+        }
         match id {
             MenuId::Watching => self.watching.pointer(x, y, now),
             MenuId::History => self.history.pointer(x, y, now),

@@ -523,16 +523,41 @@ fn draw_grid(p: &mut Painter, b: &Browse) {
     draw_dropdown(p, b, section);
 }
 
-/// Eight dots on a circle, the brightest turning once a second.
+/// The waiting ring (the owner asked for something smooth instead of the
+/// dots, 21 Dec 2026): a faint track and a red arc that turns steadily
+/// while it stretches and shrinks with ease, as the web app's .spinner
+/// ring turns. The arc is a row of round caps a pixel apart.
 pub(crate) fn draw_spinner(p: &mut Painter, cx: f32, cy: f32, radius: f32) {
-    let turn = (p.now % 1.0) as f32;
-    for i in 0..8 {
-        let a = i as f32 / 8.0 * std::f32::consts::TAU;
-        let lead = ((turn * 8.0 - i as f32).rem_euclid(8.0)) / 8.0;
-        let alpha = (255.0 * (1.0 - lead * 0.85)) as u8;
+    let stroke = (radius * 0.2).clamp(3.0, 6.0);
+    let (outer, half) = (radius + stroke / 2.0, stroke / 2.0);
+    p.outline(cx - outer, cy - outer, 2.0 * outer, 2.0 * outer, outer, stroke, Color([255, 255, 255, 28]));
+    let (tail, head) = spinner_arc(p.now);
+    let n = ((head - tail) * radius).ceil().max(2.0) as usize;
+    for i in 0..n {
+        let a = tail + (head - tail) * i as f32 / (n - 1) as f32;
         let (x, y) = (cx + a.sin() * radius, cy - a.cos() * radius);
-        p.round_rect(x - 2.5, y - 2.5, 5.0, 5.0, 2.5, RED.with_alpha(alpha));
+        p.round_rect(x - half, y - half, stroke, stroke, half, RED);
     }
+}
+
+/// The arc's ends, radians clockwise from the top: the whole turns once in
+/// 1.6 s; within each 1.4 s the head runs 270° ahead (ease in and out),
+/// then the tail catches up; each cycle starts where the last ended.
+fn spinner_arc(now: f64) -> (f32, f32) {
+    use std::f32::consts::TAU;
+    const CYCLE: f64 = 1.4;
+    const REACH: f32 = 0.75 * TAU;
+    const MIN: f32 = 0.06 * TAU;
+    let ease = |x: f32| {
+        let x = x.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+    let cycles = (now / CYCLE).floor();
+    let phase = ((now / CYCLE) - cycles) as f32;
+    let base = (now / 1.6 * TAU as f64 % TAU as f64) as f32 + (cycles % 4.0) as f32 * REACH;
+    let head = base + MIN + REACH * ease(phase * 2.0);
+    let tail = base + REACH * ease(phase * 2.0 - 1.0);
+    (tail, head)
 }
 
 /// The filter chips (CategoryScreen's category-filters), wrapped to the

@@ -147,6 +147,8 @@ struct State {
 pub struct Fake {
     titles: Vec<Title>,
     state: Mutex<State>,
+    /// FAKE slow:<ms>: every answer waits this long (on the network thread).
+    pub delay_ms: std::sync::atomic::AtomicU64,
 }
 
 /// A series' seasons and episodes: 2 seasons of 4 (3 seasons for every
@@ -243,7 +245,7 @@ impl Fake {
         for (i, t) in titles.iter().filter(|t| is_series(t.kind)).take(22).enumerate() {
             state.history.insert(i * 2 % (state.history.len() + 1), (t.id, 1 + i as u32 % 2, 1 + i as u32 % 4));
         }
-        Fake { titles, state: Mutex::new(state) }
+        Fake { titles, state: Mutex::new(state), delay_ms: Default::default() }
     }
 
     fn title(&self, id: u64) -> Option<&Title> {
@@ -700,6 +702,10 @@ impl Fake {
 
 impl Transport for Fake {
     fn send(&self, request: &Request) -> Result<Response, NetError> {
+        let delay = self.delay_ms.load(std::sync::atomic::Ordering::Relaxed);
+        if delay > 0 {
+            std::thread::sleep(Duration::from_millis(delay));
+        }
         let Some(rest) = request.url.strip_prefix(BASE) else {
             return Err(NetError::Connection("the made-up KinoPub answers only its own addresses".into()));
         };

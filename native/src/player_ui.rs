@@ -170,6 +170,22 @@ fn draw_controls(p: &mut Painter, pl: &Player, view: (f32, f32), now: f64, lang:
     let thumb = bx + bw * watched;
     p.round_rect(thumb - 9.0, ty - 3.0, 18.0, 18.0, 9.0, WHITE);
     hit([bx, by, bw, 48.0], Hit::Bar);
+    // The pointer over the bar: the time there (.player-progress-preview).
+    if pl.hold.is_none()
+        && d > 0.0
+        && let Some(hx) = pl.bar_hover
+    {
+        let at = bar_share(hx, view) * d;
+        let x = bx + bw * share(at);
+        let label = clock(at);
+        let lw = p.measure(MEDIUM, 20.0, &label) + 24.0;
+        let lx = (x - lw / 2.0).clamp(bx, bx + bw - lw);
+        let (ly, lh) = (ty - 18.0 - 6.0 - 40.0, 40.0);
+        let bubble = Color([0, 0, 0, 217]);
+        p.round_rect(lx, ly, lw, lh, 6.0, bubble);
+        p.text_box(MEDIUM, 20.0, lh, lx + 12.0, ly, &label, WHITE, lw);
+        p.icon(Icon::TriangleDown, x - 7.0, ly + lh - 3.0, 14.0, bubble);
+    }
     if let Some(h) = pl.hold {
         let x = bx + bw * share(h.target);
         p.round_rect(x - 11.0, ty - 5.0, 22.0, 22.0, 11.0, WHITE);
@@ -391,7 +407,7 @@ fn draw_panel(p: &mut Painter, pl: &Player, view: (f32, f32)) {
         Panel::Audio => (
             tr(lang, "audio").to_owned(),
             pl.playback.audios.iter().map(|a| (details::audio_name(a, true), String::new())).collect(),
-            pl.shown_audio(),
+            pl.audio_focus,
             Some(pl.shown_audio()),
         ),
         Panel::Subtitles => {

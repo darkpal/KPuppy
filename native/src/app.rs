@@ -1148,6 +1148,13 @@ impl App {
             Screen::Player => {
                 if let Some(p) = &mut self.player {
                     p.pointer_moved(now);
+                    // Over a panel's line: the cursor goes there; over the
+                    // bar: the time there shows.
+                    let hit = crate::player_ui::hit_at(x, y).map(|(h, _)| h);
+                    if let Some(crate::player_ui::Hit::Item(i)) = hit {
+                        p.hover_item(i);
+                    }
+                    p.bar_hover = (hit == Some(crate::player_ui::Hit::Bar)).then_some(x);
                 }
             }
             _ => {}
@@ -1251,16 +1258,10 @@ impl App {
                     Panel::None => {}
                 }
                 if p.panel == Panel::Audio {
-                    // A click chooses at once.
-                    let current = p.shown_audio();
-                    let key = if i > current { Button::Down } else { Button::Up };
-                    for _ in 0..i.abs_diff(current) {
-                        p.press(key, false, &mut self.store, opener, now);
-                    }
-                    p.press(Button::Ok, false, &mut self.store, opener, now)
-                } else {
-                    p.press(Button::Ok, false, &mut self.store, opener, now)
+                    p.audio_focus = i;
                 }
+                // A click chooses the line, as OK on it.
+                p.press(Button::Ok, false, &mut self.store, opener, now)
             }
             Hit::Season(i) => {
                 let n = p.list.get(i).map_or(0, |s| s.entries.len());
@@ -1292,7 +1293,7 @@ impl App {
             Screen::Browse => self.browse.wheel(x, notches, now),
             Screen::Item => {
                 if let Some(page) = self.items.last_mut() {
-                    page.wheel(notches);
+                    page.wheel(notches, now);
                 }
             }
             Screen::Seasons => {
@@ -1341,7 +1342,12 @@ impl App {
         self.log.push(now, text);
         match scancode {
             SC_WEBOS_CURSOR_SHOW => self.cursor_visible = Some(true),
-            SC_WEBOS_CURSOR_HIDE => self.cursor_visible = Some(false),
+            SC_WEBOS_CURSOR_HIDE => {
+                self.cursor_visible = Some(false);
+                if let Some(p) = &mut self.player {
+                    p.bar_hover = None;
+                }
+            }
             _ => {}
         }
         let Some(b) = button else { return };
