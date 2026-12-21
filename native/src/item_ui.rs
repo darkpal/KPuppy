@@ -360,19 +360,9 @@ fn draw_summary(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
         let (w, h) = (tw + 28.0 + 22.0, 34.0);
         p.round_rect(x0, y, w, h, h / 2.0, Color([99, 200, 132, 133]));
         p.round_rect(x0 + 1.0, y + 1.0, w - 2.0, h - 2.0, h / 2.0 - 1.0, Color([3, 18, 11, 230]));
-        chevron(p, x0 + 20.0, y + h / 2.0, true);
+        p.icon(Icon::ChevronDown, x0 + 11.0, y + h / 2.0 - 9.0, 18.0, GREEN);
         p.text_box(REGULAR, 18.0, h, x0 + 36.0, y, text, Color([255, 255, 255, 235]), tw + 2.0);
         page.hits.borrow_mut().push(([x0, y, w, h], Hit::OpenDetails));
-    }
-}
-
-/// A small green chevron, down or up.
-fn chevron(p: &mut Painter, cx: f32, cy: f32, down: bool) {
-    let d = if down { 1.0 } else { -1.0 };
-    for i in 0..5 {
-        let t = i as f32 * 1.5;
-        p.rect(cx - 6.0 + t, cy - 3.0 * d + t * d - 1.5, 3.0, 3.0, GREEN);
-        p.rect(cx + 3.0 - t, cy - 3.0 * d + t * d - 1.5, 3.0, 3.0, GREEN);
     }
 }
 
@@ -521,7 +511,7 @@ fn draw_full(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
     let (bw, bh) = (tw + 50.0, 34.0);
     p.round_rect(x0, y, bw, bh, bh / 2.0, Color([99, 200, 132, 133]));
     p.round_rect(x0 + 1.0, y + 1.0, bw - 2.0, bh - 2.0, bh / 2.0 - 1.0, Color([3, 18, 11, 230]));
-    chevron(p, x0 + 20.0, y + bh / 2.0, false);
+    p.icon(Icon::ChevronUp, x0 + 11.0, y + bh / 2.0 - 9.0, 18.0, GREEN);
     p.text_box(REGULAR, 18.0, bh, x0 + 36.0, y, text, WHITE, tw + 2.0);
     page.hits.borrow_mut().push(([x0, y, bw, bh], Hit::CloseDetails));
     y += bh + 16.0;

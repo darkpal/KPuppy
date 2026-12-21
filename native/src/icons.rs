@@ -40,6 +40,10 @@ pub enum Icon {
     Backspace,
     /// The on-screen keyboard's key for the TV's keyboard and its voice input.
     Mic,
+    /// The card's «Full information» and its way back: the web app's
+    /// rotated border chevron.
+    ChevronDown,
+    ChevronUp,
 }
 
 /// One filled path; `None` colour: white, to be tinted when drawn.
@@ -178,6 +182,9 @@ impl Icon {
             Icon::PlayOutline => (24.0, &[mono!("M10 8.64 15.27 12 10 15.36V8.64M8 5v14l11-7L8 5z")]),
             Icon::TriangleUp => (24.0, &[mono!("M12 5.5 20 18.5H4z")]),
             Icon::TriangleDown => (24.0, &[mono!("M12 18.5 4 5.5h16z")]),
+            // Arms about 3 units thick, as the web app's 3 px borders.
+            Icon::ChevronDown => (24.0, &[mono!("M4.9 7.2 12 14.3 19.1 7.2 21.2 9.3 12 18.5 2.8 9.3z")]),
+            Icon::ChevronUp => (24.0, &[mono!("M4.9 16.8 12 9.7 19.1 16.8 21.2 14.7 12 5.5 2.8 14.7z")]),
             Icon::Star => (
                 24.0,
                 &[mono!("M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z")],
@@ -290,7 +297,7 @@ pub fn rasterize(icon: Icon, size: usize) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 29] = [
+    const ALL: [Icon; 31] = [
         Icon::Home,
         Icon::Search,
         Icon::History,
@@ -320,6 +327,8 @@ mod tests {
         Icon::Check,
         Icon::Backspace,
         Icon::Mic,
+        Icon::ChevronDown,
+        Icon::ChevronUp,
     ];
 
     fn alpha(rgba: &[u8], size: usize, x: usize, y: usize) -> u8 {

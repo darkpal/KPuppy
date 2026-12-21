@@ -49,6 +49,9 @@ pub(crate) const GREY: Color = Color::rgb(0x808080);
 pub(crate) const SOFT: Color = Color::rgb(0xb3b3b3);
 pub(crate) const GOOD: Color = Color::rgb(0x46d369);
 pub(crate) const GREEN: Color = Color::rgb(0x2ecc71);
+/// What was watched, on cards: the card's green (actors' names, «Full
+/// information»), not the focus's red.
+pub(crate) const PROGRESS: Color = Color::rgb(0x63c884);
 pub(crate) const YELLOW: Color = Color::rgb(0xe8b020);
 pub(crate) const BADGE_BG: Color = Color([0, 0, 0, 179]);
 const RATINGS_BG: Color = Color([0, 0, 0, 166]);
@@ -833,7 +836,7 @@ pub(crate) fn card_overlays(p: &mut Painter, c: &CardDraw, item: &Item) {
     };
     if let Some(share) = watched {
         p.rect(px0, py0 + ph - 4.0, pw, 4.0, PROGRESS_BG);
-        p.rect(px0, py0 + ph - 4.0, (pw * share).round(), 4.0, RED);
+        p.rect(px0, py0 + ph - 4.0, (pw * share).round(), 4.0, PROGRESS);
     }
     if item.imdb <= 0.0 && item.kinopoisk <= 0.0 && item.percent == 0 {
         return;

@@ -733,8 +733,10 @@ impl App {
     /// A live channel (handlePlayTrailer of the web app's live TV): the
     /// address alone, no progress.
     fn play_live(&mut self, url: String, title: String, now: f64) {
+        let place = self.browse.pages.livetv.index;
+        let kind = crate::player::stream_kind(&url);
         let mut player = Player::trailer(url, title, now, &self.store);
-        player.log.push("live channel".into());
+        player.log.push(format!("live channel at place {place}: {kind}"));
         self.player = Some(player);
         self.push(Screen::Player, now);
     }
@@ -1575,6 +1577,15 @@ impl App {
                 self.journal.log(ms(now), "play", &line);
             }
             self.player_outcome(outcome, now);
+        }
+        // In the background (Home, another app) a stream that started while
+        // loading is paused at once, as one already playing was.
+        if !self.visible
+            && let Some(p) = &mut self.player
+            && p.playing
+        {
+            p.hidden(&mut self.store, now);
+            self.journal.log(ms(now), "play", "paused: the app is in the background");
         }
         if self.player.as_ref().is_some_and(|p| p.phase == crate::player::Phase::System) {
             self.hand_to_tv(now);

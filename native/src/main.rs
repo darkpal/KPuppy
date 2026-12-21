@@ -547,6 +547,8 @@ fn main() {
     // KinoPub sees the device as the web app on this TV: same user agent,
     // same entry in the account's device list (no app name).
     let (hardware, user_agent) = kinopub::web_identity(probe::webos_release().as_deref());
+    // The media server asks for streams as the web app's player does.
+    media::set_user_agent(user_agent.clone());
     #[cfg_attr(not(feature = "test-channel"), allow(unused_mut))]
     let mut transport: Arc<dyn net::Transport> = Arc::new(net::Http::new(user_agent));
     #[cfg_attr(not(feature = "test-channel"), allow(unused_mut))]

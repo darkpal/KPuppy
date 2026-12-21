@@ -73,8 +73,12 @@ pub struct Media {
     /// Commands given before the server named the stream.
     waiting: Vec<(String, Value)>,
     /// The server's messages as `describe` puts them, for the player
-    /// research (the first 40).
+    /// research (the first 60, with the time since the load; repeats
+    /// counted).
     pub raw: Vec<String>,
+    raw_last: Option<String>,
+    raw_repeats: usize,
+    loaded_at: Instant,
     /// Unloading: its call, and when it was asked.
     unload: Option<(Option<u64>, Instant)>,
     /// The server answered the unload (or never had the stream).
@@ -84,25 +88,49 @@ pub struct Media {
 /// How long an unload may take before the stream counts as released.
 const UNLOAD_WAIT: Duration = Duration::from_secs(3);
 
+/// The user agent the media server's requests for a stream carry: the
+/// web app's (kinopub::web_identity), set once at the start.
+static USER_AGENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+const DEFAULT_AGENT: &str =
+    "Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 WebAppManager";
+
+pub fn set_user_agent(agent: String) {
+    let _ = USER_AGENT.set(agent);
+}
+
+/// What media/load is sent: what the web app's <video> asks for on this
+/// TV (seen on the system bus, 21 Dec 2026) — the transport type beside the
+/// options, the browser's user agent in the stream's HTTP headers, the
+/// pipeline's own buffering. Without the headers some KinoPub streams took
+/// 25–50 s to start where the web app needs 2–3 s. The transport type: HLS
+/// for playlists, URI for plain files (KinoPub's `http` streams); without
+/// it the TV loads the stream and fails with "Playing error".
+pub fn load_payload(uri: &str, window: &str, app_id: &str, agent: &str) -> Value {
+    let transport = if uri.split('?').next().unwrap_or(uri).ends_with(".m3u8") { "HLS" } else { "URI" };
+    let mut option = serde_json::json!({
+        "useSeekableRanges": true,
+        "appId": app_id,
+        "transmission": { "httpHeader": { "referer": "", "userAgent": agent, "cookies": "" } },
+        "bufferControl": { "userBufferCtrl": false },
+    });
+    if !window.is_empty() {
+        option["windowId"] = Value::String(window.to_owned());
+    }
+    serde_json::json!({
+        "uri": uri,
+        "type": "media",
+        "payload": { "mediaTransportType": transport, "option": option },
+    })
+}
+
 impl Media {
     /// Asks the media server to load `uri`, its picture in the exported
     /// window `window`. Events follow through [`Media::poll`].
     pub fn load(uri: &str, window: &str, app_id: &str) -> Result<Media, String> {
         let bus = bus()?;
         let (tx, rx) = channel();
-        // The pipeline follows the transport type: HLS for playlists, URI
-        // for plain files (KinoPub's `http` streams). Without it the TV
-        // loads the stream and fails with "Playing error".
-        let transport = if uri.split('?').next().unwrap_or(uri).ends_with(".m3u8") { "HLS" } else { "URI" };
-        let mut option = serde_json::json!({
-            "appId": app_id,
-            "mediaTransportType": transport,
-            "needAudio": true,
-        });
-        if !window.is_empty() {
-            option["windowId"] = Value::String(window.to_owned());
-        }
-        let payload = serde_json::json!({ "uri": uri, "type": "media", "payload": { "option": option } });
+        let agent = USER_AGENT.get().map_or(DEFAULT_AGENT, String::as_str);
+        let payload = load_payload(uri, window, app_id, agent);
         let load_call = bus.call(&format!("{SERVICE}/load"), &payload.to_string(), false, tx.clone())?;
         Ok(Media {
             tx,
@@ -112,6 +140,9 @@ impl Media {
             media_id: None,
             waiting: Vec::new(),
             raw: Vec::new(),
+            raw_last: None,
+            raw_repeats: 0,
+            loaded_at: Instant::now(),
             unload: None,
             released: false,
         })
@@ -207,7 +238,7 @@ impl Media {
         let mut events = Vec::new();
         while let Ok(reply) = self.rx.try_recv() {
             let Ok(value) = serde_json::from_str::<Value>(&reply.payload) else { continue };
-            if self.raw.len() < 40 {
+            if self.raw.len() < 60 {
                 let what = if Some(reply.call) == self.load_call {
                     "load"
                 } else if Some(reply.call) == self.subscribe_call {
@@ -215,7 +246,18 @@ impl Media {
                 } else {
                     "reply"
                 };
-                self.raw.push(format!("{what} {}", describe(&value)));
+                let line = format!("{what} {}", describe(&value));
+                // Repeats (an empty buffer each second) once, with a count.
+                if self.raw_last.as_deref() == Some(line.as_str()) {
+                    self.raw_repeats += 1;
+                } else {
+                    if self.raw_repeats > 0 {
+                        self.raw.push(format!("  … ×{} more", self.raw_repeats));
+                        self.raw_repeats = 0;
+                    }
+                    self.raw.push(format!("{:.1} s {line}", self.loaded_at.elapsed().as_secs_f32()));
+                    self.raw_last = Some(line);
+                }
             }
             if Some(reply.call) == self.load_call {
                 self.load_call = None;
@@ -388,6 +430,14 @@ mod tests {
         let parse = |s: &str| parse_events(&serde_json::from_str(s).unwrap());
         assert_eq!(parse(r#"{"subscribed":true,"returnValue":true}"#), vec![]);
         assert_eq!(parse(r#"{"loadCompleted":{"mediaId":"_x"}}"#), vec![Event::Loaded]);
+        // What media/load gets: the web app's shape, its user agent.
+        let p = load_payload("https://cdn/a/index.m3u8?t=1", "_Window_Id_3", "com.kpuppy.native", "UA");
+        assert_eq!(p["type"], "media");
+        assert_eq!(p["payload"]["mediaTransportType"], "HLS");
+        assert_eq!(p["payload"]["option"]["transmission"]["httpHeader"]["userAgent"], "UA");
+        assert_eq!(p["payload"]["option"]["bufferControl"]["userBufferCtrl"], false);
+        assert_eq!(p["payload"]["option"]["windowId"], "_Window_Id_3");
+        assert_eq!(load_payload("https://cdn/a.mp4", "", "x", "UA")["payload"]["mediaTransportType"], "URI");
         // The buffer ahead comes in seconds (the TV, a film and a live
         // channel alike), the position in milliseconds.
         assert_eq!(
