@@ -115,7 +115,8 @@ pub fn draw(p: &mut Painter, pl: &Player, view: (f32, f32), ready: bool) {
     // The title comes from above, the rest from below; a held seek leaves
     // only the bar and the time.
     let top = p.motion.from(Key("player", 0, 0), 0.0, to((pl.controls || pause || prompt) && !seeking), LAYER);
-    let low = p.motion.from(Key("player", 1, 0), 0.0, to((pl.controls || seeking) && !panel && !pause && !prompt), LAYER);
+    let low =
+        p.motion.from(Key("player", 1, 0), 0.0, to((pl.controls || seeking) && !panel && !pause && !prompt), LAYER);
     let strip = p.motion.from(Key("player", 2, 0), 0.0, to(panel), LAYER);
     let quiet = p.motion.from(Key("player", 3, 0), 0.0, to(seeking), FADE).clamp(0.0, 1.0);
     let rest = p.motion.from(Key("player", 4, 0), 0.0, to(pause), LAYER);
@@ -226,11 +227,14 @@ fn draw_bottom(p: &mut Painter, pl: &Player, view: (f32, f32), v: f32, quiet: f3
     let mut x = LEFT;
     let round = |p: &mut Painter, x: f32, side: f32, which: Primary| {
         let on = live_ring && pl.primary == Some(which);
-        let id = name("player-button", match which {
-            Primary::Previous => 0,
-            Primary::Play => 1,
-            _ => 2,
-        });
+        let id = name(
+            "player-button",
+            match which {
+                Primary::Previous => 0,
+                Primary::Play => 1,
+                _ => 2,
+            },
+        );
         let held = look::held(p, id, on || pl.hover == Some(Hit::Primary(which))).clamp(0.0, 1.0);
         let play = which == Primary::Play;
         let press = if on { p.pressed * 3.0 } else { 0.0 };
@@ -619,12 +623,7 @@ fn choices(p: &mut Painter, pl: &Player, panel: Panel) -> (Vec<Choice>, usize) {
                 add(details::subtitle_name(s), under, current, false);
             }
             let sizes = ["subtitleSmall", "subtitleMedium", "subtitleLarge"];
-            add(
-                tr(lang, "subtitleSize").to_owned(),
-                tr(lang, sizes[pl.subtitle_size.min(2)]).to_owned(),
-                false,
-                true,
-            );
+            add(tr(lang, "subtitleSize").to_owned(), tr(lang, sizes[pl.subtitle_size.min(2)]).to_owned(), false, true);
             let ground = tr(lang, if pl.subtitle_background { "on" } else { "off" });
             add(tr(lang, "subtitleBackground").to_owned(), ground.to_owned(), false, true);
             (pl.subtitle_cursor + 1).max(0) as usize
@@ -646,11 +645,8 @@ fn choices(p: &mut Painter, pl: &Player, panel: Panel) -> (Vec<Choice>, usize) {
     };
     for c in &mut out {
         let tw = p.measure(MEDIUM, 30.0, &c.title).max(p.measure(REGULAR, 26.0, &c.under));
-        c.width = if c.turns {
-            290.0
-        } else {
-            (tw + 52.0 + if c.current { 50.0 } else { 0.0 }).clamp(200.0, 460.0).ceil()
-        };
+        c.width =
+            if c.turns { 290.0 } else { (tw + 52.0 + if c.current { 50.0 } else { 0.0 }).clamp(200.0, 460.0).ceil() };
     }
     (out, focus)
 }
@@ -682,7 +678,8 @@ fn draw_episodes(p: &mut Painter, pl: &Player, view: (f32, f32), a: f32, down: f
         let come = p.motion.from(Key("opt", 4 + fs as u64 * 16, i as u64), 0.0, 1.0, LAYER);
         let shown = a * edge * come.clamp(0.0, 1.0);
         let y = EPISODES_Y + down + 40.0 * (1.0 - come);
-        let own = frames.and_then(|s| s.episodes.iter().find(|v| v.number == e.number)).map_or("", |v| v.thumbnail.trim());
+        let own =
+            frames.and_then(|s| s.episodes.iter().find(|v| v.number == e.number)).map_or("", |v| v.thumbnail.trim());
         let on = live && i == fe;
         let id = look::name_of("player-episode", fs as u64, i as u64);
         let share = (e.duration > 0 && e.time > 0.0 && !e.watched).then(|| (e.time / e.duration as f64) as f32);
@@ -796,10 +793,7 @@ fn draw_next(p: &mut Painter, pl: &Player, at: f64, focus: usize, view: (f32, f3
     let (top, bar) = (px[1] + px[3] - 8.0 * p.s, 8.0 * p.s);
     p.gfx.box_within(px[0], top, px[2], bar, px, r, Color([255, 255, 255, (77.0 * a) as u8]));
     p.gfx.box_within(px[0], top, px[2] * gone, bar, px, r, alpha(WHITE, a));
-    let texts = [
-        (tr(lang, "watchNow"), Some(Icon::Play), Kind::Main),
-        (tr(lang, "watchCredits"), None, Kind::Plain),
-    ];
+    let texts = [(tr(lang, "watchNow"), Some(Icon::Play), Kind::Main), (tr(lang, "watchCredits"), None, Kind::Plain)];
     let right = view.0 - LEFT - two_widths(p, &texts);
     two_buttons(p, right, y + 31.0, texts, focus, a, Hit::Next);
     let x = LEFT + w + 36.0;

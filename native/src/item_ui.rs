@@ -6,7 +6,7 @@
 //! are, for the pointer.
 
 use crate::browse::{CARD_STEP, ROW_CARD};
-use crate::browse_ui::{self, Backdrop, PanelRow, Painter};
+use crate::browse_ui::{self, Backdrop, Painter, PanelRow};
 use crate::details::{self, ContinueAction, Video};
 use crate::gfx::Color;
 use crate::i18n::{self, Counted, Lang, tr, tr_with};
@@ -66,12 +66,6 @@ fn poster_of(page: &ItemPage) -> &str {
     if big.is_empty() { page.item().map_or("", |i| i.poster.as_str()) } else { big }
 }
 
-/// The card has no wide frame: its poster stands at the right instead.
-/// Known for sure once the details are there.
-fn without_frame(page: &ItemPage) -> bool {
-    page.wide().is_empty() && (page.details.is_some() || page.failed.is_some())
-}
-
 /// What stands behind a card; `open`: its episodes or the full information
 /// cover it.
 pub fn backdrop(p: &mut Painter, page: &ItemPage, open: bool, view: (f32, f32)) -> Backdrop {
@@ -124,10 +118,11 @@ pub fn draw(p: &mut Painter, page: &ItemPage, episodes: Option<(&SeasonsPage, bo
     let base = p.gfx.alpha;
 
     if way.rest > 0.0 {
-        if !without_frame(page) && !page.wide().is_empty() {
-            draw_shade(p, page, way.rest * come[0].clamp(0.0, 1.0), view);
-        } else if without_frame(page) {
+        // Without a wide frame the poster stands at the right instead.
+        if page.wide().is_empty() {
             draw_poster(p, page, &item, come[4], &way);
+        } else {
+            draw_shade(p, page, way.rest * come[0].clamp(0.0, 1.0), view);
         }
     }
     // Down at the similar titles the whole page has moved up.
@@ -177,25 +172,43 @@ fn draw_unknown(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
 /// The dark the text stands on, in the picture's own tone.
 fn draw_shade(p: &mut Painter, page: &ItemPage, a: f32, view: (f32, f32)) {
     let known = frame_of(page, view, p.s).and_then(|f| p.images.tone(f.key.id)).unwrap_or([7, 8, 11]);
-    let tone: [f32; 3] = std::array::from_fn(|i| p.motion.to(Key("card-shade", page.serial, i as u64), known[i] as f32, FADE));
+    let tone: [f32; 3] =
+        std::array::from_fn(|i| p.motion.to(Key("card-shade", page.serial, i as u64), known[i] as f32, FADE));
     let c = Color([tone[0] as u8, tone[1] as u8, tone[2] as u8, 255]);
     look::shade(p, [0.0, SHADE_Y, view.0, view.1 - SHADE_Y], c, &SHADE, a);
 }
 
-/// The whole poster of a title that has no wide frame.
+/// The whole poster of a title that has no wide frame. It flies there from
+/// the row or the grid it was opened from, and back when the card closes.
 fn draw_poster(p: &mut Painter, page: &ItemPage, item: &crate::kinopub::Item, come: f32, way: &Way) {
     let url = poster_of(page).to_owned();
     if url.is_empty() {
         return;
     }
     let [x, y, w, h] = POSTER_FRAME;
-    let y = y + 80.0 * (1.0 - come) - 150.0 * way.up;
-    let key = ImageKey { id: item.id, width: p.px(w) as u32, height: p.px(h) as u32 };
-    let Some((t, age)) = p.images.get(key, 0, || Source::Url(url)) else { return };
-    let a = way.rest * come.clamp(0.0, 1.0) * (age / look::FADE_IN).min(1.0);
+    let origin = p.stage.origin.clone().filter(|o| o.id == page.id);
+    let from = origin.as_ref().map_or([x, y + 80.0, w, h], |o| o.rect);
+    let closing = p.stage.card != page.serial;
+    let to = if closing && origin.is_some() { from } else { POSTER_FRAME };
+    let place: [f32; 4] =
+        std::array::from_fn(|i| p.motion.from(Key("card-poster", page.serial, i as u64), from[i], to[i], LAYER));
+    let [x, y, w, h] = [place[0], place[1] - 150.0 * way.up, place[2], place[3]];
+    let a = way.rest * if origin.is_some() { 1.0 } else { come.clamp(0.0, 1.0) };
     let s = p.s;
-    p.gfx.shadow(x * s, (y + 20.0) * s, w * s, h * s, 70.0 * s, Color([0, 0, 0, (150.0 * a) as u8]));
-    p.gfx.image(&t, x * s, y * s, w * s, h * s, 12.0 * s, (255.0 * a) as u8);
+    let deep = ((w - from[2]) / (POSTER_FRAME[2] - from[2]).max(1.0)).clamp(0.0, 1.0);
+    p.gfx.shadow(x * s, (y + 20.0) * s, w * s, h * s, 70.0 * s, Color([0, 0, 0, (150.0 * a * deep) as u8]));
+    // The small picture it flew with, until the large one is there.
+    let key = ImageKey { id: item.id, width: p.px(POSTER_FRAME[2]) as u32, height: p.px(POSTER_FRAME[3]) as u32 };
+    let large = p.images.get(key, 0, || Source::Url(url));
+    let ready = large.map_or(0.0, |(_, age)| (age / look::FADE_IN).min(1.0));
+    if let Some(o) = origin.filter(|_| ready < 1.0)
+        && let Some((t, _)) = p.images.get(o.key, 0, || Source::Url(o.url.clone()))
+    {
+        p.gfx.image(&t, x * s, y * s, w * s, h * s, 12.0 * s, (255.0 * a) as u8);
+    }
+    if let Some((t, _)) = large {
+        p.gfx.image(&t, x * s, y * s, w * s, h * s, 12.0 * s, (255.0 * a * ready) as u8);
+    }
 }
 
 /// The title: on the card, at the top of an open page, or on its way.
@@ -244,7 +257,7 @@ fn draw_title(
         }
     }
     // The title in the other language, beside it.
-    let beside = ((more - 0.7) / 0.3).clamp(0.0, 1.0);
+    let beside = ((more - 0.88) / 0.12).clamp(0.0, 1.0);
     if beside > 0.0
         && let Some(other) = other_title(&item.title, lang)
     {
@@ -391,9 +404,7 @@ fn button_look(page: &ItemPage, which: Focus, lang: Lang, starting: bool) -> (St
             let sign = if page.in_watchlist { Icon::Check } else { Icon::Plus };
             (words("imWatching"), Some(sign), page.watchlist_busy)
         }
-        Focus::Watchlist => {
-            (words("toBookmarks"), Some(Icon::Bookmark), page.folders_busy && page.folders.is_none())
-        }
+        Focus::Watchlist => (words("toBookmarks"), Some(Icon::Bookmark), page.folders_busy && page.folders.is_none()),
         Focus::Trailer => (words("trailer"), Some(Icon::Trailer), false),
         Focus::More => (words("moreAbout"), Some(Icon::ChevronDown), false),
         _ => (play_text(page, lang), Some(Icon::Play), starting),
@@ -439,8 +450,13 @@ fn draw_buttons(p: &mut Painter, page: &ItemPage, y: f32, a: f32, live: bool, vi
         p.beside(LEFT - 40.0);
     }
     for (which, text, icon, wait, x, w) in row {
-        // The details bring more buttons: the ones there make room.
-        let x = p.motion.to(Key("button", page.serial, which as u64), x, LAYER);
+        // The details bring more buttons: the ones there make room. While
+        // the row itself comes in, they stand in their places at once.
+        let place = Key("button", page.serial, which as u64);
+        if a < 0.9 {
+            p.motion.put(place, x, LAYER);
+        }
+        let x = p.motion.to(place, x, LAYER);
         let come = p.motion.from(Key("button-in", page.serial, which as u64), 0.0, 1.0, FADE);
         let x = LEFT + x - scroll;
         let label = Label { icon, key: None, text: &text, size: 30.0 };
@@ -468,8 +484,7 @@ fn draw_lists(p: &mut Painter, page: &ItemPage, live: bool, view: (f32, f32)) {
     let open = if let Some(f) = &page.folders {
         kept.title = tr(lang, "toBookmarks").to_owned();
         kept.focus = f.focus;
-        kept.rows =
-            f.list.iter().map(|x| (x.title.clone(), x.count.to_string(), f.marked.contains(&x.id))).collect();
+        kept.rows = f.list.iter().map(|x| (x.title.clone(), x.count.to_string(), f.marked.contains(&x.id))).collect();
         true
     } else if page.focus == Focus::QualitySelect {
         kept.title = tr(lang, "qualityShort").to_owned();
@@ -525,7 +540,14 @@ fn draw_lists(p: &mut Painter, page: &ItemPage, live: bool, view: (f32, f32)) {
 
 // ---------- The full information ----------
 
-fn draw_details(p: &mut Painter, page: &ItemPage, item: &crate::kinopub::Item, more: f32, live: bool, view: (f32, f32)) {
+fn draw_details(
+    p: &mut Painter,
+    page: &ItemPage,
+    item: &crate::kinopub::Item,
+    more: f32,
+    live: bool,
+    view: (f32, f32),
+) {
     let Some(d) = page.details.as_ref() else { return };
     let lang = p.lang;
     let base = p.gfx.alpha;
@@ -601,7 +623,8 @@ fn fact_rows(page: &ItemPage, lang: Lang) -> Vec<(&'static str, String)> {
         // Each kind of voice once, with how many there are of it.
         let mut kinds: Vec<(String, usize)> = Vec::new();
         for a in &v.audios {
-            let name = if a.kind.trim().is_empty() { details::language_name(&a.lang) } else { a.kind.trim().to_owned() };
+            let name =
+                if a.kind.trim().is_empty() { details::language_name(&a.lang) } else { a.kind.trim().to_owned() };
             match kinds.iter_mut().find(|k| k.0 == name) {
                 Some(k) => k.1 += 1,
                 None => kinds.push((name, 1)),
@@ -999,7 +1022,7 @@ mod tests {
             p.answer(&crate::api::Ticket::Details { id: 77 }, &answer, None);
             p
         };
-        assert_eq!(play_text(&page(details::tests::SERIES), Lang::Ru), "1 сезон, 2 серия");
+        assert_eq!(play_text(&page(details::tests::SERIES), Lang::Ru), "1 сезон, 2 серия, с 10:00");
         let film = page(details::tests::MOVIE);
         let text = play_text(&film, Lang::Ru);
         assert!(text.starts_with("Продолжить с "), "{text}");

@@ -9,9 +9,9 @@
 
 use crate::auth::{Auth, Phase};
 use crate::browse::{
-    self, Area, Browse, CHIP_GAP, CHIP_H, CardStyle, FILTERS_TOP, GRID_GAP, GRID_TOP, GridArea,
-    Group, MENU_ITEM_H, MENU_W, MENU_W_OPEN, MenuId, OPTION_H, PANEL_TOP, PANEL_W, ROW_CARD, ROW_CARDS_Y, ROW_LEFT,
-    ROW_PITCH, ROW_TITLE_H, SUB_H, SUB_STEP, SUB_X, TABS_H, TABS_TOP, TOAST_SECONDS,
+    self, Area, Browse, CHIP_GAP, CHIP_H, CardStyle, FILTERS_TOP, GRID_GAP, GRID_TOP, GridArea, Group, MENU_ITEM_H,
+    MENU_W, MENU_W_OPEN, MenuId, OPTION_H, PANEL_TOP, PANEL_W, ROW_CARD, ROW_CARDS_Y, ROW_LEFT, ROW_PITCH, ROW_TITLE_H,
+    SUB_H, SUB_STEP, SUB_X, TABS_H, TABS_TOP, TOAST_SECONDS,
 };
 use crate::feed::Section;
 use crate::gfx::{Color, Gfx, ImageTexture};
@@ -248,7 +248,8 @@ pub fn backdrop(p: &mut Painter, b: &Browse) -> Backdrop {
             let tint = b.grid().zip(b.grid_data()).and_then(|(view, data)| {
                 let item = data.items.get(view.index)?;
                 let (columns, style) = b.grid_layout();
-                let x = theme::LEFT + (view.index % columns) as f32 * (style.poster_w + GRID_GAP) + style.poster_w / 2.0;
+                let x =
+                    theme::LEFT + (view.index % columns) as f32 * (style.poster_w + GRID_GAP) + style.poster_w / 2.0;
                 Some((p.images.tone(item.id)?, x + shift, 420.0))
             });
             Backdrop { tint, tint_strength: 1.35, ..Backdrop::default() }
@@ -365,7 +366,8 @@ fn draw_home(p: &mut Painter, b: &Browse, cover: f32) {
     // Rows go out behind the story, cards under the rail.
     let s = p.s;
     let left = ROW_LEFT * s + p.gfx.shift_x;
-    p.gfx.dissolve(Some((388.0 * s, 414.0 * s)), Some((left - 62.0 * s, left - 16.0 * s)));
+    let edge = 120.0 * cover.max(0.0);
+    p.gfx.dissolve(Some(((388.0 + edge) * s, (414.0 + edge) * s)), Some((left - 62.0 * s, left - 16.0 * s)));
     for r in b.shown_rows() {
         let row = &b.feed.rows[r];
         let y = b.row_y(r, now) + down;
@@ -935,9 +937,9 @@ pub(crate) fn draw_menu(p: &mut Painter, b: &Browse, rail: f32) {
     let v = menu_open(p, b);
     let m = v.clamp(0.0, 1.0);
     if m > 0.004 {
-        // The page goes dark beside the menu.
+        // The page goes dark beside the menu, before the names come.
         let ground = Color([6, 8, 14, 255]);
-        let k = |a: f32| alpha(ground, a * m);
+        let k = |a: f32| alpha(ground, a * (m * 1.7).min(1.0));
         let (s, h) = (p.s, p.px(view_h));
         let w = 1600.0 * s;
         p.gfx.rect(0.0, 0.0, w * 0.58, h, k(1.0));
@@ -948,7 +950,7 @@ pub(crate) fn draw_menu(p: &mut Painter, b: &Browse, rail: f32) {
         p.rect(0.0, 0.0, MENU_W_OPEN - 30.0, view_h, Color([6, 8, 14, 150]));
     }
     let spread = if b.pinned { 1.0 } else { v };
-    let names = if b.pinned { 1.0 } else { m };
+    let names = if b.pinned { 1.0 } else { ((m - 0.25) / 0.75).max(0.0) };
     let shown = names.max(rail);
     if shown < 0.004 {
         return;
@@ -973,7 +975,8 @@ pub(crate) fn draw_menu(p: &mut Painter, b: &Browse, rail: f32) {
         p.icon(g.icon(), 40.0, mid - 20.0, 40.0, alpha(WHITE, bright * shown));
         if names > 0.0 {
             // One after another, from top to bottom.
-            let turn = p.motion.to(Key("menu", 2, i as u64), if names > 0.02 + 0.03 * i as f32 { 0.0 } else { 1.0 }, LAYER);
+            let turn =
+                p.motion.to(Key("menu", 2, i as u64), if names > 0.02 + 0.03 * i as f32 { 0.0 } else { 1.0 }, LAYER);
             let a = (1.0 - turn).clamp(0.0, 1.0) * names * if on || g == here { 1.0 } else { 0.86 };
             let x = 104.0 - 34.0 * turn;
             let label = tr(p.lang, g.label_key());

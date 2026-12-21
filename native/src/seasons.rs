@@ -383,9 +383,9 @@ mod tests {
         d.seasons[0].episodes = (1..=22).map(|number| Video { number, ..one.clone() }).collect();
         let mut p = SeasonsPage::new(77, Some(d));
         assert_eq!(layout(1920.0), (4, 399.0));
-        p.show(1, 1);
+        p.show(1, 3);
         p.press(Button::Down, 0.0);
-        assert_eq!((p.col, p.scroll.target()), (4, p.pitch()));
+        assert_eq!((p.col, p.scroll.target()), (6, p.pitch()));
         for _ in 0..6 {
             p.press(Button::Down, 0.0);
         }

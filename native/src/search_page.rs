@@ -305,7 +305,7 @@ impl SearchPage {
     }
 
     /// The focus goes to the results, which take the page.
-    fn to_results(&mut self, now: f64) {
+    fn enter_results(&mut self, now: f64) {
         self.area = Area::Results;
         self.wide = true;
         self.grid.focus(0, now);
@@ -317,7 +317,7 @@ impl SearchPage {
     }
 
     /// Back to the keyboard.
-    fn to_query(&mut self) {
+    fn enter_query(&mut self) {
         self.area = Area::Query;
         self.wide = false;
         self.grid.scroll.snap(0.0);
@@ -379,7 +379,7 @@ impl SearchPage {
                         if self.failed {
                             self.area = Area::Retry;
                         } else if !self.grid.is_empty() {
-                            self.to_results(now);
+                            self.enter_results(now);
                         }
                     }
                     KeyOut::Up => self.area = Area::Type,
@@ -401,7 +401,7 @@ impl SearchPage {
                     Button::Up if i == 0 => self.area = Area::Field,
                     Button::Up => self.area = Area::Recent(i - 1),
                     Button::Down if i < count => self.area = Area::Recent(i + 1),
-                    Button::Down if !self.grid.is_empty() => self.to_results(now),
+                    Button::Down if !self.grid.is_empty() => self.enter_results(now),
                     Button::Ok if i < count => {
                         let words = self.recent.borrow().words[i].clone();
                         self.repeat(words, now);
@@ -414,7 +414,7 @@ impl SearchPage {
                 }
             }
             Area::Type | Area::Field | Area::Again => match b {
-                Button::Back if self.wide && !self.over_card => self.to_query(),
+                Button::Back if self.wide && !self.over_card => self.enter_query(),
                 Button::Back => return self.back(),
                 Button::Left if self.area == Area::Type => return PageOut::Menu,
                 Button::Left if self.area == Area::Field => self.area = Area::Type,
@@ -424,7 +424,7 @@ impl SearchPage {
                 Button::Down if self.wide && self.failed => self.area = Area::Retry,
                 Button::Down if self.wide && !self.grid.is_empty() => self.area = Area::Results,
                 Button::Down if !self.wide => self.area = Area::Query,
-                Button::Ok if self.area == Area::Again => self.to_query(),
+                Button::Ok if self.area == Area::Again => self.enter_query(),
                 Button::Ok => {
                     let (current, count) = if self.area == Area::Type {
                         let options = self.type_options();
@@ -440,7 +440,7 @@ impl SearchPage {
             Area::Retry => match b {
                 Button::Back | Button::Up if self.wide => self.area = Area::Type,
                 Button::Back | Button::Up => self.area = Area::Query,
-                Button::Down if !self.grid.is_empty() => self.to_results(now),
+                Button::Down if !self.grid.is_empty() => self.enter_results(now),
                 Button::Ok => self.search(),
                 _ => {}
             },
@@ -449,7 +449,7 @@ impl SearchPage {
                     if self.over_card {
                         return PageOut::Back;
                     }
-                    self.to_query();
+                    self.enter_query();
                     return PageOut::None;
                 }
                 let (columns, style) = cardgrid::layout(view.0, false);

@@ -99,25 +99,23 @@ impl BookmarksPage {
                     Err(_) => self.covers.failed(*folder),
                 }
             }
-            Ticket::BookmarkItems { folder, page } => {
-                match answer.as_deref() {
-                    Ok(Data::Page(p)) => {
-                        if *page <= 1 {
-                            self.covers.set(*folder, &p.items);
-                            self.grid.set(p.items.clone(), vec![]);
-                        } else {
-                            self.grid.append(p.items.clone(), vec![]);
-                        }
-                        self.grid.has_more = *page < p.pagination.total;
-                        self.page = *page;
+            Ticket::BookmarkItems { folder, page } => match answer.as_deref() {
+                Ok(Data::Page(p)) => {
+                    if *page <= 1 {
+                        self.covers.set(*folder, &p.items);
+                        self.grid.set(p.items.clone(), vec![]);
+                    } else {
+                        self.grid.append(p.items.clone(), vec![]);
                     }
-                    _ => {
-                        self.grid.loading = false;
-                        self.grid.loading_more = false;
-                        self.grid.failed = self.grid.is_empty();
-                    }
+                    self.grid.has_more = *page < p.pagination.total;
+                    self.page = *page;
                 }
-            }
+                _ => {
+                    self.grid.loading = false;
+                    self.grid.loading_more = false;
+                    self.grid.failed = self.grid.is_empty();
+                }
+            },
             Ticket::CreateFolder => {
                 self.busy = false;
                 match answer.as_deref() {
@@ -353,7 +351,8 @@ impl BookmarksPage {
         if let Some(f) = &self.open {
             let hints = [(1, tr(lang, "takeOutOfFolder"), false)];
             let hints = if self.grid.is_empty() { &[][..] } else { &hints[..] };
-            let note = if f.count > 0 { i18n::counted(f.count as u64, i18n::Counted::Films, lang) } else { String::new() };
+            let note =
+                if f.count > 0 { i18n::counted(f.count as u64, i18n::Counted::Films, lang) } else { String::new() };
             let top = heading(p, view.0, &f.title, &note, hints);
             self.top.set(top);
             if self.grid.failed {

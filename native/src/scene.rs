@@ -77,9 +77,17 @@ fn draw_pages(p: &mut Painter, app: &App, view: (f32, f32), live: bool) {
     // What stands behind.
     let new = card.filter(|c| p.stage.card != c.serial);
     p.stage.card = card.map_or(0, |c| c.serial);
-    if new.is_some() {
-        // The film's frame grows out of the poster it was opened from.
-        p.stage.origin = p.motion.ring().filter(|r| r.white < 0.5).map(|r| r.rect);
+    if let Some(c) = new {
+        // The film's frame, or its poster, grows out of the one it was
+        // opened from.
+        let held = p.stage.held.take().filter(|h| h.id == c.id);
+        let known = p.stage.origins.iter().any(|o| o.0 == c.serial);
+        if !known {
+            p.stage.origins.retain(|o| app.items.iter().any(|i| i.serial == o.0));
+            p.stage.origins.push((c.serial, held));
+            p.stage.opened = p.now;
+        }
+        p.stage.origin = p.stage.origins.iter().find(|o| o.0 == c.serial).and_then(|o| o.1.clone());
     }
     let mut back = match card {
         Some(card) => item_ui::backdrop(p, card, card.expanded || episodes.is_some(), view),
@@ -87,7 +95,7 @@ fn draw_pages(p: &mut Painter, app: &App, view: (f32, f32), live: bool) {
     };
     if card.is_none() && back.wide.is_none() {
         // Back in a list: the frame returns to where it came from.
-        back.place.rect = p.stage.origin;
+        back.place.rect = p.stage.origin.as_ref().map(|o| o.rect);
     }
     let hidden = card.is_some() && stage::covers(p, view);
     if !hidden {

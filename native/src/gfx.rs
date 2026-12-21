@@ -547,6 +547,7 @@ impl Gfx {
     }
 
     /// The part of a rounded box between `y` and `y + h`, in one colour.
+    #[allow(clippy::too_many_arguments)]
     pub fn box_within(&mut self, x: f32, y: f32, w: f32, h: f32, whole: [f32; 4], radius: f32, color: Color) {
         if w <= 0.0 || h <= 0.0 || color.0[3] == 0 {
             return;

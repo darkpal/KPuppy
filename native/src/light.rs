@@ -118,7 +118,7 @@ fn lower_part(rgba: &[u8], width: usize, height: usize) -> [f32; 3] {
 }
 
 /// Three box blurs one after another come close to a bell curve.
-fn blur(px: &mut Vec<[f32; 3]>, w: usize, h: usize, sigma: f32) {
+fn blur(px: &mut [[f32; 3]], w: usize, h: usize, sigma: f32) {
     let r = ((sigma * sigma * 4.0 + 1.0).sqrt() / 2.0 - 0.5).round().max(1.0) as isize;
     let mut out = vec![[0.0f32; 3]; px.len()];
     for _ in 0..3 {

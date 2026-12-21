@@ -214,9 +214,9 @@ impl Motion {
             r.radius = Spring::new(radius, FOCUS);
             r.white = Spring::new(white, FADE);
         } else if r.id != id {
-            for i in 0..4 {
-                r.off[i].value += r.target[i] - rect[i];
-                r.off[i].target = 0.0;
+            for (off, (was, is)) in r.off.iter_mut().zip(r.target.iter().zip(rect)) {
+                off.value += was - is;
+                off.target = 0.0;
             }
         }
         r.id = id;

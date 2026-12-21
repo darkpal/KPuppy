@@ -110,13 +110,32 @@ pub struct Stage {
     pub panel: Option<crate::browse::Dropdown>,
     /// The same of a film's card.
     pub kept: KeptPanel,
-    /// The card drawn last (its page's name), and the box of the poster it
-    /// was opened from.
+    /// The poster that has the focus, as drawn last.
+    pub held: Option<Poster>,
+    /// The card drawn last (its page's name), the poster it was opened from
+    /// and when.
     pub card: u64,
-    pub origin: Option<[f32; 4]>,
+    pub origin: Option<Poster>,
+    pub opened: f64,
+    /// The same of every card in the stack.
+    pub origins: Vec<(u64, Option<Poster>)>,
+    /// The wide picture was wanted in the frame before.
+    wide_on: bool,
+    /// It grows out of the poster in `origin`, drawn under it meanwhile.
+    grows: bool,
     /// The series and the season whose episodes were drawn last: another
     /// season comes in from its side.
     pub season: (u64, usize),
+}
+
+/// A poster on the screen: its picture and its box. The film's card grows
+/// out of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Poster {
+    pub id: u64,
+    pub key: ImageKey,
+    pub url: String,
+    pub rect: [f32; 4],
 }
 
 /// A list at the right as it was last seen, to be drawn on its way out.
@@ -208,13 +227,16 @@ pub fn draw_wide(p: &mut Painter, picture: Option<Picture>, place: Place) {
     let part = |i: usize| Key("wide", i as u64, 0);
     let hidden = p.motion.peek(part(5)).is_none_or(|a| a < 0.01);
     let ready = !layers.is_empty();
-    if let Some([x, y, w, h]) = place.rect.filter(|_| hidden && place.alpha > 0.0) {
+    let wanted = place.alpha > 0.0;
+    let first = wanted && !std::mem::replace(&mut p.stage.wide_on, wanted);
+    if let Some([x, y, w, h]) = place.rect.filter(|_| hidden && first) {
         // It was not there: it grows out of the poster it belongs to, or
         // comes in at its place a little larger.
         let k = 0.03;
         let larger = [x - w * k / 2.0, y - h * k / 2.0, w * (1.0 + k), h * (1.0 + k)];
-        let from = p.stage.origin.filter(|_| place.soft == 0.0).unwrap_or(larger);
-        for (i, v) in from.into_iter().chain([place.soft]).enumerate() {
+        let poster = p.stage.origin.as_ref().filter(|_| place.soft == 0.0 && now - p.stage.opened < 0.2);
+        p.stage.grows = poster.is_some();
+        for (i, v) in poster.map_or(larger, |o| o.rect).into_iter().chain([place.soft]).enumerate() {
             p.motion.put(part(i), v, LAYER);
         }
     }
@@ -224,6 +246,9 @@ pub fn draw_wide(p: &mut Painter, picture: Option<Picture>, place: Place) {
     });
     let soft = p.motion.to(part(4), place.soft, LAYER).clamp(0.0, 1.0);
     let alpha = p.motion.to(part(5), if ready { place.alpha } else { 0.0 }, FADE).clamp(0.0, 1.0);
+    if p.stage.grows {
+        draw_growing(p, at, place);
+    }
     if alpha < 0.004 {
         return;
     }
@@ -243,6 +268,26 @@ pub fn draw_wide(p: &mut Painter, picture: Option<Picture>, place: Place) {
         let uv = [(1.0 - cu) / 2.0, (1.0 - cv) / 2.0, (1.0 + cu) / 2.0, (1.0 + cv) / 2.0];
         p.gfx.image_soft(&t, x * s, y * s, w * s, h * s, uv, left, bottom, (a * alpha * 255.0).round() as u8);
     }
+}
+
+/// The poster a card was opened from, growing with the wide picture and
+/// giving way to it.
+fn draw_growing(p: &mut Painter, at: [f32; 4], place: Place) {
+    let (Some(o), Some(to)) = (p.stage.origin.clone(), place.rect) else { return };
+    let way = ((at[2] - o.rect[2]) / (to[2] - o.rect[2]).max(1.0)).clamp(0.0, 1.0);
+    let a = 1.0 - way * 1.8;
+    if a <= 0.0 || place.alpha <= 0.0 {
+        p.stage.grows = false;
+        return;
+    }
+    let Some((t, _)) = p.images.get(o.key, 0, || Source::Url(o.url.clone())) else { return };
+    let s = p.s;
+    let k = (at[2] / t.width as f32).max(at[3] / t.height as f32);
+    let (cu, cv) = ((at[2] / (t.width as f32 * k)).min(1.0), (at[3] / (t.height as f32 * k)).min(1.0));
+    let uv = [(1.0 - cu) / 2.0, (1.0 - cv) / 2.0, (1.0 + cu) / 2.0, (1.0 + cv) / 2.0];
+    let whole = at.map(|v| v * s);
+    let radius = theme::POSTER_RADIUS * (1.0 - way) * s;
+    p.gfx.image_within(&t, whole[0], whole[1], whole[2], whole[3], uv, whole, radius, (a * 255.0) as u8);
 }
 
 /// A page tinted by the poster in focus: its tone glows where the poster

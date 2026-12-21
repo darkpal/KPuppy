@@ -748,9 +748,7 @@ impl ItemPage {
                     return Outcome::Genre { id: g.id, kind: self.kind().to_owned() };
                 }
             }
-            (Focus::Similar, Button::Left) if self.similar_focus > 0 => {
-                self.focus_similar(self.similar_focus - 1, now)
-            }
+            (Focus::Similar, Button::Left) if self.similar_focus > 0 => self.focus_similar(self.similar_focus - 1, now),
             (Focus::Similar, Button::Right) if self.similar_focus + 1 < self.similar.len() => {
                 self.focus_similar(self.similar_focus + 1, now)
             }
@@ -1036,11 +1034,7 @@ mod tests {
             ],
             subtitles: vec![],
         };
-        p.answer(
-            &Ticket::MediaLinks { media_id: "502".into() },
-            &Ok(Arc::new(Data::MediaLinks(links))),
-            Some("720p"),
-        );
+        p.answer(&Ticket::MediaLinks { media_id: "502".into() }, &Ok(Arc::new(Data::MediaLinks(links))), Some("720p"));
         // The remembered quality wins over the best (proposal 9).
         assert_eq!(p.quality.as_deref(), Some("720p"));
         p.press(Button::Up, None, 1.0);

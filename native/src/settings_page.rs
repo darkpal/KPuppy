@@ -9,8 +9,8 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
-use crate::api::{Answer, Call, Data, Ticket};
 use crate::anim::Tween;
+use crate::api::{Answer, Call, Data, Ticket};
 use crate::browse::OPTION_H;
 use crate::browse_ui::{Painter, PanelRow, WHITE, panel, panel_first};
 use crate::details::{self, Choice, Device, TOGGLES};

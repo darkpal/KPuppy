@@ -514,8 +514,7 @@ impl HistoryPage {
                 if self.shows_all(series, view) {
                     let label = tr(lang, "seeAll");
                     let w = chip_width(p, None, label, false);
-                    let focused =
-                        has_focus && self.focus == if series { Focus::SeriesAll } else { Focus::MoviesAll };
+                    let focused = has_focus && self.focus == if series { Focus::SeriesAll } else { Focus::MoviesAll };
                     let (bx, by) = (view.0 - theme::RIGHT - w, hy - 6.0);
                     chip(p, look::name_of("see-all", u64::from(series), 0), bx, by, None, label, false, focused);
                     see_all[usize::from(!series)] = Some([bx, by, w, crate::browse::CHIP_H]);

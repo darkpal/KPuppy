@@ -217,7 +217,6 @@ impl Group {
         }
     }
 
-    /// Its pages are tabs at the top of each other.
     /// For the control channel's trees.
     #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
     pub fn name(self) -> &'static str {
@@ -232,6 +231,7 @@ impl Group {
         }
     }
 
+    /// Its pages are tabs at the top of each other.
     pub fn tabbed(self) -> bool {
         self.pages().len() > 1
     }
@@ -1239,7 +1239,7 @@ impl Browse {
                 Outcome::None
             }
             PageOut::Tabs => {
-                self.to_tabs(now);
+                self.enter_tabs(now);
                 Outcome::None
             }
             PageOut::Toast(text) => {
@@ -1281,7 +1281,7 @@ impl Browse {
     }
 
     /// The focus goes to the tabs, on the page that is open.
-    fn to_tabs(&mut self, now: f64) {
+    fn enter_tabs(&mut self, now: f64) {
         if self.menu.selected.group().tabbed() {
             self.on_tabs = true;
             self.note_focus(now);
@@ -1569,7 +1569,7 @@ impl Browse {
             Button::Left => self.grids[s].filter_focus = focus - 1,
             Button::Right => self.grids[s].filter_focus = (focus + 1).min(chips - 1),
             Button::Down => self.grids[s].area = GridArea::Cards,
-            Button::Up => self.to_tabs(now),
+            Button::Up => self.enter_tabs(now),
             Button::Back => self.open_menu(now),
             Button::Ok => match kinds.get(focus) {
                 Some(&kind) => self.open_dropdown(section, kind),
@@ -2047,116 +2047,128 @@ pub mod tests {
     }
 
     #[test]
-    fn layout_matches_the_web_app() {
+    fn everything_starts_at_one_left_edge() {
         let b = browse();
-        // Shelf cards: 240 wide, 22 apart, the first at x 128.
-        assert_eq!(b.card_x(0, 0, 0.0), 128.0);
-        assert_eq!(b.card_x(0, 1, 0.0), 390.0);
-        assert_eq!(ROW_CARD.height(), 409.0);
-        // Grid on 1920: six columns of 253 px cards, the first at x 120.
+        // A row: posters 240 wide, 32 apart.
+        assert_eq!((b.card_x(0, 0, 0.0), b.card_x(0, 1, 0.0)), (144.0, 416.0));
+        assert_eq!(ROW_CARD.height(), 480.0);
+        // The first row and the top of the next one are on the screen.
+        let next = b.row_y(1, 0.0) + ROW_CARDS_Y;
+        assert!(next + 30.0 < 1080.0 && next > 1000.0, "{next}");
+        // A grid on 1920: six columns from the same edge to the margin.
         let (columns, card) = b.grid_layout();
-        assert_eq!((columns, card.width), (6, 253.0));
-        assert_eq!(card.poster_w, 249.0);
-        assert_eq!(card.height(), 428.0);
+        assert_eq!((columns, card.poster_w, card.poster_h), (6, 254.0, 381.0));
         let grid = &b.grids[0];
-        assert_eq!(b.grid_cell(grid, 0, 0.0), (120.0, 183.0));
-        assert_eq!(b.grid_cell(grid, 1, 0.0).0, 405.0);
-        assert_eq!(b.grid_cell(grid, 6, 0.0).1, 183.0 + 460.0);
-        // Menu: items 68 px apart, separators after History and Live TV.
-        assert_eq!(menu_item_offset(1), 60.0);
-        assert_eq!(menu_item_offset(3), 3.0 * 60.0 + 21.0);
-        assert_eq!(menu_profile_top(1080.0), 1004.0);
-        // All fourteen items fit above the profile without scrolling.
-        assert!(MENU_LIST_TOP + menu_list_height() <= menu_list_bottom(1080.0), "{}", menu_list_height());
+        assert_eq!(b.grid_cell(grid, 0, 0.0), (144.0, 222.0));
+        let right = b.grid_cell(grid, 5, 0.0).0 + card.poster_w;
+        assert!((right - (1920.0 - theme::RIGHT)).abs() < 3.0, "{right}");
+        assert_eq!(b.grid_cell(grid, 6, 0.0).1, 222.0 + b.grid_pitch().1);
         assert_eq!(MenuId::Movies.label(Lang::Ru), "Фильмы");
         assert_eq!(MenuId::Movies.label(Lang::Uk), "Фільми");
     }
 
     #[test]
-    fn the_focused_card_sits_in_the_fixed_slot() {
-        let mut b = browse();
-        let row = 1;
-        b.focus_home(row, 0, 0.0, true);
-        assert_eq!(b.card_x(row, 0, 10.0), 128.0, "first card at the row's edge");
-        for col in 1..10 {
-            b.press(Button::Right, 30.0 + col as f64);
-            assert_eq!(b.home.col, col);
-            assert_eq!(b.card_x(row, col, 31.0 + col as f64), SLOT_X, "col {col}");
+    fn every_page_is_in_one_section_of_the_menu() {
+        for m in MenuId::ALL {
+            let homes = Group::ALL.iter().filter(|g| g.pages().contains(&m)).count();
+            assert_eq!(homes, 1, "{}", m.name());
         }
-        // A sliver of the previous card stays visible left of the slot.
-        let previous = b.card_x(row, 8, 100.0) + ROW_CARD.width;
-        assert!(previous > ROW_CLIP_LEFT + 50.0 && previous < SLOT_X, "{previous}");
-        // The last card reaches the slot too, and Right stops there.
-        let last = b.feed.rows[row].items.len() - 1;
-        b.focus_home(row, last, 200.0, true);
-        assert_eq!(b.card_x(row, last, 201.0), SLOT_X);
-        b.press(Button::Right, 202.0);
-        assert_eq!(b.home.col, last);
+        // Lists of pages stay on the screen, and signs go down in order.
+        for pair in Group::ALL.windows(2) {
+            for open in [0.0, 1.0] {
+                assert!(pair[0].mid(open) + 80.0 < pair[1].mid(open), "{pair:?}");
+            }
+        }
+        for g in Group::ALL {
+            let bottom = g.sub_top(1080.0) + g.pages().len() as f32 * SUB_STEP;
+            assert!(g.sub_top(1080.0) > 0.0 && bottom <= 1080.0, "{g:?}");
+        }
     }
 
     #[test]
-    fn rows_remember_columns_and_new_rows_start_at_the_first_card() {
+    fn a_row_stands_until_the_fourth_poster_and_then_runs_under_the_focus() {
+        let mut b = browse();
+        let row = 1;
+        b.focus_home(row, 0, 0.0, true);
+        for col in 1..10 {
+            b.press(Button::Right, 30.0 + col as f64);
+            assert_eq!(b.home.col, col);
+            let x = b.card_x(row, col, 31.0 + col as f64);
+            assert_eq!(x, if col < SLOT_COL { 144.0 + col as f32 * CARD_STEP } else { SLOT_X }, "col {col}");
+        }
+        // The posters before it stay in sight.
+        assert_eq!(b.card_x(row, 6, 100.0), ROW_LEFT);
+        // The last one is whole at the right margin, and Right stops there.
+        let last = b.feed.rows[row].items.len() - 1;
+        b.focus_home(row, last, 200.0, true);
+        let right = b.card_x(row, last, 201.0) + ROW_CARD.poster_w;
+        assert!(right <= 1920.0 - ROW_RIGHT_MARGIN + 1.0 && right > 1500.0, "{right}");
+        b.stuck.take();
+        b.press(Button::Right, 202.0);
+        assert_eq!((b.home.col, b.stuck.get()), (last, (1.0, 0.0)), "the frame answers a key that leads nowhere");
+    }
+
+    #[test]
+    fn rows_remember_their_place_and_the_focus_goes_straight_down() {
         let mut b = browse();
         for _ in 0..5 {
             b.press(Button::Right, 1.0);
         }
         b.press(Button::Down, 2.0);
-        assert_eq!((b.home.row, b.home.col), (1, 0), "a new row starts at its first card");
+        assert_eq!((b.home.row, b.home.col), (1, 3), "the poster below the one that had the focus");
         b.press(Button::Right, 3.0);
         b.press(Button::Right, 3.1);
         b.press(Button::Up, 4.0);
-        // The first row has only 8 cards; it was left at column 5.
-        assert_eq!((b.home.row, b.home.col), (0, 5));
+        assert_eq!((b.home.row, b.home.col), (0, 5), "the first row stands where it was left");
         b.press(Button::Down, 5.0);
-        assert_eq!((b.home.row, b.home.col), (1, 2));
-        // The focused row is centred: row 1's scroll puts it mid-screen.
-        let y = b.rows_scroll_for(1);
-        assert_eq!(y, ROWS_TOP + ROW_PITCH - (1080.0 - ROW_H) / 2.0);
-        assert_eq!(b.rows_scroll_for(0), 0.0, "the first row cannot go lower than the top");
-        let last = b.feed.rows.len() - 1;
-        assert_eq!(b.rows_scroll_for(last), b.rows_max_scroll());
+        assert_eq!((b.home.row, b.home.col), (1, 5));
+        // Whichever row has the focus stands in the same place.
+        for row in 0..b.feed.rows.len() {
+            b.focus_home(row, 0, 10.0, true);
+            assert_eq!(b.row_y(row, 20.0), ROWS_TOP);
+        }
     }
 
     #[test]
     fn keys_go_on_from_where_the_pointer_left_the_focus() {
         let mut b = browse();
-        // The pointer rests on the fourth card of row 1 (no scrolling).
-        let (x, y) = (b.card_x(1, 3, 0.0) + 100.0, b.row_y(1, 0.0) + ROW_CARDS_Y + 100.0);
+        // The pointer rests on the fifth card of row 1 (no scrolling).
+        let (x, y) = (b.card_x(1, 4, 0.0) + 100.0, b.row_y(1, 0.0) + ROW_CARDS_Y + 100.0);
         b.pointer_moved(x - 200.0, y, 0.0);
         b.pointer_moved(x, y, 0.1);
-        assert_eq!((b.home.row, b.home.col), (1, 3));
+        assert_eq!((b.home.row, b.home.col), (1, 4));
         assert_eq!(b.home.scroll_x[1].target(), 0.0);
         // Down lands on the card below it, not on the next row's first card.
         b.press(Button::Down, 1.0);
-        assert_eq!((b.home.row, b.home.col), (2, 3));
+        assert_eq!((b.home.row, b.home.col), (2, 4));
         assert_eq!(b.home.scroll_x[2].target(), 0.0, "the card was visible: the row stays");
         // Right moves on without the row jumping.
         b.press(Button::Right, 2.0);
-        assert_eq!(b.home.col, 4);
+        assert_eq!(b.home.col, 5);
         assert_eq!(b.home.scroll_x[2].target(), 0.0);
         // Near the right edge the row scrolls only as far as needed.
-        for i in 0..3 {
+        for i in 0..4 {
             b.press(Button::Right, 3.0 + i as f64);
         }
-        let right = 1920.0 - ROW_RIGHT_MARGIN - ROW_CARD.width;
+        let right = 1920.0 - ROW_RIGHT_MARGIN - ROW_CARD.poster_w;
         assert!(b.card_x_target(2, b.home.col) <= right);
         // Left back to the slot, then the row moves under it as usual.
         for i in 0..10 {
             b.press(Button::Left, 10.0 + i as f64);
         }
         assert_eq!(b.home.col, 0);
-        assert!(b.focus_events.iter().any(|e| e.starts_with("home row 2 card 3")), "{:?}", b.focus_events);
+        assert!(b.focus_events.iter().any(|e| e.starts_with("home row 2 card 4")), "{:?}", b.focus_events);
     }
 
     #[test]
     fn up_from_a_card_the_edge_cuts_shows_the_card_above_where_it_is() {
         let mut b = browse();
         // The pointer rests on the seventh card of row 1, cut by the right edge.
-        let (x, y) = (b.card_x(1, 6, 0.0) + 100.0, b.row_y(1, 0.0) + ROW_CARDS_Y + 100.0);
+        let (x, y) = (b.card_x(1, 6, 0.0) + 60.0, b.row_y(1, 0.0) + ROW_CARDS_Y + 100.0);
         b.pointer_moved(x - 200.0, y, 0.0);
         b.pointer_moved(x, y, 0.1);
         assert_eq!((b.home.row, b.home.col), (1, 6));
-        let right = 1920.0 - ROW_RIGHT_MARGIN - ROW_CARD.width;
+        let right = 1920.0 - ROW_RIGHT_MARGIN - ROW_CARD.poster_w;
         assert!(b.card_x_target(1, 6) > right, "the edge cuts the card");
         // Up lands on the card above and the row slides only until it is
         // whole: no run of the row to the slot.
@@ -2182,7 +2194,7 @@ pub mod tests {
         let id = b.feed.rows[1].items[4].id;
         assert_eq!(b.click(x, y, 1.2), Outcome::Open(id));
         // A real move takes the focus back.
-        b.pointer_moved(x - 262.0, y, 1.3);
+        b.pointer_moved(x - CARD_STEP, y, 1.3);
         assert_eq!(b.home.col, 2);
     }
 
@@ -2204,32 +2216,63 @@ pub mod tests {
     }
 
     #[test]
-    fn menu_and_back_follow_the_web_app() {
+    fn the_menu_opens_sections_and_their_pages() {
         let mut b = browse();
         b.press(Button::Left, 1.0);
         assert_eq!(b.area, Area::Menu, "Left from the first card opens the menu");
-        assert_eq!(b.menu.focus, 0);
+        assert_eq!(b.menu.focus, Group::Home);
         b.press(Button::Down, 2.0);
         b.press(Button::Down, 2.1);
-        b.press(Button::Down, 2.2);
-        assert_eq!(MenuId::ALL[b.menu.focus], MenuId::Movies);
+        assert_eq!((b.menu.focus, b.menu.target()), (Group::Catalog, MenuId::Movies));
+        // Right goes into the list of its pages, Left out of it.
+        b.press(Button::Right, 2.2);
+        b.press(Button::Down, 2.3);
+        assert_eq!((b.menu.sub, b.menu.target()), (Some(1), MenuId::Series));
+        b.press(Button::Left, 2.4);
+        assert_eq!((b.menu.sub, b.menu.target()), (None, MenuId::Movies));
         b.press(Button::Ok, 3.0);
         assert_eq!((b.menu.selected, b.area), (MenuId::Movies, Area::Content));
         assert_eq!(b.page_name(), "grid");
         assert_eq!(b.press(Button::Back, 4.0), Outcome::None);
         assert_eq!(b.area, Area::Menu, "Back at the top of a grid goes to the menu");
-        assert_eq!(MenuId::ALL[b.menu.focus], MenuId::Movies);
+        assert_eq!(b.menu.focus, Group::Catalog);
         assert_eq!(b.press(Button::Back, 5.0), Outcome::BackFromMenu);
-        b.press(Button::Right, 6.0);
-        assert_eq!(b.area, Area::Content);
+        b.open_menu(6.0);
+        b.press(Button::Down, 6.1);
+        b.press(Button::Down, 6.2);
+        assert_eq!(b.menu.focus, Group::Live);
+        b.press(Button::Right, 6.3);
+        assert_eq!(b.area, Area::Content, "a section of one page: Right goes back to the content");
         b.open_menu(7.0);
         for _ in 0..20 {
             b.press(Button::Down, 8.0);
         }
-        assert_eq!(MenuId::ALL[b.menu.focus], MenuId::Profile);
+        assert_eq!(b.menu.focus, Group::Profile);
         b.press(Button::Up, 9.0);
-        assert_eq!(MenuId::ALL[b.menu.focus], MenuId::Settings);
-        assert_eq!(b.menu.scroll.target(), 0.0, "the whole menu fits: nothing scrolls");
+        assert_eq!(b.menu.focus, Group::Settings);
+    }
+
+    #[test]
+    fn tabs_open_the_neighbour_at_once() {
+        let mut b = browse();
+        b.select(MenuId::Movies, 0.0);
+        b.press(Button::Up, 1.0);
+        assert_eq!(b.grid().unwrap().area, GridArea::Filters);
+        b.press(Button::Up, 1.1);
+        assert!(b.on_tabs);
+        b.press(Button::Right, 1.2);
+        assert_eq!((b.menu.selected, b.on_tabs), (MenuId::Series, true));
+        b.press(Button::Down, 1.3);
+        assert!(!b.on_tabs);
+        b.press(Button::Up, 1.4);
+        b.press(Button::Up, 1.5);
+        b.press(Button::Left, 1.6);
+        b.press(Button::Left, 1.7);
+        assert_eq!((b.menu.selected, b.area), (MenuId::Movies, Area::Menu), "Left from the first tab: the menu");
+        // The section opens where it was left.
+        b.select(MenuId::Docs, 2.0);
+        b.open_menu(2.1);
+        assert_eq!(b.menu.target(), MenuId::Docs);
     }
 
     #[test]
@@ -2360,19 +2403,25 @@ pub mod tests {
     }
 
     #[test]
-    fn grid_scrolls_only_as_far_as_needed() {
+    fn the_focused_row_of_a_grid_stands_below_the_filters() {
         let mut b = browse();
         b.select(MenuId::Movies, 0.0);
-        let (columns, card) = b.grid_layout();
+        let (columns, _) = b.grid_layout();
+        let y = |b: &Browse, now: f64| b.grid_cell(b.grid().unwrap(), b.grid().unwrap().index, now).1;
         b.press(Button::Down, 1.0);
-        let grid = b.grid().unwrap();
-        let expected = GRID_CELL_MARGIN + b.grid_pitch().1 + card.height() - b.grid_view_h() + GRID_FOCUS_PAD;
-        assert_eq!(grid.scroll_y.target(), expected);
-        b.press(Button::Up, 2.0);
-        assert_eq!(b.grid().unwrap().scroll_y.target(), 0.0);
-        // A long jump snaps instead of sliding.
-        b.focus_grid(columns * 20, 3.0, true);
-        assert!(!b.grid().unwrap().scroll_y.moving(3.0));
+        assert_eq!(y(&b, 5.0), GRID_TOP);
+        b.press(Button::Up, 6.0);
+        assert_eq!((y(&b, 9.0), b.grid().unwrap().scroll_y.target()), (GRID_TOP, 0.0));
+        // A long jump comes in from a screen before the place, in the same
+        // time as a short one.
+        b.focus_grid(columns * 20, 10.0, true);
+        let far = y(&b, 10.0) - GRID_TOP;
+        assert!(far > 100.0 && far < 1080.0, "{far}");
+        // The last row ends above the bottom of the screen.
+        let count = b.grid_data().unwrap().items.len();
+        b.focus_grid(count - 1, 20.0, true);
+        let end = y(&b, 30.0) + b.grid_layout().1.height();
+        assert!((end - (1080.0 - GRID_END)).abs() < 1.0, "{end}");
     }
 
     #[test]
@@ -2387,7 +2436,7 @@ pub mod tests {
         assert_eq!(b.home.scroll_x[0].target(), 0.0, "hover does not scroll");
         b.press(Button::Right, 2.0);
         assert!(!b.pointer_active, "a key press takes the focus back");
-        assert_eq!(b.hit(b.card_x(0, 1, 3.0) + 245.0, y, 3.0), None);
+        assert_eq!(b.hit(b.card_x(0, 1, 3.0) + 250.0, y, 3.0), None, "between two posters");
         assert_eq!(b.hit(x, b.row_y(0, 3.0) + 10.0, 3.0), None);
         // A click opens the card under the pointer once the pointer leads.
         let (x, y) = (b.card_x(1, 0, 3.0) + 10.0, b.row_y(1, 3.0) + ROW_CARDS_Y + 10.0);
@@ -2395,27 +2444,25 @@ pub mod tests {
         let id = b.feed.rows[1].items[0].id;
         assert_eq!(b.click(x, y, 3.0), Outcome::Open(id));
         assert_eq!((b.home.row, b.home.col), (1, 0));
-        b.pointer_moved(40.0, MENU_LIST_TOP + menu_item_offset(3) + 30.0, 4.0);
-        assert_eq!(b.menu.hover, Some(3));
-        assert_eq!(b.area, Area::Content, "hovering the menu does not open it");
-        b.click(40.0, MENU_LIST_TOP + menu_item_offset(3) + 30.0, 5.0);
+        b.pointer_moved(60.0, Group::Catalog.mid(0.0), 4.0);
+        assert_eq!(b.menu.hover, Some(Group::Catalog));
+        assert_eq!(b.area, Area::Content, "hovering the rail does not open the menu");
+        b.click(60.0, Group::Catalog.mid(0.0), 5.0);
         assert_eq!(b.menu.selected, MenuId::Movies);
-        assert_eq!(b.hit(40.0, 1010.0, 5.0), Some(Target::MenuItem(MenuId::ALL.len() - 1)));
+        assert_eq!(b.hit(60.0, PROFILE_MID, 5.0), Some(Target::Menu(Group::Profile)));
         let grid = b.grid().unwrap();
         let (gx, gy) = b.grid_cell(grid, 7, 5.0);
         assert_eq!(b.hit(gx + 5.0, gy + 5.0, 5.0), Some(Target::GridCard(7)));
     }
 
     #[test]
-    fn wheel_scrolls_content_and_menu_without_moving_focus() {
+    fn wheel_scrolls_the_content_without_moving_the_focus() {
         let mut b = browse();
         b.wheel(800.0, -3, 0.0);
         assert_eq!(b.home.scroll_y.target(), 300.0);
         b.wheel(800.0, 10, 1.0);
         assert_eq!(b.home.scroll_y.target(), 0.0, "clamped at the top");
         assert_eq!((b.home.row, b.home.col), (0, 0));
-        b.wheel(40.0, -5, 2.0);
-        assert_eq!(b.menu.scroll.target(), 0.0, "the menu fits: the wheel has nothing to scroll");
         b.select(MenuId::Docs, 3.0);
         b.wheel(800.0, -1, 4.0);
         assert_eq!(b.grid().unwrap().scroll_y.target(), 100.0);

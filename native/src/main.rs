@@ -1596,11 +1596,7 @@ mod test_build {
         let now = crate::START.get().map_or(0.0, |s| s.elapsed().as_secs_f64());
         let stack = json_list(&app.screens, |s| format!("\"{}\"", screen_name(app, s)));
         let menu_over = || {
-            format!(
-                "{{\"role\":\"menu\",\"open\":{},\"focus\":\"{}\"}}",
-                app.menu_over,
-                app.browse.menu.focus.name()
-            )
+            format!("{{\"role\":\"menu\",\"open\":{},\"focus\":\"{}\"}}", app.menu_over, app.browse.menu.focus.name())
         };
         let (focus, elements) = match app.top() {
             Screen::Auth => auth_tree(app),

@@ -194,9 +194,7 @@ impl LiveTvPage {
         let logo_w = w - 60.0;
         let key =
             ImageKey { id: url_hash(&c.logo) | LOGO_KEY, width: p.px(logo_w) as u32, height: p.px(LOGO_H) as u32 };
-        let logo = (!c.logo.is_empty())
-            .then(|| p.images.get(key, i as i32, || Source::Logo(c.logo.clone())))
-            .flatten();
+        let logo = (!c.logo.is_empty()).then(|| p.images.get(key, i as i32, || Source::Logo(c.logo.clone()))).flatten();
         let (mx, my) = (body[0] + body[2] / 2.0, body[1] + body[3] / 2.0);
         match logo {
             Some((t, age)) => {

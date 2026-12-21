@@ -10,6 +10,7 @@ use crate::icons::Icon;
 use crate::images::{ImageKey, Source};
 use crate::kinopub::Item;
 use crate::motion::{Around, FADE, FOCUS, Key, Way, mix};
+use crate::stage::Poster;
 use crate::text::{BOLD, MEDIUM, NARROW, NARROW_BOLD, REGULAR};
 use crate::theme::{self, TEXT, TEXT_2, TEXT_BODY};
 
@@ -196,6 +197,21 @@ pub fn draw_cards(p: &mut Painter, cards: &[CardDraw]) {
     for (i, c) in cards.iter().enumerate().filter(|(_, c)| c.focused) {
         pass(p, cards, &laid, &[i]);
         focus_card(p, c.id, laid[i].body, theme::POSTER_RADIUS);
+        if let Some(item) = c.item.filter(|_| p.live && c.poster.is_some()) {
+            hold(p, item, &c.style, &laid[i]);
+        }
+    }
+}
+
+/// Remembers the poster in focus: a film's card grows out of it.
+fn hold(p: &mut Painter, item: &Item, style: &CardStyle, l: &Laid) {
+    let shift = p.shift();
+    let [x, y, w, _] = l.body;
+    let rect = [x + shift.0, y + shift.1, w, l.poster_h];
+    let key = p.poster_key(item, style, 1.0);
+    match &mut p.stage.held {
+        Some(h) if h.key == key => h.rect = rect,
+        held => *held = Some(Poster { id: item.id, key, url: item.poster.clone(), rect }),
     }
 }
 
@@ -244,7 +260,11 @@ fn pass(p: &mut Painter, cards: &[CardDraw], laid: &[Laid], which: &[usize]) {
         let (c, l) = (&cards[i], &laid[i]);
         match c.item {
             Some(item) => {
-                if c.style.wide { progress(p, c, l, item) } else { strip(p, c, l, item) }
+                if c.style.wide {
+                    progress(p, c, l, item)
+                } else {
+                    strip(p, c, l, item)
+                }
                 caption(p, c, l, item);
             }
             None => {
@@ -298,8 +318,7 @@ fn ratings_spread(p: &mut Painter, item: &Item, x: f32, w: f32, mid: f32, size: 
     let marks = marks(item, p.lang);
     let sizes = mark_sizes(size);
     let gap = (size * 0.27).round();
-    let widths: Vec<f32> =
-        marks.iter().zip(sizes).map(|(m, s)| s + gap + p.measure(NARROW_BOLD, size, &m.1)).collect();
+    let widths: Vec<f32> = marks.iter().zip(sizes).map(|(m, s)| s + gap + p.measure(NARROW_BOLD, size, &m.1)).collect();
     let space = ((w - widths.iter().sum::<f32>()) / 2.0).max(4.0);
     let mut at = x;
     for ((mark, side), width) in marks.iter().zip(sizes).zip(widths) {
@@ -312,11 +331,7 @@ type Mark = (Icon, String);
 
 fn marks(item: &Item, lang: Lang) -> [Mark; 3] {
     let likes = if item.percent > 0 { format!("{}%", item.percent) } else { "—".to_owned() };
-    [
-        (Icon::ImdbWord, rating(item.imdb, lang)),
-        (Icon::Kinopoisk, rating(item.kinopoisk, lang)),
-        (Icon::ThumbUp, likes),
-    ]
+    [(Icon::ImdbWord, rating(item.imdb, lang)), (Icon::Kinopoisk, rating(item.kinopoisk, lang)), (Icon::ThumbUp, likes)]
 }
 
 /// The signs' widths beside text of a size.
@@ -540,16 +555,7 @@ impl<'a> Label<'a> {
 /// A button of `width` (see [`Label::width`]); the frame flies to it when it
 /// has the focus. `wait` turns a ring in the sign's place.
 #[allow(clippy::too_many_arguments)]
-pub fn button(
-    p: &mut Painter,
-    id: u64,
-    rect: [f32; 4],
-    label: &Label,
-    kind: Kind,
-    focused: bool,
-    wait: bool,
-    a: f32,
-) {
+pub fn button(p: &mut Painter, id: u64, rect: [f32; 4], label: &Label, kind: Kind, focused: bool, wait: bool, a: f32) {
     let press = if focused { p.pressed * 3.0 } else { 0.0 };
     let [x, y, w, h] = [rect[0] + press, rect[1] + press, rect[2] - 2.0 * press, rect[3] - 2.0 * press];
     let on = held(p, id, focused).clamp(0.0, 1.0);
@@ -657,7 +663,17 @@ pub fn shade(p: &mut Painter, rect: [f32; 4], color: Color, stops: &[(f32, f32)]
 
 /// Text over a picture: a soft dark edge keeps it readable.
 #[allow(clippy::too_many_arguments)]
-pub fn text_over(p: &mut Painter, font: usize, size: f32, line: f32, x: f32, y: f32, text: &str, c: Color, w: f32) -> f32 {
+pub fn text_over(
+    p: &mut Painter,
+    font: usize,
+    size: f32,
+    line: f32,
+    x: f32,
+    y: f32,
+    text: &str,
+    c: Color,
+    w: f32,
+) -> f32 {
     let a = c.0[3] as f32 / 255.0;
     for (dx, dy, k) in [(0.0, 3.0, 0.30), (0.0, 1.5, 0.34), (1.5, 0.0, 0.16), (-1.5, 0.0, 0.16)] {
         p.text_box(font, size, line, x + dx, y + dy, text, Color([0, 0, 0, (255.0 * k * a) as u8]), w);
