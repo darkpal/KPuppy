@@ -1,11 +1,20 @@
 #!/usr/bin/env python3
-"""Stage 1 scenario: scrolls the home rows and a category grid of a KPuppy
-Native test build over its control channel and checks the focus and scroll
-positions, dropped frames, poster loading and memory growth.
+"""Browsing scenario (stages 1 and 2): scrolls the home rows and a category
+grid of a KPuppy Native test build over its control channel and checks the
+focus and scroll positions, dropped frames, poster loading and memory
+growth; then the pointer handing over to the keys, CH+/CH−, Back to the
+start of a grid, and a filter with «Reset».
 
-    # desktop: cargo run --release --features test-channel -- --windowed --size 1920x1080
+    # desktop, with the fake KinoPub server (scenarios/fake_kinopub.py):
+    python3 scenarios/fake_kinopub.py --approve-after 1 &
+    KPUPPY_API_BASE=http://127.0.0.1:8765 \\
+        cargo run --release --features test-channel -- --windowed --size 1920x1080
     python3 scenarios/browse.py --code-file ~/.local/share/KPuppy/native/control-code \\
         --max-slow-frames 1000
+
+The app must be signed in (on the TV the owner signs in once). Snapshots of
+the TV show the owner's rows: they stay in the output folder on his
+computer, which is not committed.
 
     # TV: code read over the TV's root SSH (native/README.md)
     python3 scenarios/browse.py --host <TV> --tv-ssh root@<TV> \\
@@ -36,6 +45,8 @@ from tv import TV  # noqa: E402
 # sits in a fixed slot once the row has scrolled.
 ROW_LEFT = 128
 FOCUS_SLOT_X = 118 + 84
+CARD_STEP = 262
+ROW_CARDS_Y = 34
 
 
 def element(tree, role):
@@ -55,7 +66,7 @@ class Browse(Scenario):
             tree = self.c.tree()
         return tree
 
-    def posters_idle(self, timeout=10.0):
+    def posters_idle(self, timeout=20.0):
         """Waits until every poster asked for is decoded and uploaded."""
         deadline = time.monotonic() + timeout
         stats = self.c.stats()
@@ -144,8 +155,14 @@ def run(args):
         info = control.info()
         summary["info"] = info
         control.screen("home")
-        tree = s.wait_screen("home")
-        s.check("home screen", tree["stack"] == ["home"], "stack {}".format(tree["stack"]))
+        tree = s.wait_screen("home", timeout=20.0)
+        s.check("home screen (signed in)", tree["stack"] == ["home"], "stack {}".format(tree["stack"]))
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline and any(r["loading"] for r in element(tree, "rows").get("rows", [])):
+            time.sleep(0.25)
+            tree = control.tree()
+        rows = element(tree, "rows").get("rows", [])
+        s.check("home rows loaded", rows and not any(r["loading"] for r in rows), "{} rows: {}".format(len(rows), [r["items"] for r in rows]))
         stats = control.stats()
         deadline = time.monotonic() + 10.0
         while stats.get("presented_hz") is None and time.monotonic() < deadline:
@@ -235,6 +252,70 @@ def run(args):
         grid = element(tree, "grid")
         s.check("OK in the menu opens Series", tree.get("screen") == "grid" and grid.get("section") == "series", "section {}".format(grid.get("section")))
         s.posters_idle()
+
+        # Stage 2: the pointer hands the focus over to the keys.
+        control.screen("home")
+        tree = s.settle()
+        rows = element(tree, "rows")
+        target = rows["rows"][1]
+        x = ROW_LEFT + 3 * CARD_STEP - target["scroll_x"] + 100
+        y = target["y"] + ROW_CARDS_Y + 150
+        control.call("POINTER {},{}".format(x - 300, y))
+        control.call("POINTER {},{}".format(x, y))
+        rows = element(control.tree(), "rows")
+        s.check("the pointer takes the focus", rows.get("row") == 1 and rows.get("column") == 3, "row {}, column {}".format(rows.get("row"), rows.get("column")))
+        before_x = rows.get("card_x")
+        control.press("Down", pause=0.3)
+        rows = element(s.settle(), "rows")
+        s.check("Down after the pointer lands under it", rows.get("row") == 2 and abs(rows.get("card_x", 0) - before_x) < CARD_STEP / 2, "row {}, x {} (was {})".format(rows.get("row"), rows.get("card_x"), before_x))
+        control.press("Right", pause=0.3)
+        rows2 = element(s.settle(), "rows")
+        s.check("Right after the pointer does not jump", rows2.get("card_x") == rows.get("card_x") + CARD_STEP, "x {} → {}".format(rows.get("card_x"), rows2.get("card_x")))
+        control.call("POINTER {},{}".format(x + 12, y + 9))
+        rows3 = element(control.tree(), "rows")
+        s.check("a trembling pointer leaves the focus", rows3.get("column") == rows2.get("column") and rows3.get("row") == rows2.get("row"), "column {} → {}".format(rows2.get("column"), rows3.get("column")))
+
+        # CH+ and CH−, and Back to the start of a grid.
+        control.screen("movies")
+        grid = element(s.settle(), "grid")
+        start = grid.get("index", 0)
+        columns = grid.get("columns", 6)
+        control.press("ChannelUp", pause=0.3)
+        grid = element(s.settle(), "grid")
+        s.check("CH+ pages the grid down", grid.get("index", 0) - start >= columns, "index {} → {}".format(start, grid.get("index")))
+        control.press("ChannelUp", pause=0.3)
+        control.press("ChannelUp", pause=0.3)
+        control.press("Back", pause=0.3)
+        tree = s.settle()
+        grid = element(tree, "grid")
+        s.check("Back deep in a grid returns to its start", grid.get("index") == 0 and grid.get("scroll_y") == 0 and tree.get("focus") == "grid", "index {}, scroll {}, focus {}".format(grid.get("index"), grid.get("scroll_y"), tree.get("focus")))
+
+        # A filter: quality 4K, then «Reset».
+        control.press("Up", pause=0.3)
+        grid = element(control.tree(), "grid")
+        s.check("Up from the top row goes to the filters", grid.get("area") == "filters", "area {}".format(grid.get("area")))
+        for _ in range(4 - grid.get("filter_focus", 0)):
+            control.press("Right", pause=0.15)
+        control.press("Ok", pause=0.3)
+        grid = element(control.tree(), "grid")
+        s.check("OK opens the quality list", (grid.get("dropdown") or {}).get("kind") == "Quality", json.dumps(grid.get("dropdown")))
+        s.snapshot("filter-list", info)
+        control.press("Down", pause=0.2)
+        control.press("Ok", pause=0.3)
+        deadline = time.monotonic() + 10.0
+        grid = element(control.tree(), "grid")
+        while grid.get("loading") and time.monotonic() < deadline:
+            time.sleep(0.2)
+            grid = element(control.tree(), "grid")
+        s.check("4K only: the grid reloads", grid.get("filters_set", [])[4:5] == [True] and grid.get("items", 0) > 0 and grid.get("index") == 0, "{} of {} titles".format(grid.get("items"), grid.get("total_items")))
+        s.posters_idle()
+        s.snapshot("filter-4k", info)
+        control.press("Up", pause=0.3)
+        for _ in range(grid.get("chips", 8)):
+            control.press("Right", pause=0.1)
+        control.press("Ok", pause=0.3)
+        grid = element(control.tree(), "grid")
+        s.check("«Reset» clears the filters", not any(grid.get("filters_set", [True])), json.dumps(grid.get("filters_set")))
         control.screen("home")
         s.settle()
         time.sleep(1.0)

@@ -388,6 +388,9 @@ pub struct Menu {
 
 #[derive(Debug)]
 pub struct Home {
+    /// Right pressed on a row's last card while its next page was loading:
+    /// done when the page arrives.
+    pub pending_right: bool,
     /// The focused row, an index into `feed.rows` (rows that are not shown
     /// are skipped by the keys).
     pub row: usize,
@@ -421,6 +424,9 @@ pub struct GridView {
     /// Focused chip; the last one may be «Reset».
     pub filter_focus: usize,
     pub dropdown: Option<Dropdown>,
+    /// Down pressed on the last row while the next page was loading: done
+    /// when it arrives, so a held key goes on through the pages.
+    pub pending_down: bool,
 }
 
 #[derive(Debug, Default)]
@@ -527,6 +533,7 @@ impl Browse {
             area: Area::Content,
             menu: Menu { selected: MenuId::Home, focus: 0, scroll: Tween::new(0.0), hover: None },
             home: Home {
+                pending_right: false,
                 row: 0,
                 col: 0,
                 memory: vec![0; n],
@@ -536,6 +543,7 @@ impl Browse {
             grids: Section::ALL
                 .iter()
                 .map(|_| GridView {
+                    pending_down: false,
                     index: 0,
                     scroll_y: Tween::new(0.0),
                     area: GridArea::Cards,
@@ -632,6 +640,27 @@ impl Browse {
     /// After answers changed the feed: rows that appeared or vanished, and
     /// pages that replaced others, must not leave the focus on nothing.
     pub fn reconcile(&mut self, now: f64) {
+        // Moves asked for while a page loaded.
+        if std::mem::take(&mut self.home.pending_right) {
+            let (row, next) = (self.home.row, self.home.col + 1);
+            if next < self.feed.rows[row].items.len() {
+                self.step_home(row, next, now);
+            } else if self.feed.rows[row].loading_more {
+                self.home.pending_right = true;
+            }
+        }
+        if let Some(section) = self.menu.selected.section() {
+            let s = section.index();
+            if std::mem::take(&mut self.grids[s].pending_down) {
+                let (columns, _) = self.grid_layout();
+                let next = self.grids[s].index + columns;
+                if next < self.feed.grids[s].items.len() {
+                    self.focus_grid(next, now, true);
+                } else if self.feed.grids[s].loading_more {
+                    self.grids[s].pending_down = true;
+                }
+            }
+        }
         let shown = self.shown_rows();
         for r in 0..self.feed.rows.len() {
             let len = self.feed.rows[r].card_count();
@@ -1017,6 +1046,11 @@ impl Browse {
     /// A remote button. Key presses take the focus back from the pointer,
     /// which must then move `POINTER_WAKE` units to take it again.
     pub fn press(&mut self, b: Button, now: f64) -> Outcome {
+        // A waiting move belongs to the key that asked for it.
+        self.home.pending_right &= b == Button::Right;
+        for g in &mut self.grids {
+            g.pending_down &= b == Button::Down;
+        }
         self.pointer_active = false;
         self.pointer_anchor = self.pointer_pos;
         self.menu.hover = None;
@@ -1120,6 +1154,8 @@ impl Browse {
             Button::Right => {
                 if self.home.col + 1 < self.row_len(self.home.row) {
                     self.step_home(self.home.row, self.home.col + 1, now);
+                } else if self.feed.rows[self.home.row].loading_more {
+                    self.home.pending_right = true;
                 }
             }
             Button::Up | Button::Down | Button::ChannelUp | Button::ChannelDown => {
@@ -1273,6 +1309,10 @@ impl Browse {
             }
             Button::Up => index - columns,
             Button::Down if index + columns < count => index + columns,
+            Button::Down if data.loading_more => {
+                self.grids[s].pending_down = true;
+                return Outcome::None;
+            }
             // CH+ pages down, CH− up; the column stays.
             Button::ChannelUp => {
                 let to = index + page;
@@ -1967,6 +2007,33 @@ pub mod tests {
         assert_eq!(b.feed.grids[Section::Series.index()].filters, Filters::default());
         assert_eq!(b.chip_count(Section::Series), 8);
         assert_eq!(b.options(Section::Series, FilterKind::Year)[1], "2025");
+    }
+
+    #[test]
+    fn a_held_key_goes_on_through_the_next_page() {
+        let mut b = browse();
+        b.select(MenuId::Movies, 0.0);
+        let s = Section::Movies.index();
+        // Only the first page (48 cards, 8 rows) is there; more is loading.
+        b.feed.grids[s].items.truncate(48);
+        b.feed.grids[s].has_more = true;
+        b.feed.grids[s].loading_more = true;
+        let (columns, _) = b.grid_layout();
+        b.focus_grid(columns * 7, 0.0, true);
+        b.press(Button::Down, 1.0);
+        assert_eq!(b.grid().unwrap().index, columns * 7, "nothing below yet");
+        let more = (48..96).map(item).collect();
+        let page = Page { items: more, pagination: Pagination { current: 2, total: 5, total_items: 240, perpage: 48 } };
+        let version = b.feed.grids[s].version;
+        b.feed.answer(&Ticket::Grid { section: s, page: 2, version }, &Ok(Arc::new(Data::Page(page))));
+        b.reconcile(1.2);
+        assert_eq!(b.grid().unwrap().index, columns * 8, "the Down waiting for the page is done");
+        // Another key forgets a waiting move.
+        b.feed.grids[s].loading_more = true;
+        b.focus_grid(95, 2.0, true);
+        b.press(Button::Down, 2.1);
+        b.press(Button::Left, 2.2);
+        assert!(!b.grid().unwrap().pending_down);
     }
 
     #[test]

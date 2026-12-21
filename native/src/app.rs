@@ -218,7 +218,7 @@ impl App {
             if registered.as_deref() != Some(registration(&network.hardware).as_str())
                 && let Some(api) = &mut self.api
             {
-                self.journal.log(ms(now), "info", "device registered under another name: registering again");
+                self.journal.log(ms(now), "info", "device registration out of date: registering again");
                 api.request(Call::Notify(network.hardware.clone()), Ticket::Notify);
             }
         } else {
