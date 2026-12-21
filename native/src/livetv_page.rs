@@ -9,13 +9,13 @@ use crate::api::{Answer, Call, Data, Ticket};
 use crate::browse::{GRID_PAD_X, MENU_W};
 use crate::browse_ui::{CARD_BG, Painter, RED, WHITE};
 use crate::cardgrid;
-use crate::gfx::Color;
 use crate::i18n::tr;
 use crate::images::{ImageKey, Source, url_hash};
 use crate::input::Button;
 use crate::lists::Channel;
 use crate::pages::{PageOut, centred_note, spinner, title};
 use crate::text::BOLD;
+use crate::theme;
 
 const COLUMNS: usize = 4;
 const GAP: f32 = 28.0;
@@ -176,7 +176,7 @@ impl LiveTvPage {
             };
             let (gw, gh) = (w * grow, CARD_H * grow);
             let (gx, gy) = (x - (gw - w) / 2.0, y - (gh - CARD_H) / 2.0);
-            let bg = if focused { Color::rgb(0x2a2a2a) } else { CARD_BG };
+            let bg = if focused { theme::RAISED } else { CARD_BG };
             if focused {
                 p.bordered(gx, gy, gw, gh, 8.0, 3.0, RED, bg);
             } else {
@@ -201,9 +201,9 @@ impl LiveTvPage {
                 }
             };
             if !drawn {
-                p.gradient(lx, ly, logo_w, LOGO_H, Color::rgb(0x2a2a2a), Color::rgb(0x1a1a1a));
+                p.gradient(lx, ly, logo_w, LOGO_H, theme::RAISED, theme::SURFACE);
                 let initial: String = c.title.chars().next().map(|ch| ch.to_uppercase().collect()).unwrap_or_default();
-                p.text_centred(BOLD, 56.0, LOGO_H, lx + logo_w / 2.0, ly, &initial, Color::rgb(0x888888));
+                p.text_centred(BOLD, 56.0, LOGO_H, lx + logo_w / 2.0, ly, &initial, theme::TEXT_3);
             }
             let lines = p.lines(BOLD, 22.0, &c.title, gw - 40.0, 2);
             let ty = ly + LOGO_H + 18.0;

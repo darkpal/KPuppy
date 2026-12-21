@@ -6,21 +6,22 @@ use crate::app::{App, DIAG_BUTTONS, DIAG_HUD, DIAG_PROBE, DIAG_REPORT, ReportVie
 use crate::gfx::{Color, Gfx};
 use crate::input::{Button, DIAGNOSTICS_COMBO_TEXT, HOLD_EXIT};
 use crate::text::{MEDIUM, REGULAR, Style, Text};
+use crate::theme;
 
-pub const BG: Color = Color::rgb(0x141414);
-const PANEL: Color = Color::rgb(0x1f1f1f);
-const PANEL_SEEN: Color = Color::rgb(0x2a2a2a);
-const TRACK: Color = Color::rgb(0x262626);
-const RED: Color = Color::rgb(0xe50914);
-const WHITE: Color = Color::rgb(0xffffff);
-const SECONDARY: Color = Color::rgb(0xb3b3b3);
-const MUTED: Color = Color::rgb(0x8c8c8c);
-const GOOD: Color = Color::rgb(0x46d369);
-const REMOTE_RED: Color = Color::rgb(0xd64541);
-const REMOTE_GREEN: Color = Color::rgb(0x3d9a48);
-const REMOTE_YELLOW: Color = Color::rgb(0xe8b020);
-const REMOTE_BLUE: Color = Color::rgb(0x1a7fd4);
-const ERROR: Color = Color::rgb(0xff6b6b);
+pub const BG: Color = theme::BG;
+const PANEL: Color = theme::SURFACE;
+const PANEL_SEEN: Color = theme::RAISED;
+const TRACK: Color = theme::RAISED;
+const RED: Color = theme::ACCENT;
+const WHITE: Color = theme::TEXT;
+const SECONDARY: Color = theme::TEXT_2;
+const MUTED: Color = theme::TEXT_3;
+const GOOD: Color = theme::POSITIVE;
+const REMOTE_RED: Color = theme::KEY_RED;
+const REMOTE_GREEN: Color = theme::KEY_GREEN;
+const REMOTE_YELLOW: Color = theme::KEY_YELLOW;
+const REMOTE_BLUE: Color = theme::KEY_BLUE;
+const ERROR: Color = theme::ERROR;
 
 /// Report pages: text size, first baseline, line step and last baseline
 /// in base units; `main` wraps and paginates with the same numbers.

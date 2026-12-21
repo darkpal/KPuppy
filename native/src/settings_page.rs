@@ -19,6 +19,7 @@ use crate::input::Button;
 use crate::pages::{PageOut, spinner};
 use crate::settings::{Local, QUALITIES};
 use crate::text::{BOLD, REGULAR};
+use crate::theme;
 
 const PAD_X: f32 = 24.0;
 const ITEM_H: f32 = 20.0 + 28.0 + 20.0 + 4.0;
@@ -371,7 +372,7 @@ impl SettingsPage {
     fn draw_item(&self, p: &mut Painter, row: Row, x: f32, y: f32, w: f32, focused: bool) {
         let lang = p.lang;
         if focused {
-            p.bordered(x, y, w, ITEM_H, 6.0, 2.0, RED, Color::rgb(0x2a2a2a));
+            p.bordered(x, y, w, ITEM_H, 6.0, 2.0, RED, theme::RAISED);
         } else {
             p.round_rect(x, y, w, ITEM_H, 6.0, CARD_BG);
         }
@@ -387,20 +388,21 @@ impl SettingsPage {
             let tx = right - tw;
             p.text_box(REGULAR, 18.0, 21.0, tx, mid - 10.5, text, MUTED, tw + 2.0);
             let track_x = tx - 12.0 - 48.0;
-            p.round_rect(track_x, mid - 14.0, 48.0, 28.0, 14.0, if on { RED } else { Color::rgb(0x333333) });
+            // Scheme A: a switch that is on is green (in use), not red.
+            p.round_rect(track_x, mid - 14.0, 48.0, 28.0, 14.0, if on { theme::POSITIVE } else { theme::RAISED_HI });
             let thumb_x = track_x + 2.0 + if on { 20.0 } else { 0.0 };
             p.round_rect(thumb_x, mid - 12.0, 24.0, 24.0, 12.0, WHITE);
             used = right - track_x + 16.0;
         } else if let Some(value) = self.value(row, lang) {
             let arrow_x = right - 14.0;
-            p.icon(Icon::Play, arrow_x, mid - 7.0, 14.0, Color::rgb(0x666666));
+            p.icon(Icon::Play, arrow_x, mid - 7.0, 14.0, theme::TEXT_3);
             let max = (iw * 0.55).max(80.0);
             let vw = p.measure(REGULAR, 20.0, &value).min(max);
             let vx = arrow_x - 12.0 - vw;
             p.text_box(REGULAR, 20.0, 23.5, vx, mid - 11.75, &value, MUTED, vw + 1.0);
             used = right - vx + 16.0;
         } else if row == Row::Recommended {
-            p.icon(Icon::Play, right - 14.0, mid - 7.0, 14.0, Color::rgb(0x666666));
+            p.icon(Icon::Play, right - 14.0, mid - 7.0, 14.0, theme::TEXT_3);
             used = 30.0;
         }
         p.text_box(REGULAR, 24.0, 28.0, ix, mid - 14.0, label, WHITE, (iw - used).max(40.0));

@@ -43,6 +43,7 @@ impl WatchingPage {
                             self.wanted.push((Call::Meta(item.id), Ticket::PageMeta { id: item.id }));
                         }
                     }
+                    self.grid.badges_new = true;
                     self.grid.set(list, badges);
                 }
                 _ => {

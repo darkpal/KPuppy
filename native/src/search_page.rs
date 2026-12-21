@@ -19,6 +19,7 @@ use crate::keyboard::{KeyOut, Keyboard};
 use crate::lists::{ContentType, Sort, sorted};
 use crate::pages::{PageOut, centred_note};
 use crate::text::{MEDIUM, REGULAR};
+use crate::theme;
 
 static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -411,7 +412,7 @@ impl SearchPage {
         let left = MENU_W + GRID_PAD_X;
         let y0 = HEADER_TOP + p.top_inset;
         // The search icon, the query, the type and the field.
-        p.icon(Icon::Search, left, y0 + (HEADER_H - 28.0) / 2.0, 28.0, Color::rgb(0x808080));
+        p.icon(Icon::Search, left, y0 + (HEADER_H - 28.0) / 2.0, 28.0, theme::TEXT_3);
         let type_name = self
             .kind
             .as_ref()
@@ -429,9 +430,9 @@ impl SearchPage {
         let qw = (right - (widths[0] + 20.0 + widths[1]) - sort_w - 24.0 - qx).max(260.0);
         let query_focus = has_focus && self.area == Area::Query;
         if query_focus {
-            p.bordered(qx, y0, qw, HEADER_H, 6.0, 2.0, RED, Color::rgb(0x3a3a3a));
+            p.bordered(qx, y0, qw, HEADER_H, 6.0, 2.0, RED, theme::RAISED_HI);
         } else {
-            p.round_rect(qx, y0, qw, HEADER_H, 6.0, Color::rgb(0x333333));
+            p.round_rect(qx, y0, qw, HEADER_H, 6.0, theme::RAISED);
         }
         let mut tx = qx + 24.0;
         let badge = match self.field {
@@ -441,7 +442,7 @@ impl SearchPage {
             _ => None,
         };
         if let Some(b) = badge {
-            tx += p.text_box(REGULAR, 16.0, HEADER_H, tx, y0, b, Color::rgb(0xaaaaaa), 40.0) + 12.0;
+            tx += p.text_box(REGULAR, 16.0, HEADER_H, tx, y0, b, theme::TEXT_2, 40.0) + 12.0;
         }
         let loading_w = if self.searching && !self.grid.is_empty() {
             let t = tr(lang, "loading");
@@ -453,7 +454,7 @@ impl SearchPage {
         };
         let room = qx + qw - 24.0 - loading_w - tx;
         if self.query.is_empty() {
-            p.text_box(MEDIUM, 28.0, HEADER_H, tx, y0, tr(lang, "searchPlaceholder"), Color::rgb(0x777777), room);
+            p.text_box(MEDIUM, 28.0, HEADER_H, tx, y0, tr(lang, "searchPlaceholder"), theme::TEXT_3, room);
         } else {
             // The end of a long query stays in view.
             let shown = tail_fit(p, &self.query, room - 16.0);
@@ -473,7 +474,7 @@ impl SearchPage {
             if focused {
                 p.bordered(bx, y0, w, HEADER_H, 6.0, 2.0, RED, FILTER_FOCUS_BG);
             } else {
-                p.round_rect(bx, y0, w, HEADER_H, 6.0, Color::rgb(0x333333));
+                p.round_rect(bx, y0, w, HEADER_H, 6.0, theme::RAISED);
             }
             let lw = p.text_box(
                 REGULAR,
@@ -487,7 +488,7 @@ impl SearchPage {
             );
             p.text_box(MEDIUM, 21.0, HEADER_H, bx + 18.0 + lw + 8.0, y0, value, WHITE, w - lw - 70.0);
             let open = self.dropdown.is_some() && self.area == area;
-            let arrow = if focused { RED } else { Color::rgb(0x808080) };
+            let arrow = if focused { RED } else { theme::TEXT_3 };
             p.icon(if open { Icon::TriangleUp } else { Icon::TriangleDown }, bx + w - 34.0, y0 + 22.0, 16.0, arrow);
             boxes[i] = [bx, y0, w, HEADER_H];
             bx += w + 20.0;
@@ -510,7 +511,7 @@ impl SearchPage {
             if focused {
                 p.bordered(qx + lw + 20.0, y, rw, 48.0, 6.0, 2.0, RED, FILTER_FOCUS_BG);
             } else {
-                p.round_rect(qx + lw + 20.0, y, rw, 48.0, 6.0, Color::rgb(0x333333));
+                p.round_rect(qx + lw + 20.0, y, rw, 48.0, 6.0, theme::RAISED);
             }
             p.text_centred(MEDIUM, 18.0, 48.0, qx + lw + 20.0 + rw / 2.0, y, label, WHITE);
             y += 48.0 + 16.0;
@@ -616,7 +617,7 @@ pub fn draw_list(
     let focus_h = heights.get(focus).copied().unwrap_or(0.0);
     let scroll = (focus_top + focus_h - h).max(0.0).min(total - h).max(0.0);
     p.gfx.shadow(p.px(x), p.px(y + 4.0), p.px(w), p.px(h), p.px(12.0), Color([0, 0, 0, 128]));
-    p.round_rect(x, y, w, h, 6.0, Color::rgb(0x2a2a2a));
+    p.round_rect(x, y, w, h, 6.0, theme::RAISED);
     p.clip(x, y, w, h);
     let mut oy = y - scroll;
     let mut boxes = Vec::new();
@@ -630,7 +631,7 @@ pub fn draw_list(
             if focused {
                 p.rect(x, oy, w, oh, RED);
             }
-            let colour = if selected == Some(i) && !focused { Color::rgb(0xff8a90) } else { WHITE };
+            let colour = if selected == Some(i) && !focused { theme::ACCENT_TEXT } else { WHITE };
             for (n, line) in option.iter().enumerate() {
                 p.text_box(REGULAR, 20.0, LINE, x + 18.0, oy + 14.0 + n as f32 * LINE, line, colour, w - 36.0);
             }

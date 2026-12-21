@@ -15,9 +15,10 @@ use crate::icons::Icon;
 use crate::images::{ImageKey, Source, url_hash};
 use crate::player::{ErrorAction, Panel, Phase, Player, Primary, Problem};
 use crate::text::{BOLD, MEDIUM, REGULAR};
+use crate::theme;
 
-const WHITE: Color = Color::rgb(0xffffff);
-const RED: Color = Color::rgb(0xe50914);
+const WHITE: Color = theme::TEXT;
+const RED: Color = theme::ACCENT;
 const PAD_X: f32 = 90.0;
 const PAD_Y: f32 = 60.0;
 /// Side panels take a third of the screen (proposal 4).
@@ -174,7 +175,7 @@ fn draw_controls(p: &mut Painter, pl: &Player, view: (f32, f32), now: f64, lang:
         let w = p.measure(MEDIUM, 26.0, &text) + 28.0;
         let (x, y) = (view.0 - PAD_X - w, PAD_Y - 4.0);
         p.round_rect(x, y, w, 44.0, 10.0, Color([0, 0, 0, 150]));
-        p.text_box(MEDIUM, 26.0, 44.0, x + 14.0, y, &text, Color::rgb(0xe5e5e5), w);
+        p.text_box(MEDIUM, 26.0, 44.0, x + 14.0, y, &text, theme::TEXT_BODY, w);
     }
     // Progress: buffered, watched, the thumb, a held seek's target.
     let (bx, by, bw) = bar_geometry(view);
@@ -262,13 +263,13 @@ fn draw_controls(p: &mut Painter, pl: &Player, view: (f32, f32), now: f64, lang:
     let mut hints: Vec<(Panel, usize, String, Color, Color)> = Vec::new();
     if pb.qualities.len() > 1 {
         let q = pb.quality.clone().unwrap_or_else(|| tr(lang, "quality").to_owned());
-        hints.push((Panel::Quality, 1, format!("HD {q}"), Color([214, 69, 65, 242]), WHITE));
+        hints.push((Panel::Quality, 1, format!("HD {q}"), theme::KEY_RED, WHITE));
     }
     if !pb.audios.is_empty() {
         let name = pb.audios.get(pl.shown_audio()).map(short_audio).unwrap_or_default();
         let text =
             if name.is_empty() { tr(lang, "audio").to_owned() } else { format!("{}: {name}", tr(lang, "audio")) };
-        hints.push((Panel::Audio, 2, text, Color([61, 154, 72, 242]), WHITE));
+        hints.push((Panel::Audio, 2, text, theme::KEY_GREEN, WHITE));
     }
     if !pb.subtitles.is_empty() {
         let value = match pl.shown_subtitle().and_then(|i| pb.subtitles.get(i)) {
@@ -279,13 +280,13 @@ fn draw_controls(p: &mut Painter, pl: &Player, view: (f32, f32), now: f64, lang:
             Panel::Subtitles,
             3,
             format!("{}: {value}", tr(lang, "subtitles")),
-            Color([232, 176, 32, 245]),
+            theme::KEY_YELLOW,
             Color::rgb(0x1a1a1a),
         ));
     }
     if !pl.list.is_empty() {
         let key = if pl.list.len() == 1 && pl.list[0].number == 0 { "videoVersions" } else { "episodes" };
-        hints.push((Panel::Episodes, 4, tr(lang, key).to_owned(), Color([45, 110, 220, 242]), WHITE));
+        hints.push((Panel::Episodes, 4, tr(lang, key).to_owned(), theme::KEY_BLUE, WHITE));
     }
     let widths: Vec<f32> =
         hints.iter().map(|(_, _, t, _, _)| p.measure(MEDIUM, 26.0, t).min(420.0) + 32.0 + 38.0).collect();
@@ -419,7 +420,7 @@ fn draw_cues(p: &mut Painter, pl: &Player, view: (f32, f32), raised: bool) {
 fn draw_panel(p: &mut Painter, pl: &Player, view: (f32, f32)) {
     let lang = p.lang;
     let x = view.0 - PANEL_W;
-    p.rect(x, 0.0, PANEL_W, view.1, Color([20, 20, 20, 235]));
+    p.rect(x, 0.0, PANEL_W, view.1, Color([28, 28, 32, 240]));
     let pad = 48.0;
     let (title, items, focus, selected): (String, Vec<(String, String)>, usize, Option<usize>) = match pl.panel {
         Panel::Quality => (
@@ -461,29 +462,19 @@ fn draw_panel(p: &mut Painter, pl: &Player, view: (f32, f32)) {
         let y = top + (i - first) as f32 * (ITEM_H + 8.0);
         let is_selected = selected == Some(i) && i < settings_from;
         let is_focused = i == focus;
-        let bg = if is_selected {
-            RED
-        } else if is_focused {
-            Color([255, 255, 255, 46])
-        } else {
-            Color([0, 0, 0, 0])
-        };
+        // Scheme A: red is the cursor; what is in use has a green tick.
+        let bg = if is_focused { RED } else { Color([0, 0, 0, 0]) };
         if i == settings_from {
             p.rect(x + pad, y - 5.0, PANEL_W - 2.0 * pad, 1.0, Color([255, 255, 255, 26]));
         }
         p.round_rect(x + pad, y, PANEL_W - 2.0 * pad, ITEM_H, 4.0, bg);
-        if is_focused && !is_selected {
-            p.gfx.frame(
-                p.px(x + pad),
-                p.px(y),
-                p.px(PANEL_W - 2.0 * pad),
-                p.px(ITEM_H),
-                p.px(2.0),
-                Color([255, 255, 255, 140]),
-            );
-        }
         let color = if is_selected || is_focused { WHITE } else { Color([255, 255, 255, 204]) };
-        p.text_box(REGULAR, 22.0, ITEM_H, x + pad + 16.0, y, text, color, PANEL_W - 2.0 * pad - 32.0);
+        let tick = if is_selected { 36.0 } else { 0.0 };
+        p.text_box(REGULAR, 22.0, ITEM_H, x + pad + 16.0, y, text, color, PANEL_W - 2.0 * pad - 32.0 - tick);
+        if is_selected {
+            let c = if is_focused { WHITE } else { theme::POSITIVE };
+            p.icon(Icon::Check, x + PANEL_W - pad - 16.0 - 24.0, y + (ITEM_H - 24.0) / 2.0, 24.0, c);
+        }
         if !value.is_empty() {
             let w = p.measure(MEDIUM, 22.0, value);
             p.text_box(
@@ -542,14 +533,14 @@ fn draw_episodes_panel(p: &mut Painter, pl: &Player, view: (f32, f32)) {
         let bg = if focused {
             RED
         } else if is_current {
-            Color([229, 9, 20, 46])
+            Color([255, 255, 255, 26])
         } else {
             Color([0, 0, 0, 0])
         };
         p.round_rect(x + pad, ry, PANEL_W - 2.0 * pad, row_h, 4.0, bg);
         let mark = if e.watched { 26.0 } else { 0.0 };
         if e.watched {
-            let c = if focused { WHITE } else { Color::rgb(0x46d369) };
+            let c = if focused { WHITE } else { theme::POSITIVE };
             p.icon(Icon::Check, x + pad + 16.0, ry + (row_h - 6.0 - 20.0) / 2.0, 20.0, c);
         }
         let name = if versions {
@@ -633,7 +624,7 @@ fn draw_pause_screen(p: &mut Painter, pl: &Player, view: (f32, f32)) {
         let left = (pl.duration - pl.time(p.now)).max(0.0);
         let minutes = (left / 60.0).ceil() as u32;
         let text = tr_with(lang, "remaining", &[("time", &crate::item_ui::duration_text(lang, minutes.max(1)))]);
-        p.text_box(MEDIUM, 26.0, 38.0, x, y + 18.0, &text, Color::rgb(0xff6b72), w);
+        p.text_box(MEDIUM, 26.0, 38.0, x, y + 18.0, &text, theme::ACCENT_TEXT, w);
     }
 }
 
@@ -706,7 +697,7 @@ fn draw_next_card(p: &mut Painter, pl: &Player, at: f64, focus: usize, view: (f3
     let left = (crate::player::NEXT_COUNTDOWN - (p.now - at)).ceil().max(0.0) as u32;
     let (w, h) = (560.0, 170.0);
     let (x, y) = (view.0 - PAD_X - w, view.1 - PAD_Y - 64.0 - 16.0 - 22.0 - 8.0 - 48.0 - 30.0 - h);
-    p.round_rect(x, y, w, h, 12.0, Color([20, 20, 20, 235]));
+    p.round_rect(x, y, w, h, 12.0, Color([28, 28, 32, 240]));
     let title = tr_with(lang, "nextIn", &[("n", &left.to_string())]);
     p.text_box(BOLD, 24.0, 32.0, x + 24.0, y + 20.0, &title, WHITE, w - 48.0);
     if let Some((s, e)) = pl.next {
@@ -742,9 +733,9 @@ fn draw_error(p: &mut Painter, pl: &Player, problem: Problem, view: (f32, f32)) 
     };
     let (w, h) = (760.0, 260.0);
     let (x, y) = ((view.0 - w) / 2.0, (view.1 - h) / 2.0);
-    p.round_rect(x, y, w, h, 12.0, Color([26, 26, 26, 250]));
+    p.round_rect(x, y, w, h, 12.0, theme::SURFACE);
     p.text_box(BOLD, 30.0, 40.0, x + 40.0, y + 36.0, tr(lang, "playFailed"), WHITE, w - 80.0);
-    p.text_box(REGULAR, 22.0, 30.0, x + 40.0, y + 88.0, reason, Color::rgb(0xb3b3b3), w - 80.0);
+    p.text_box(REGULAR, 22.0, 30.0, x + 40.0, y + 88.0, reason, theme::TEXT_2, w - 80.0);
     let mut bx = x + 40.0;
     for (i, a) in pl.error_actions(problem).iter().enumerate() {
         let text = match a {

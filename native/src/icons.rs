@@ -209,7 +209,7 @@ impl Icon {
                 24.0,
                 &[colored!(
                     "M2 20h2V10H2v10zm19.83-7.12c.11-.25.17-.52.17-.8V11a2 2 0 0 0-2-2h-5.31l.95-4.57.03-.32a1.5 1.5 0 0 0-.44-1.06L14.17 2 7.59 8.59A2 2 0 0 0 7 10v8a2 2 0 0 0 2 2h7.69a2 2 0 0 0 1.86-1.26l3.28-6.86z",
-                    0x4ade80,
+                    0x4fcf87,
                 )],
             ),
         }
@@ -373,7 +373,11 @@ mod tests {
         assert_eq!(px(13, 32), &[0x27, 0x32, 0x38, 255], "the I of IMDb");
         assert_eq!(px(1, 1)[3], 0, "rounded corner");
         let rgba = rasterize(Icon::ThumbUp, size);
-        assert_eq!(&rgba[(48 * size + 7) * 4..(48 * size + 7) * 4 + 4], &[0x4a, 0xde, 0x80, 255]);
+        assert_eq!(
+            &rgba[(48 * size + 7) * 4..(48 * size + 7) * 4 + 4],
+            &[0x4f, 0xcf, 0x87, 255],
+            "the green of scheme A"
+        );
         assert!(!Icon::Home.colored() && Icon::Imdb.colored());
     }
 }

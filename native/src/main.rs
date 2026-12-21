@@ -55,6 +55,7 @@ mod store;
 mod subtitles;
 mod sysplayer;
 mod text;
+mod theme;
 mod ui;
 #[cfg(feature = "test-channel")]
 mod video_probe;

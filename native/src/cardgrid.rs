@@ -27,8 +27,11 @@ pub enum Key {
 
 pub struct CardGrid {
     pub items: Vec<Item>,
-    /// Red badges by item index (see CardDraw::badge).
+    /// Badges by item index (see CardDraw::badge).
     pub badges: Vec<Option<String>>,
+    /// The badges tell what is new («3 new»): amber; else plain (the
+    /// history's «S2E5»).
+    pub badges_new: bool,
     /// The order shown: indices into `items` (a sort).
     pub order: Vec<usize>,
     /// Focus: a position in `order`.
@@ -52,6 +55,7 @@ impl Default for CardGrid {
         CardGrid {
             items: Vec::new(),
             badges: Vec::new(),
+            badges_new: false,
             order: Vec::new(),
             index: 0,
             scroll: Tween::new(0.0),
@@ -331,6 +335,7 @@ impl CardGrid {
                 poster,
                 focus_age: now - self.focus_since,
                 badge,
+                badge_new: self.badges_new,
                 hide_year: self.hide_year,
             });
         }

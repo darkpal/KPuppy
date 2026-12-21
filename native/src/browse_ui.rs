@@ -29,30 +29,31 @@ use crate::images::{ImageKey, Images, Source, url_hash};
 use crate::kinopub::Item;
 use crate::stats::FrameStats;
 use crate::text::{BOLD, MEDIUM, REGULAR, Style, Text};
+use crate::theme;
 
-pub(crate) const CARD_BG: Color = Color::rgb(0x1f1f1f);
-const SKELETON_LINE: Color = Color::rgb(0x2a2a2a);
-pub(crate) const RED: Color = Color::rgb(0xe50914);
-pub(crate) const WHITE: Color = Color::rgb(0xffffff);
-const MENU_ICON: Color = Color::rgb(0x888888);
-const MENU_FOCUS: Color = Color::rgb(0x2a2a2a);
-const MENU_LINE: Color = Color::rgb(0x2a2a2a);
-const RATING_TEXT: Color = Color::rgb(0xe5e5e5);
-pub(crate) const FILTER_LABEL: Color = Color::rgb(0xa8a8a8);
-pub(crate) const FILTER_LABEL_FOCUSED: Color = Color::rgb(0xffb3b8);
-pub(crate) const FILTER_VALUE_SET: Color = Color::rgb(0xff8a92);
-pub(crate) const FILTER_FOCUS_BG: Color = Color([229, 9, 20, 46]);
+pub(crate) const CARD_BG: Color = theme::SURFACE;
+const SKELETON_LINE: Color = theme::RAISED;
+pub(crate) const RED: Color = theme::ACCENT;
+pub(crate) const WHITE: Color = theme::TEXT;
+const MENU_ICON: Color = theme::TEXT_3;
+const MENU_FOCUS: Color = theme::RAISED;
+const MENU_LINE: Color = theme::LINE;
+const RATING_TEXT: Color = theme::TEXT_BODY;
+pub(crate) const FILTER_LABEL: Color = theme::TEXT_2;
+pub(crate) const FILTER_LABEL_FOCUSED: Color = theme::ACCENT_LABEL;
+pub(crate) const FILTER_VALUE_SET: Color = theme::ACCENT_TEXT;
+pub(crate) const FILTER_FOCUS_BG: Color = theme::ACCENT_SOFT;
 pub(crate) const FILTER_SET_BG: Color = Color([229, 9, 20, 36]);
-pub(crate) const DROPDOWN_BORDER: Color = Color::rgb(0x333333);
-pub(crate) const MUTED: Color = Color::rgb(0x8c8c8c);
-pub(crate) const GREY: Color = Color::rgb(0x808080);
-pub(crate) const SOFT: Color = Color::rgb(0xb3b3b3);
-pub(crate) const GOOD: Color = Color::rgb(0x46d369);
-pub(crate) const GREEN: Color = Color::rgb(0x2ecc71);
+pub(crate) const DROPDOWN_BORDER: Color = theme::LINE;
+pub(crate) const MUTED: Color = theme::TEXT_3;
+pub(crate) const GREY: Color = theme::TEXT_3;
+pub(crate) const SOFT: Color = theme::TEXT_2;
+pub(crate) const GOOD: Color = theme::POSITIVE;
+pub(crate) const GREEN: Color = theme::POSITIVE;
 /// What was watched, on cards: the card's green (actors' names, «Full
 /// information»), not the focus's red.
-pub(crate) const PROGRESS: Color = Color::rgb(0x63c884);
-pub(crate) const YELLOW: Color = Color::rgb(0xe8b020);
+pub(crate) const PROGRESS: Color = theme::POSITIVE;
+pub(crate) const YELLOW: Color = theme::ATTENTION;
 pub(crate) const BADGE_BG: Color = Color([0, 0, 0, 179]);
 const RATINGS_BG: Color = Color([0, 0, 0, 166]);
 const SHADOW: Color = Color([0, 0, 0, 140]);
@@ -277,9 +278,11 @@ pub(crate) struct CardDraw<'a> {
     pub(crate) poster: Option<(ImageTexture, f32)>,
     /// Seconds the card has had the focus (for the scrolling title).
     pub(crate) focus_age: f64,
-    /// A red badge in the top right instead of new episodes' «+N» (the
-    /// history's «S2E5», «I'm watching»'s «3 new»).
+    /// A badge in the top right instead of new episodes' «+N» (the
+    /// history's «S2E5», «I'm watching»'s «3 new»), amber when it tells
+    /// what is new.
     pub(crate) badge: Option<&'a str>,
+    pub(crate) badge_new: bool,
     /// No year badge (the history's series cards).
     pub(crate) hide_year: bool,
 }
@@ -412,6 +415,7 @@ fn draw_home(p: &mut Painter, b: &Browse) {
                     poster,
                     focus_age: now - b.focus_since,
                     badge: None,
+                    badge_new: false,
                     hide_year: false,
                 });
             } else if let Some(item) = item {
@@ -439,7 +443,7 @@ fn draw_offline(p: &mut Painter, b: &Browse, cx: f32, y: f32, retrying: bool) {
     if focused {
         p.bordered(bx, by, w, bh, 8.0, 2.0, WHITE, RED);
     } else {
-        p.round_rect(bx, by, w, bh, 8.0, Color::rgb(0x333333));
+        p.round_rect(bx, by, w, bh, 8.0, theme::RAISED);
     }
     p.text_centred(MEDIUM, 22.0, bh, cx, by, label, WHITE);
     b.drawn.borrow_mut().retry = Some([bx, by, w, bh]);
@@ -513,6 +517,7 @@ fn draw_grid(p: &mut Painter, b: &Browse) {
                     poster,
                     focus_age: now - b.focus_since,
                     badge: None,
+                    badge_new: false,
                     hide_year: false,
                 });
             } else if let Some(item) = item {
@@ -719,7 +724,7 @@ fn draw_profile(p: &mut Painter, b: &Browse) {
     let label = tr(lang, "subscription");
     let lw = p.text_box(REGULAR, 18.0, 30.0, ix, y, label, GREY, iw);
     let (badge, fg, bg) = if user.active {
-        (tr(lang, "subscriptionActive"), GREEN, Color([46, 204, 113, 51]))
+        (tr(lang, "subscriptionActive"), GREEN, theme::POSITIVE_SOFT)
     } else {
         (tr(lang, "subscriptionInactive"), RED, Color([229, 9, 20, 51]))
     };
@@ -743,7 +748,7 @@ fn draw_profile(p: &mut Painter, b: &Browse) {
     if b.area == Area::Content {
         p.bordered(bx, by, w, bh, 8.0, 2.0, WHITE, RED);
     } else {
-        p.round_rect(bx, by, w, bh, 8.0, Color::rgb(0x333333));
+        p.round_rect(bx, by, w, bh, 8.0, theme::RAISED);
     }
     p.text_centred(MEDIUM, 22.0, bh, bx + w / 2.0, by, text, WHITE);
     b.drawn.borrow_mut().logout = Some([bx, by, w, bh]);
@@ -771,13 +776,16 @@ pub(crate) fn draw_cards(p: &mut Painter, cards: &[CardDraw]) {
 
 pub(crate) fn card_pass(p: &mut Painter, cards: &[&CardDraw]) {
     let b = CardStyle::BORDER;
-    // Focused card: shadow and red fill (border and caption).
+    // Focused card: shadow and a red frame around the poster and its
+    // caption; the caption itself stays dark (the owner's colour scheme A,
+    // 21 Dec 2026: red is the focus, not a fill).
     for c in cards.iter().filter(|c| c.focused) {
         let (x, y, w, h) = c.poster_box();
         let bottom = y + h + c.style.title_line * 2.0 + b;
         let (x0, y0) = (p.px(x - b), p.px(y - b + 8.0));
         p.gfx.shadow(x0, y0, p.px(w + 2.0 * b), p.px(bottom - y + b), 14.0 * p.s, SHADOW);
         p.round_rect(x - b, y - b, w + 2.0 * b, bottom - y + b, 4.0, RED);
+        p.round_rect(x, y + h - 2.0, w, bottom - b - (y + h) + 2.0, 2.0, theme::SURFACE);
     }
     for c in cards.iter().filter(|c| c.poster.is_none_or(|(_, age)| age < FADE_IN)) {
         let (x, y, w, h) = c.poster_box();
@@ -850,7 +858,8 @@ pub(crate) fn card_overlays(p: &mut Painter, c: &CardDraw, item: &Item) {
         let (w, h) = (tw + 2.0 * st.badge_pad_h, st.badge_px * 1.2 + 2.0 * st.badge_pad_v);
         let x = x_right.map_or(x, |r| r - w);
         p.round_rect(x, y, w, h, 3.0, bg);
-        p.text_box(font, st.badge_px, st.badge_px * 1.2, x + st.badge_pad_h, y + st.badge_pad_v, text, WHITE, tw + 2.0);
+        let fg = if bg == theme::ATTENTION { theme::ON_ATTENTION } else { WHITE };
+        p.text_box(font, st.badge_px, st.badge_px * 1.2, x + st.badge_pad_h, y + st.badge_pad_v, text, fg, tw + 2.0);
         h
     };
     if let Some(q) = quality_label(item.quality) {
@@ -863,9 +872,9 @@ pub(crate) fn card_overlays(p: &mut Painter, c: &CardDraw, item: &Item) {
     }
     let episodes = item.episodes.filter(|e| e.total > 0);
     if let Some(text) = c.badge {
-        badge(p, Some(right), 0.0, y, text, BOLD, RED);
+        badge(p, Some(right), 0.0, y, text, BOLD, if c.badge_new { theme::ATTENTION } else { BADGE_BG });
     } else if let Some(e) = episodes.filter(|e| e.new > 0) {
-        badge(p, Some(right), 0.0, y, &format!("+{}", e.new), BOLD, RED);
+        badge(p, Some(right), 0.0, y, &format!("+{}", e.new), BOLD, theme::ATTENTION);
     }
     // Watched episodes, or how much of a film was watched, along the bottom
     // edge (proposal 6).
@@ -937,7 +946,7 @@ pub(crate) fn draw_menu(p: &mut Painter, b: &Browse) {
     let w = MENU_W + (MENU_W_OPEN - MENU_W) * openness;
     // Opaque: the expanded menu covers the content instead of pushing it
     // aside (the web app's 95 % would let posters show through).
-    p.rect(0.0, 0.0, w, view_h, Color([20, 20, 20, 255]));
+    p.rect(0.0, 0.0, w, view_h, theme::SURFACE);
     p.rect(w - 1.0, 0.0, 1.0, view_h, MENU_LINE);
     let logo = if labels > 0.5 { "KPuppy" } else { "K" };
     let lw = p.measure(BOLD, 20.0, logo);

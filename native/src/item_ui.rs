@@ -14,20 +14,21 @@ use crate::images::{ImageKey, Source, url_hash};
 use crate::item::{Focus, Hit, ItemPage};
 use crate::seasons::{self, SeasonsPage};
 use crate::text::{BOLD, MEDIUM, REGULAR};
+use crate::theme;
 
-const BG: Color = Color::rgb(0x0a0a0a);
-const WHITE: Color = Color::rgb(0xffffff);
-const RED: Color = Color::rgb(0xe50914);
+const BG: Color = theme::BG;
+const WHITE: Color = theme::TEXT;
+const RED: Color = theme::ACCENT;
 const RED_FOCUS: Color = Color::rgb(0xff0a16);
-const SECONDARY: Color = Color([74, 74, 74, 235]);
-const SOFT: Color = Color::rgb(0xb3b3b3);
-const LABEL: Color = Color::rgb(0x9a9a9a);
-const VALUE: Color = Color::rgb(0xd2d2d2);
-const PLOT: Color = Color::rgb(0xe0e0e0);
-const GREEN: Color = Color::rgb(0x63c884);
-const GREEN_LIGHT: Color = Color::rgb(0x91e5ad);
-const PANEL: Color = Color::rgb(0x1a1a1a);
-const PANEL_BORDER: Color = Color::rgb(0x444444);
+const SECONDARY: Color = theme::RAISED;
+const SOFT: Color = theme::TEXT_2;
+const LABEL: Color = theme::TEXT_3;
+const VALUE: Color = theme::TEXT_BODY;
+const PLOT: Color = theme::TEXT_BODY;
+const GREEN: Color = theme::POSITIVE;
+const GREEN_LIGHT: Color = theme::POSITIVE_HI;
+const PANEL: Color = theme::SURFACE;
+const PANEL_BORDER: Color = theme::LINE;
 
 /// Banner textures: keyed by their address, apart from posters.
 const BANNER_KEY: u64 = 1 << 62;
@@ -284,15 +285,15 @@ fn draw_summary(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
     }
     if item.kinopoisk > 0.0 {
         let text = format!("KP {}", rating_text(item.kinopoisk));
-        x += rating_badge(p, x, y, &text, Color::rgb(0xff6600), Color([255, 102, 0, 51]), None) + 10.0;
+        x += rating_badge(p, x, y, &text, theme::KINOPOISK, Color([255, 102, 0, 51]), None) + 10.0;
     }
     if item.imdb > 0.0 {
         let text = format!("IMDb {}", rating_text(item.imdb));
-        x += rating_badge(p, x, y, &text, Color::rgb(0xf5c518), Color([245, 197, 24, 51]), None) + 10.0;
+        x += rating_badge(p, x, y, &text, theme::IMDB, Color([245, 197, 24, 51]), None) + 10.0;
     }
     if item.percent > 0 {
         let text = format!("{}%", item.percent);
-        x += rating_badge(p, x, y, &text, GREEN_LIGHT, Color([99, 200, 132, 46]), Some(Icon::ThumbUp)) + 10.0;
+        x += rating_badge(p, x, y, &text, GREEN_LIGHT, theme::POSITIVE_SOFT, Some(Icon::ThumbUp)) + 10.0;
     }
     let version = page.versions().iter().find(|v| v.number == page.version);
     if let Some(minutes) = d.and_then(|d| d.duration_minutes(version)) {
@@ -314,7 +315,7 @@ fn draw_summary(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
             p.text_box(REGULAR, 19.0, b[3], bx + 10.0, by, g, Color::rgb(0x07120b), b[2]);
         } else {
             p.bordered(bx, by, b[2], b[3], 8.0, 2.0, Color([255, 255, 255, 89]), Color([0, 0, 0, 0]));
-            p.text_box(REGULAR, 19.0, b[3], bx + 10.0, by, g, Color::rgb(0xe8e8e8), b[2]);
+            p.text_box(REGULAR, 19.0, b[3], bx + 10.0, by, g, theme::TEXT_BODY, b[2]);
         }
         page.hits.borrow_mut().push(([bx, by, b[2], b[3]], Hit::Genre(i)));
     }
@@ -348,7 +349,7 @@ fn draw_summary(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
             let (bx, by) = (b[0], y + b[1]);
             let focused = page.focus == Focus::Cast && page.meta_focus == i;
             if focused {
-                p.round_rect(bx, by, b[2], b[3], 8.0, Color([99, 200, 132, 41]));
+                p.round_rect(bx, by, b[2], b[3], 8.0, theme::POSITIVE_SOFT);
                 p.rect(bx + 4.0, by + b[3] - 2.0, b[2] - 8.0, 2.0, GREEN);
             }
             let color = if focused { GREEN_LIGHT } else { GREEN };
@@ -372,8 +373,8 @@ fn draw_summary(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
         let text = tr(lang, "fullInfo");
         let tw = p.measure(REGULAR, 18.0, text);
         let (w, h) = (tw + 28.0 + 22.0, 34.0);
-        p.round_rect(x0, y, w, h, h / 2.0, Color([99, 200, 132, 133]));
-        p.round_rect(x0 + 1.0, y + 1.0, w - 2.0, h - 2.0, h / 2.0 - 1.0, Color([3, 18, 11, 230]));
+        p.round_rect(x0, y, w, h, h / 2.0, theme::POSITIVE_LINE);
+        p.round_rect(x0 + 1.0, y + 1.0, w - 2.0, h - 2.0, h / 2.0 - 1.0, theme::POSITIVE_DARK);
         p.icon(Icon::ChevronDown, x0 + 11.0, y + h / 2.0 - 9.0, 18.0, GREEN);
         p.text_box(REGULAR, 18.0, h, x0 + 36.0, y, text, Color([255, 255, 255, 235]), tw + 2.0);
         page.hits.borrow_mut().push(([x0, y, w, h], Hit::OpenDetails));
@@ -494,7 +495,7 @@ fn draw_dropdown(
         if focused {
             p.rect(x + 2.0, ry, w - 4.0, row, RED);
         }
-        let color = if Some(i) == selected && !focused { Color::rgb(0xff6b72) } else { WHITE };
+        let color = if Some(i) == selected && !focused { theme::ACCENT_TEXT } else { WHITE };
         p.text_box(MEDIUM, 20.0, row, x + 20.0, ry, o, color, w - 40.0);
         if let Some(m) = metas.get(i).filter(|m| !m.is_empty()) {
             let mw = p.measure(REGULAR, 16.0, m);
@@ -523,8 +524,8 @@ fn draw_full(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
     let text = tr(lang, "backToSummary");
     let tw = p.measure(REGULAR, 18.0, text);
     let (bw, bh) = (tw + 50.0, 34.0);
-    p.round_rect(x0, y, bw, bh, bh / 2.0, Color([99, 200, 132, 133]));
-    p.round_rect(x0 + 1.0, y + 1.0, bw - 2.0, bh - 2.0, bh / 2.0 - 1.0, Color([3, 18, 11, 230]));
+    p.round_rect(x0, y, bw, bh, bh / 2.0, theme::POSITIVE_LINE);
+    p.round_rect(x0 + 1.0, y + 1.0, bw - 2.0, bh - 2.0, bh / 2.0 - 1.0, theme::POSITIVE_DARK);
     p.icon(Icon::ChevronUp, x0 + 11.0, y + bh / 2.0 - 9.0, 18.0, GREEN);
     p.text_box(REGULAR, 18.0, bh, x0 + 36.0, y, text, WHITE, tw + 2.0);
     page.hits.borrow_mut().push(([x0, y, bw, bh], Hit::CloseDetails));
@@ -550,7 +551,7 @@ fn draw_full(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
     // Right: country, director, cast, voices, subtitles.
     let mut ry = y;
     let label = |p: &mut Painter, text: &str, x: f32, y: f32| {
-        p.text_box(MEDIUM, 23.0, 30.0, x, y, &format!("{text}:"), Color::rgb(0xe2e2e2), 300.0) + 8.0
+        p.text_box(MEDIUM, 23.0, 30.0, x, y, &format!("{text}:"), theme::TEXT_BODY, 300.0) + 8.0
     };
     let countries = d.countries.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
     if !countries.is_empty() {
@@ -579,7 +580,7 @@ fn draw_full(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
             let (bx, by) = (b[0], ry + b[1]);
             let focused = page.focus == Focus::Cast && page.meta_focus == i;
             if focused {
-                p.round_rect(bx, by, b[2], b[3], 8.0, Color([99, 200, 132, 41]));
+                p.round_rect(bx, by, b[2], b[3], 8.0, theme::POSITIVE_SOFT);
                 p.rect(bx + 4.0, by + b[3] - 2.0, b[2] - 8.0, 2.0, GREEN);
             }
             p.text_box(REGULAR, 22.0, 30.0, bx + 6.0, by, n, if focused { GREEN_LIGHT } else { GREEN }, b[2]);
@@ -597,7 +598,7 @@ fn draw_full(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
                 if i + 1 == shown && v.audios.len() > shown {
                     let more = format!("+{}", v.audios.len() - shown);
                     let mw = p.measure(BOLD, 19.0, &more) + 16.0;
-                    p.round_rect(right_x + lw + w + 8.0, ry + 3.0, mw, 24.0, 12.0, Color([99, 200, 132, 46]));
+                    p.round_rect(right_x + lw + w + 8.0, ry + 3.0, mw, 24.0, 12.0, theme::POSITIVE_SOFT);
                     p.text_box(BOLD, 19.0, 24.0, right_x + lw + w + 16.0, ry + 3.0, &more, GREEN_LIGHT, mw);
                 }
                 ry += 36.0;
@@ -641,6 +642,7 @@ fn draw_full(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
                 poster,
                 focus_age: 0.0,
                 badge: None,
+                badge_new: false,
                 hide_year: false,
             });
             page.hits.borrow_mut().push(([cx, cy, card_w, style.height()], Hit::Similar(i)));
@@ -706,7 +708,7 @@ fn draw_folders(p: &mut Painter, page: &ItemPage, f: &crate::item::Folders, view
         let name_w = w - 64.0 - cw - if marked { 40.0 } else { 0.0 } - 16.0;
         p.text_box(MEDIUM, 22.0, row - 4.0, x + 32.0, ry, &folder.title, WHITE, name_w);
         if marked {
-            let color = if focused { WHITE } else { Color::rgb(0x46d369) };
+            let color = if focused { WHITE } else { theme::POSITIVE };
             p.icon(Icon::Check, x + w - 32.0 - cw - 34.0, ry + (row - 4.0 - 24.0) / 2.0, 24.0, color);
         }
         p.text_box(
@@ -734,7 +736,7 @@ fn draw_folders(p: &mut Painter, page: &ItemPage, f: &crate::item::Folders, view
 fn episode_card(p: &mut Painter, e: &Video, poster: &str, x: f32, y: f32, w: f32, thumb_h: f32, focused: bool) {
     let lang = p.lang;
     let watched = e.finished();
-    p.round_rect(x, y, w, thumb_h, 4.0, Color::rgb(0x1f1f1f));
+    p.round_rect(x, y, w, thumb_h, 4.0, theme::SURFACE);
     let url = if e.thumbnail.trim().is_empty() { poster } else { e.thumbnail.trim() };
     let mut drawn = false;
     if !url.is_empty() {
@@ -747,8 +749,8 @@ fn episode_card(p: &mut Painter, e: &Video, poster: &str, x: f32, y: f32, w: f32
         }
     }
     if !drawn {
-        p.gradient(x, y, w, thumb_h, Color::rgb(0x2a2a2a), Color::rgb(0x1a1a1a));
-        p.text_centred(BOLD, 48.0, thumb_h, x + w / 2.0, y, &e.number.to_string(), Color::rgb(0x333333));
+        p.gradient(x, y, w, thumb_h, theme::RAISED, theme::SURFACE);
+        p.text_centred(BOLD, 48.0, thumb_h, x + w / 2.0, y, &e.number.to_string(), theme::LINE);
     }
     if e.duration > 0 {
         let text = format!("{} {}", e.duration / 60, tr(lang, "minuteShort"));
@@ -758,14 +760,14 @@ fn episode_card(p: &mut Painter, e: &Video, poster: &str, x: f32, y: f32, w: f32
         p.text_box(REGULAR, 18.0, 26.0, bx + 6.0, by, &text, WHITE, tw + 2.0);
     }
     if watched {
-        p.round_rect(x + w - 8.0 - 24.0, y + 8.0, 24.0, 24.0, 12.0, Color::rgb(0x46d369));
+        p.round_rect(x + w - 8.0 - 24.0, y + 8.0, 24.0, 24.0, 12.0, theme::POSITIVE);
         p.icon(Icon::Check, x + w - 8.0 - 20.0, y + 12.0, 16.0, Color::rgb(0x000000));
     }
     if focused {
         p.gfx.frame(p.px(x - 3.0), p.px(y - 3.0), p.px(w + 6.0), p.px(thumb_h + 6.0), p.px(3.0), RED);
     }
     let number = format!("{} {}", tr(lang, "episode"), e.number);
-    p.text_box(REGULAR, 18.0, 22.0, x + 4.0, y + thumb_h + 12.0, &number, Color::rgb(0x808080), w - 8.0);
+    p.text_box(REGULAR, 18.0, 22.0, x + 4.0, y + thumb_h + 12.0, &number, theme::TEXT_3, w - 8.0);
     let title = if e.title.trim().is_empty() { number.clone() } else { e.title.clone() };
     p.text_box(MEDIUM, 22.0, 28.0, x + 4.0, y + thumb_h + 38.0, &title, WHITE, w - 8.0);
 }
@@ -773,7 +775,7 @@ fn episode_card(p: &mut Painter, e: &Video, poster: &str, x: f32, y: f32, w: f32
 pub fn draw_seasons(p: &mut Painter, page: &SeasonsPage, view: (f32, f32)) {
     let lang = p.lang;
     page.hits.borrow_mut().clear();
-    p.rect(MENU_W, 0.0, view.0 - MENU_W, view.1, Color::rgb(0x141414));
+    p.rect(MENU_W, 0.0, view.0 - MENU_W, view.1, theme::BG);
     let x0 = MENU_W + seasons::PAD_X;
     let Some(d) = page.details.as_ref() else {
         match &page.failed {
@@ -793,7 +795,7 @@ pub fn draw_seasons(p: &mut Painter, page: &SeasonsPage, view: (f32, f32)) {
             MENU_W + (view.0 - MENU_W) / 2.0,
             view.1 / 2.0,
             tr(lang, "noSeasonsAvailable"),
-            Color::rgb(0x808080),
+            theme::TEXT_3,
         );
         return;
     }
@@ -806,12 +808,12 @@ pub fn draw_seasons(p: &mut Painter, page: &SeasonsPage, view: (f32, f32)) {
         format!("{n} {}", if n > 1 { tr(lang, "seasons") } else { tr(lang, "season") })
     };
     let title_w = p.text_box(BOLD, 32.0, 40.0, x0, y, &d.item.title, WHITE, view.0 - x0 - 520.0);
-    let sub_w = p.text_box(REGULAR, 22.0, 30.0, x0, y + 48.0, &subtitle, Color::rgb(0x808080), 600.0);
+    let sub_w = p.text_box(REGULAR, 22.0, 30.0, x0, y + 48.0, &subtitle, theme::TEXT_3, 600.0);
     let watched = page.episode().is_some_and(|(_, e)| e.finished());
     let label = if watched { tr(lang, "markUnwatched") } else { tr(lang, "markWatched") };
     let lw = p.measure(MEDIUM, 22.0, label);
     let (bx, by, bw, bh) = (x0 + title_w.max(sub_w) + 24.0, y + 14.0, lw + 36.0 + 38.0, 48.0);
-    p.round_rect(bx, by, bw, bh, 10.0, Color([61, 154, 72, 242]));
+    p.round_rect(bx, by, bw, bh, 10.0, theme::KEY_GREEN);
     for i in 0..2 {
         p.round_rect(bx + 18.0 + 6.0 + i as f32 * 12.0, by + bh / 2.0 - 3.5, 7.0, 7.0, 3.5, WHITE);
     }

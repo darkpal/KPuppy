@@ -17,6 +17,7 @@ use crate::input::Button;
 use crate::keyboard::{KeyOut, Keyboard};
 use crate::pages::{PageOut, centred_note, spinner, title};
 use crate::text::{BOLD, MEDIUM, REGULAR};
+use crate::theme;
 
 const ROW_H: f32 = 68.0;
 const ROW_GAP: f32 = 8.0;
@@ -435,7 +436,7 @@ impl BookmarksPage {
                 let total_h = h + kb.map_or(0.0, |(_, kh)| kh + 24.0);
                 let (x, y) = ((view.0 - w.max(kb.map_or(0.0, |(kw, _)| kw + 64.0))) / 2.0, (view.1 - total_h) / 2.0);
                 let w = w.max(kb.map_or(0.0, |(kw, _)| kw + 64.0));
-                p.round_rect(x, y, w, total_h, 12.0, Color::rgb(0x1a1a1a));
+                p.round_rect(x, y, w, total_h, 12.0, theme::SURFACE);
                 p.text_box(BOLD, 24.0, 40.0, x + 32.0, y + 32.0, tr(lang, "createFolder"), WHITE, w - 64.0);
                 let (fx, fy) = (x + 32.0, y + 32.0 + 40.0 + 24.0);
                 let field_focus = *focus == 0;
@@ -447,7 +448,7 @@ impl BookmarksPage {
                     8.0,
                     2.0,
                     if field_focus { RED } else { Color([255, 255, 255, 51]) },
-                    Color::rgb(0x333333),
+                    theme::RAISED,
                 );
                 let shown = if keyboard.is_some() { format!("{name}|") } else { name.clone() };
                 p.text_box(REGULAR, 20.0, 60.0, fx + 16.0, fy, &shown, WHITE, w - 96.0);
@@ -467,7 +468,7 @@ impl BookmarksPage {
             Dialog::Delete { focus } => {
                 let h = 32.0 + 40.0 + 24.0 + 28.0 + 16.0 + 28.0 + 24.0 + 44.0 + 32.0;
                 let (x, y) = ((view.0 - w) / 2.0, (view.1 - h) / 2.0);
-                p.round_rect(x, y, w, h, 12.0, Color::rgb(0x1a1a1a));
+                p.round_rect(x, y, w, h, 12.0, theme::SURFACE);
                 p.text_box(BOLD, 24.0, 40.0, x + 32.0, y + 32.0, tr(lang, "deleteFolder"), WHITE, w - 64.0);
                 let ty = y + 32.0 + 40.0 + 24.0;
                 p.text_box(

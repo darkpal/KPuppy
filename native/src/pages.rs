@@ -12,6 +12,7 @@ use crate::i18n::tr;
 use crate::input::Button;
 use crate::kinopub::Item;
 use crate::text::{BOLD, MEDIUM, REGULAR};
+use crate::theme;
 
 pub use crate::bookmarks_page::BookmarksPage;
 pub use crate::collections_page::CollectionsPage;
@@ -78,7 +79,7 @@ pub fn retry_note(p: &mut Painter, view: (f32, f32), y: f32, focused: bool) {
     if focused {
         p.bordered(x, by, w, h, 6.0, 2.0, RED, FILTER_FOCUS_BG);
     } else {
-        p.round_rect(x, by, w, h, 6.0, Color::rgb(0x333333));
+        p.round_rect(x, by, w, h, 6.0, theme::RAISED);
     }
     p.text_centred(MEDIUM, 18.0, h, x + w / 2.0, by, label, WHITE);
     RETRY_AT.with(|c| c.set(Some([x, by, w, h])));
@@ -96,10 +97,10 @@ pub fn spinner(p: &mut Painter, view: (f32, f32), y: f32) {
 /// (.collections-hint-sort, -shuffle, -page, -top).
 pub fn key_colours(dots: usize) -> (Color, Color) {
     match dots {
-        1 => (Color([214, 69, 65, 242]), WHITE),
-        2 => (Color([61, 154, 72, 242]), WHITE),
-        3 => (Color([232, 176, 32, 245]), Color::rgb(0x1a1a1a)),
-        _ => (Color([26, 127, 212, 242]), WHITE),
+        1 => (theme::KEY_RED, WHITE),
+        2 => (theme::KEY_GREEN, WHITE),
+        3 => (theme::KEY_YELLOW, Color::rgb(0x1a1a1a)),
+        _ => (theme::KEY_BLUE, WHITE),
     }
 }
 
@@ -145,7 +146,7 @@ pub fn sort_hints(p: &mut Painter, x: f32, y: f32, sort: crate::lists::Sort) -> 
 pub fn sort_hints_boxes(p: &mut Painter, x: f32, y: f32, sort: crate::lists::Sort) -> [[f32; 4]; 2] {
     use crate::lists::Sort;
     let lang = p.lang;
-    let lw = p.text_box(MEDIUM, 20.0, 48.0, x, y, tr(lang, "sort"), Color::rgb(0xa8a8a8), 200.0);
+    let lw = p.text_box(MEDIUM, 20.0, 48.0, x, y, tr(lang, "sort"), theme::TEXT_2, 200.0);
     let yx = x + lw + 12.0;
     let yw = key_hint(p, yx, y, 3, tr(lang, "sortYear"), sort == Sort::Year);
     let rx = yx + yw + 14.0;
