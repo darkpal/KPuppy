@@ -27,7 +27,6 @@
 //!   left right of the slot moves without the row jumping;
 //! - the channel rocker pages as its arrows point: down (CH−) a screen of
 //!   the grid or three rows of the home screen down, up (CH+) back;
-//! - Back deep in a grid first returns to its start;
 //! - filters with a value stand out, and «Reset» follows them;
 //! - rows show empty cards while they load, and the keys move over them.
 //!
@@ -1325,13 +1324,12 @@ impl Browse {
             }
             Button::ChannelUp => index.saturating_sub(page).max(index % columns),
             Button::Ok => return Outcome::Open(data.items[index].id),
+            // Back opens the menu and the grid keeps its place, as in the web
+            // app. (Proposal 13, Back to the start of the grid first, was
+            // withdrawn: a Back too many after a title page would lose the
+            // place in a long list.)
             Button::Back => {
-                // Deep in the grid, Back first returns to its start.
-                if self.grids[s].scroll_y.target() > 0.0 || index >= columns * 2 {
-                    self.focus_grid(0, now, true);
-                } else {
-                    self.open_menu(now);
-                }
+                self.open_menu(now);
                 return Outcome::None;
             }
             _ => index,
@@ -1953,7 +1951,7 @@ pub mod tests {
     }
 
     #[test]
-    fn back_deep_in_a_grid_returns_to_its_start_and_ch_pages() {
+    fn back_keeps_the_grid_s_place_and_the_rocker_pages() {
         let mut b = browse();
         b.select(MenuId::Movies, 0.0);
         let (columns, _) = b.grid_layout();
@@ -1965,12 +1963,16 @@ pub mod tests {
         b.press(Button::ChannelDown, 1.2);
         b.press(Button::ChannelUp, 1.3);
         assert_eq!(b.grid().unwrap().index, 1 + page * columns, "CH+ (up arrow) goes back up");
+        let (index, scroll) = (b.grid().unwrap().index, b.grid().unwrap().scroll_y.target());
+        assert!(scroll > 0.0);
         b.press(Button::Back, 2.0);
-        assert_eq!(b.grid().unwrap().index, 0);
-        assert_eq!(b.grid().unwrap().scroll_y.target(), 0.0);
-        assert_eq!(b.area, Area::Content, "the first Back stays in the grid");
-        b.press(Button::Back, 3.0);
-        assert_eq!(b.area, Area::Menu);
+        assert_eq!(b.area, Area::Menu, "Back opens the menu, deep in the grid too");
+        b.press(Button::Right, 3.0);
+        assert_eq!(
+            (b.grid().unwrap().index, b.grid().unwrap().scroll_y.target()),
+            (index, scroll),
+            "the place is kept"
+        );
         // Home: the down arrow three rows down.
         b.select(MenuId::Home, 4.0);
         b.press(Button::ChannelDown, 4.1);

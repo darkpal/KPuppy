@@ -2,8 +2,8 @@
 """Browsing scenario (stages 1 and 2): scrolls the home rows and a category
 grid of a KPuppy Native test build over its control channel and checks the
 focus and scroll positions, dropped frames, poster loading and memory
-growth; then the pointer handing over to the keys, the channel rocker, Back to the
-start of a grid, and a filter with «Reset».
+growth; then the pointer handing over to the keys, the channel rocker, Back
+keeping a grid's place, and a filter with «Reset».
 
     # desktop, with the fake KinoPub server (scenarios/fake_kinopub.py):
     python3 scenarios/fake_kinopub.py --approve-after 1 &
@@ -285,10 +285,21 @@ def run(args):
         s.check("CH− (down arrow) pages the grid down", grid.get("index", 0) - start >= columns, "index {} → {}".format(start, grid.get("index")))
         control.press("ChannelDown", pause=0.3)
         control.press("ChannelDown", pause=0.3)
+        deep = element(s.settle(), "grid")
         control.press("Back", pause=0.3)
-        tree = s.settle()
-        grid = element(tree, "grid")
-        s.check("Back deep in a grid returns to its start", grid.get("index") == 0 and grid.get("scroll_y") == 0 and tree.get("focus") == "grid", "index {}, scroll {}, focus {}".format(grid.get("index"), grid.get("scroll_y"), tree.get("focus")))
+        tree = control.tree()
+        s.check("Back deep in a grid opens the menu", tree.get("focus") == "menu", "focus {}".format(tree.get("focus")))
+        control.press("Right", pause=0.3)
+        grid = element(s.settle(), "grid")
+        s.check("Right returns to the same card", grid.get("index") == deep.get("index") and grid.get("scroll_y") == deep.get("scroll_y"), "index {} → {}".format(deep.get("index"), grid.get("index")))
+        control.press("ChannelUp", pause=0.3)
+        grid = element(s.settle(), "grid")
+        s.check("CH+ (up arrow) pages back up", grid.get("index", 0) < deep.get("index", 0), "index {} → {}".format(deep.get("index"), grid.get("index")))
+        control.screen("movies")
+        for _ in range(12):
+            control.press("ChannelUp", pause=0.15)
+        grid = element(s.settle(), "grid")
+        s.check("CH+ reaches the top row", grid.get("index", 99) < grid.get("columns", 6), "index {}".format(grid.get("index")))
 
         # A filter: quality 4K, then «Reset».
         control.press("Up", pause=0.3)

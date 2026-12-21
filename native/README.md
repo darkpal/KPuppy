@@ -350,8 +350,9 @@ and does not fail a phase (`smoke.py` counts the same way):
 6. moves the pointer onto a card, then checks that Down lands on the card
    under it, Right moves on without the row jumping, and a trembling
    pointer (a few units) leaves the focus where the keys put it;
-7. pages a grid down with the channel rocker's down arrow (CH−) and returns
-   to its start with Back;
+7. pages a grid down with the channel rocker's down arrow (CH−), checks that
+   Back opens the menu and Right returns to the same card, and pages back
+   up with CH+;
 8. sets a filter (4K only) through its list, checks the grid reloads, and
    clears it with «Reset»;
 9. checks the poster textures stay within their budget and, once the
