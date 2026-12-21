@@ -63,6 +63,8 @@ class PlayerRun(Scenario):
         self.real = real
         self.memory = []
         self.tried = set()
+        # The card last opened was checked: rated below 5 on IMDb.
+        self.checked_card = False
 
     # ---- Guards ----
 
@@ -151,6 +153,7 @@ class PlayerRun(Scenario):
         self.press("OK")
         card = self.wait_card()
         allowed = card.get("imdb_below_5") is True
+        self.checked_card = allowed
         self.check(
             section + ": the card opened",
             card.get("loaded") and (allowed or not self.real),
@@ -161,10 +164,18 @@ class PlayerRun(Scenario):
         return card if card.get("loaded") else None
 
     def play_allowed(self):
-        """In the owner's account: the card in front must be a title rated
-        below 5 on IMDb before anything plays."""
-        if self.real and self.card().get("imdb_below_5") is not True:
-            raise Stop("refusing to play: the card is not rated below 5 on IMDb")
+        """In the owner's account: what plays must be a title rated below 5
+        on IMDb: the card in front says so, or the seasons in front belong
+        to the card that said so."""
+        if not self.real:
+            return
+        tree = self.c.tree()
+        if tree["screen"] == "card":
+            ok = element(tree, "card").get("imdb_below_5") is True
+        else:
+            ok = tree["screen"] == "seasons" and tree["stack"][-2:] == ["card", "seasons"] and self.checked_card
+        if not ok:
+            raise Stop("refusing to play: not a title rated below 5 on IMDb")
 
     # ---- Phases ----
 
