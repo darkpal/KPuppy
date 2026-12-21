@@ -69,6 +69,10 @@ done
 # are unstable; check-elf.py verifies the ABI stays soft-float.
 rustflags+=" -C target-feature=-soft-float,+vfp3,+d32,+neon"
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_RUSTFLAGS="${rustflags# }"
+# C code (ring's, under rustls) without the stack protector: on 32-bit ARM
+# its canary is a symbol of the dynamic loader, which would make
+# ld-linux.so.3 a library the binary names (check-elf.py refuses that).
+export CFLAGS_armv7_unknown_linux_gnueabi="-fno-stack-protector"
 commit="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 if ! git diff --quiet HEAD -- . 2>/dev/null; then
   commit="$commit-dirty"
