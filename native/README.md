@@ -498,9 +498,9 @@ Facts the probe and the scenarios found on the OLED55GX3LA (webOS 5.4.1):
   `webpki-roots`). A blocking client is enough: requests run on worker
   threads, never on the render thread. rustls instead of the TV's OpenSSL:
   no dependency on the system's library version, and certificates the
-  app carries. ring is the one piece of C and assembly, compiled without
-  the stack protector (its canary would tie the binary to the dynamic
-  loader on 32-bit ARM).
+  app carries. ring is the one piece of C and assembly, compiled against
+  the sysroot's glibc 2.12 headers and without the stack protector (its
+  canary would tie the binary to the dynamic loader on 32-bit ARM).
 - **[`serde_json`](https://crates.io/crates/serde_json)** reads KinoPub's
   answers leniently (numbers that come as strings, nulls).
 - **[`qrcode`](https://crates.io/crates/qrcode)** (without its image
