@@ -81,7 +81,8 @@ cargo run --release -- --size 1920x1080      # TV-sized window
 ```
 
 On a keyboard, the arrows move the focus, Enter stands in for OK, Escape
-for Back, F1–F4 for the colour buttons and Page Down/Up for CH+/CH−; the
+for Back, F1–F4 for the colour buttons and Page Down/Up for the channel
+rocker's down and up arrows (CH−/CH+); the
 mouse stands in for the Magic Remote's pointer (hover, click, wheel).
 `--frames N` exits after N frames.
 
@@ -349,7 +350,8 @@ and does not fail a phase (`smoke.py` counts the same way):
 6. moves the pointer onto a card, then checks that Down lands on the card
    under it, Right moves on without the row jumping, and a trembling
    pointer (a few units) leaves the focus where the keys put it;
-7. pages a grid with CH+ and returns to its start with Back;
+7. pages a grid down with the channel rocker's down arrow (CH−) and returns
+   to its start with Back;
 8. sets a filter (4K only) through its list, checks the grid reloads, and
    clears it with «Reset»;
 9. checks the poster textures stay within their budget and, once the

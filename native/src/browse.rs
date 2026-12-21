@@ -25,7 +25,8 @@
 //!   the card of the next row nearest on screen (the web app's column memory
 //!   gives the same card when only keys were used), and a card the pointer
 //!   left right of the slot moves without the row jumping;
-//! - CH+ and CH− page: a screen of the grid, three rows of the home screen;
+//! - the channel rocker pages as its arrows point: down (CH−) a screen of
+//!   the grid or three rows of the home screen down, up (CH+) back;
 //! - Back deep in a grid first returns to its start;
 //! - filters with a value stand out, and «Reset» follows them;
 //! - rows show empty cards while they load, and the keys move over them.
@@ -42,16 +43,18 @@ use crate::icons::Icon;
 use crate::input::Button;
 use crate::kinopub::User;
 
-// Side menu (src/styles/sidemenu.css).
+// Side menu (src/styles/sidemenu.css), with items 56 units high instead of
+// the web app's 64, so all fourteen fit on the screen without scrolling (the
+// owner's request, 21 December; the web app's list scrolls).
 pub const MENU_W: f32 = 80.0;
 pub const MENU_W_OPEN: f32 = 260.0;
 pub const MENU_PAD: f32 = 20.0;
 pub const MENU_LIST_TOP: f32 = 84.0;
-pub const MENU_ITEM_H: f32 = 64.0;
+pub const MENU_ITEM_H: f32 = 56.0;
 pub const MENU_ITEM_GAP: f32 = 4.0;
 pub const MENU_SEPARATOR: f32 = 21.0;
 /// Top of the bottom block (border, padding and the profile item).
-pub const MENU_BOTTOM_H: f32 = 81.0;
+pub const MENU_BOTTOM_H: f32 = 1.0 + 8.0 + 8.0 + MENU_ITEM_H;
 
 // Home rows (src/styles/main.css; measured on the web app's screenshots).
 pub const ROW_LEFT: f32 = MENU_W + 48.0;
@@ -1162,8 +1165,9 @@ impl Browse {
                 let target = match b {
                     Button::Up => at.checked_sub(1),
                     Button::Down => Some(at + 1),
-                    // CH+ pages down, CH− up.
-                    Button::ChannelUp => Some((at + HOME_PAGE_ROWS).min(shown.len().saturating_sub(1))),
+                    // The channel rocker pages: its down arrow (CH−) down,
+                    // its up arrow (CH+) up, as the arrows point.
+                    Button::ChannelDown => Some((at + HOME_PAGE_ROWS).min(shown.len().saturating_sub(1))),
                     _ => Some(at.saturating_sub(HOME_PAGE_ROWS)),
                 };
                 if let Some(&row) = target.and_then(|t| shown.get(t)).filter(|&&r| r != self.home.row) {
@@ -1313,12 +1317,13 @@ impl Browse {
                 self.grids[s].pending_down = true;
                 return Outcome::None;
             }
-            // CH+ pages down, CH− up; the column stays.
-            Button::ChannelUp => {
+            // The channel rocker's down arrow (CH−) pages down, its up
+            // arrow (CH+) up; the column stays.
+            Button::ChannelDown => {
                 let to = index + page;
                 if to < count { to } else { (count - 1) / columns * columns + index % columns }.min(count - 1)
             }
-            Button::ChannelDown => index.saturating_sub(page).max(index % columns),
+            Button::ChannelUp => index.saturating_sub(page).max(index % columns),
             Button::Ok => return Outcome::Open(data.items[index].id),
             Button::Back => {
                 // Deep in the grid, Back first returns to its start.
@@ -1378,8 +1383,8 @@ impl Browse {
         match b {
             Button::Up => d.focus = d.focus.saturating_sub(1),
             Button::Down => d.focus = (d.focus + 1).min(count.saturating_sub(1)),
-            Button::ChannelUp => d.focus = (d.focus + rows).min(count.saturating_sub(1)),
-            Button::ChannelDown => d.focus = d.focus.saturating_sub(rows),
+            Button::ChannelDown => d.focus = (d.focus + rows).min(count.saturating_sub(1)),
+            Button::ChannelUp => d.focus = d.focus.saturating_sub(rows),
             Button::Back => {
                 self.grids[s].dropdown = None;
                 return;
@@ -1764,10 +1769,11 @@ pub mod tests {
         assert_eq!(b.grid_cell(grid, 1, 0.0).0, 405.0);
         assert_eq!(b.grid_cell(grid, 6, 0.0).1, 183.0 + 460.0);
         // Menu: items 68 px apart, separators after History and Live TV.
-        assert_eq!(menu_item_offset(1), 68.0);
-        assert_eq!(menu_item_offset(3), 3.0 * 68.0 + 21.0);
-        assert_eq!(MENU_LIST_TOP + menu_item_offset(0) + 32.0, 116.0);
-        assert_eq!(menu_profile_top(1080.0), 996.0);
+        assert_eq!(menu_item_offset(1), 60.0);
+        assert_eq!(menu_item_offset(3), 3.0 * 60.0 + 21.0);
+        assert_eq!(menu_profile_top(1080.0), 1004.0);
+        // All fourteen items fit above the profile without scrolling.
+        assert!(MENU_LIST_TOP + menu_list_height() <= menu_list_bottom(1080.0), "{}", menu_list_height());
         assert_eq!(MenuId::Movies.label(Lang::Ru), "Фильмы");
         assert_eq!(MenuId::Movies.label(Lang::Uk), "Фільми");
     }
@@ -1912,7 +1918,7 @@ pub mod tests {
         assert_eq!(MenuId::ALL[b.menu.focus], MenuId::Profile);
         b.press(Button::Up, 9.0);
         assert_eq!(MenuId::ALL[b.menu.focus], MenuId::Settings);
-        assert!(b.menu.scroll.target() > 0.0);
+        assert_eq!(b.menu.scroll.target(), 0.0, "the whole menu fits: nothing scrolls");
     }
 
     #[test]
@@ -1954,21 +1960,23 @@ pub mod tests {
         let page = b.grid_page_rows();
         assert_eq!(page, 2, "a screen is about two rows of grid cards");
         b.press(Button::Right, 1.0);
-        b.press(Button::ChannelUp, 1.1);
-        assert_eq!(b.grid().unwrap().index, 1 + page * columns, "CH+ goes a screen down, same column");
-        b.press(Button::ChannelUp, 1.2);
-        b.press(Button::ChannelDown, 1.3);
-        assert_eq!(b.grid().unwrap().index, 1 + page * columns);
+        b.press(Button::ChannelDown, 1.1);
+        assert_eq!(b.grid().unwrap().index, 1 + page * columns, "CH− (down arrow) goes a screen down, same column");
+        b.press(Button::ChannelDown, 1.2);
+        b.press(Button::ChannelUp, 1.3);
+        assert_eq!(b.grid().unwrap().index, 1 + page * columns, "CH+ (up arrow) goes back up");
         b.press(Button::Back, 2.0);
         assert_eq!(b.grid().unwrap().index, 0);
         assert_eq!(b.grid().unwrap().scroll_y.target(), 0.0);
         assert_eq!(b.area, Area::Content, "the first Back stays in the grid");
         b.press(Button::Back, 3.0);
         assert_eq!(b.area, Area::Menu);
-        // Home: CH+ three rows down.
+        // Home: the down arrow three rows down.
         b.select(MenuId::Home, 4.0);
-        b.press(Button::ChannelUp, 4.1);
+        b.press(Button::ChannelDown, 4.1);
         assert_eq!(b.home.row, 3);
+        b.press(Button::ChannelUp, 4.2);
+        assert_eq!(b.home.row, 0);
     }
 
     #[test]
@@ -2077,7 +2085,7 @@ pub mod tests {
         assert_eq!(b.area, Area::Content, "hovering the menu does not open it");
         b.click(40.0, MENU_LIST_TOP + menu_item_offset(3) + 30.0, 5.0);
         assert_eq!(b.menu.selected, MenuId::Movies);
-        assert_eq!(b.hit(40.0, 1000.0, 5.0), Some(Target::MenuItem(MenuId::ALL.len() - 1)));
+        assert_eq!(b.hit(40.0, 1010.0, 5.0), Some(Target::MenuItem(MenuId::ALL.len() - 1)));
         let grid = b.grid().unwrap();
         let (gx, gy) = b.grid_cell(grid, 7, 5.0);
         assert_eq!(b.hit(gx + 5.0, gy + 5.0, 5.0), Some(Target::GridCard(7)));
@@ -2092,7 +2100,7 @@ pub mod tests {
         assert_eq!(b.home.scroll_y.target(), 0.0, "clamped at the top");
         assert_eq!((b.home.row, b.home.col), (0, 0));
         b.wheel(40.0, -5, 2.0);
-        assert!(b.menu.scroll.target() > 0.0);
+        assert_eq!(b.menu.scroll.target(), 0.0, "the menu fits: the wheel has nothing to scroll");
         b.select(MenuId::Docs, 3.0);
         b.wheel(800.0, -1, 4.0);
         assert_eq!(b.grid().unwrap().scroll_y.target(), 100.0);

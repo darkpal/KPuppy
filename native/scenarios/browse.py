@@ -2,7 +2,7 @@
 """Browsing scenario (stages 1 and 2): scrolls the home rows and a category
 grid of a KPuppy Native test build over its control channel and checks the
 focus and scroll positions, dropped frames, poster loading and memory
-growth; then the pointer handing over to the keys, CH+/CH−, Back to the
+growth; then the pointer handing over to the keys, the channel rocker, Back to the
 start of a grid, and a filter with «Reset».
 
     # desktop, with the fake KinoPub server (scenarios/fake_kinopub.py):
@@ -280,11 +280,11 @@ def run(args):
         grid = element(s.settle(), "grid")
         start = grid.get("index", 0)
         columns = grid.get("columns", 6)
-        control.press("ChannelUp", pause=0.3)
+        control.press("ChannelDown", pause=0.3)
         grid = element(s.settle(), "grid")
-        s.check("CH+ pages the grid down", grid.get("index", 0) - start >= columns, "index {} → {}".format(start, grid.get("index")))
-        control.press("ChannelUp", pause=0.3)
-        control.press("ChannelUp", pause=0.3)
+        s.check("CH− (down arrow) pages the grid down", grid.get("index", 0) - start >= columns, "index {} → {}".format(start, grid.get("index")))
+        control.press("ChannelDown", pause=0.3)
+        control.press("ChannelDown", pause=0.3)
         control.press("Back", pause=0.3)
         tree = s.settle()
         grid = element(tree, "grid")

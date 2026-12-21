@@ -80,7 +80,9 @@ pub enum Button {
     Green,
     Yellow,
     Blue,
-    /// CH+ and CH− (webOS scancodes 480 and 481): page down and up.
+    /// The channel rocker (webOS scancodes 480 and 481): CH+, its up arrow,
+    /// pages up; CH−, its down arrow, pages down. Page Up and Page Down on a
+    /// keyboard.
     ChannelUp,
     ChannelDown,
 }
@@ -142,8 +144,8 @@ pub fn classify(scancode: i32, keycode: i32) -> Option<Button> {
         SC_WEBOS_GREEN | SC_F2 => Button::Green,
         SC_WEBOS_YELLOW | SC_F3 => Button::Yellow,
         SC_WEBOS_BLUE | SC_F4 => Button::Blue,
-        SC_WEBOS_CH_UP | SC_PAGEDOWN => Button::ChannelUp,
-        SC_WEBOS_CH_DOWN | SC_PAGEUP => Button::ChannelDown,
+        SC_WEBOS_CH_UP | SC_PAGEUP => Button::ChannelUp,
+        SC_WEBOS_CH_DOWN | SC_PAGEDOWN => Button::ChannelDown,
         _ => match keycode {
             SDLK_AC_BACK | SDLK_ESCAPE => Button::Back,
             _ => return None,

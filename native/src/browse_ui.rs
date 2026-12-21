@@ -826,7 +826,7 @@ fn menu_item(p: &mut Painter, b: &Browse, i: usize, y: f32, w: f32, open: bool) 
         p.rect(0.0, y, 3.0, MENU_ITEM_H, RED);
     }
     let color = if focused || selected { WHITE } else { MENU_ICON };
-    p.icon(id.icon(), 3.0 + 16.0 + 6.0, y + 8.0 + 6.0, 36.0, color);
+    p.icon(id.icon(), 3.0 + 16.0 + 6.0, y + (MENU_ITEM_H - 36.0) / 2.0, 36.0, color);
     if open {
         let x = 3.0 + 16.0 + 48.0 + 16.0;
         p.text_box(REGULAR, 18.0, MENU_ITEM_H, x, y, id.label(p.lang), WHITE, w - x - 8.0);
