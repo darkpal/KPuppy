@@ -119,6 +119,9 @@ pub struct Gfx {
     bound: glow::Texture,
     /// The next frame's buffer was cleared by [`Gfx::acquire`].
     cleared: bool,
+    /// Clear to transparent instead of the background colour, so the TV's
+    /// video plane under the window shows (player research).
+    pub transparent: bool,
     /// The scissor rectangle in effect.
     clip: Option<(i32, i32, i32, i32)>,
     /// Draw calls issued in the current frame.
@@ -200,6 +203,7 @@ impl Gfx {
                 white_uv: (half, half),
                 bound: atlas,
                 cleared: false,
+                transparent: false,
                 clip: None,
                 draw_calls: 0,
                 quads: 0,
@@ -220,11 +224,18 @@ impl Gfx {
         unsafe {
             gl.viewport(0, 0, width, height);
             gl.disable(glow::SCISSOR_TEST);
-            let [r, g, b, _] = clear.0;
-            gl.clear_color(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT);
+            self.clear_to(clear);
         }
         self.cleared = true;
+    }
+
+    fn clear_to(&self, clear: Color) {
+        let [r, g, b, _] = if self.transparent { [0, 0, 0, 0] } else { clear.0 };
+        let a = if self.transparent { 0.0 } else { 1.0 };
+        unsafe {
+            self.gl.clear_color(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a);
+            self.gl.clear(glow::COLOR_BUFFER_BIT);
+        }
     }
 
     /// Starts drawing a frame, clearing it unless [`Gfx::acquire`] did.
@@ -247,9 +258,7 @@ impl Gfx {
             // translucent UI plane.
             gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             if !self.cleared {
-                let [r, g, b, _] = clear.0;
-                gl.clear_color(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0);
-                gl.clear(glow::COLOR_BUFFER_BIT);
+                self.clear_to(clear);
             }
             gl.use_program(Some(self.program));
             gl.uniform_2_f32(self.u_screen.as_ref(), self.screen.0, self.screen.1);

@@ -118,6 +118,23 @@ impl Screen<'_> {
     }
 }
 
+/// The player research's panel over the video (test builds, stage 3).
+pub fn draw_video_probe(sc: &mut Screen, lines: &[String]) {
+    let bw = sc.base_width();
+    let line_h = 34.0;
+    let h = 28.0 + line_h * lines.len() as f32;
+    let top = 1080.0 - 48.0 - h;
+    sc.rect(48.0, top, bw - 96.0, h, Color([0, 0, 0, 200]));
+    for (i, line) in lines.iter().enumerate() {
+        let (font, color) = match i {
+            0 => (MEDIUM, WHITE),
+            _ if line.starts_with("Ошибка") => (REGULAR, ERROR),
+            _ => (REGULAR, SECONDARY),
+        };
+        sc.label(font, 23.0, 72.0, top + 40.0 + line_h * i as f32, line, color, bw - 144.0);
+    }
+}
+
 fn button_code(app: &App, b: Button) -> Option<String> {
     app.seen.find(b).map(|k| match k.scancode {
         crate::input::SC_POINTER_CLICK => "щелчок колесом".to_owned(),

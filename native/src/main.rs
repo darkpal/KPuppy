@@ -32,6 +32,8 @@ mod session;
 mod stats;
 mod text;
 mod ui;
+#[cfg(feature = "test-channel")]
+mod video_probe;
 
 use std::ffi::{CStr, c_void};
 use std::path::{Path, PathBuf};
@@ -864,11 +866,21 @@ fn main() {
             images_text_at = now;
             view.images = images_lines(&images);
         }
+        // Player research (test builds): the window turns transparent so the
+        // TV's video plane shows, with a panel of what the probe sees.
+        #[cfg(feature = "test-channel")]
+        let video_lines = test_build::video_lines(&control);
+        #[cfg(not(feature = "test-channel"))]
+        let video_lines: Option<Vec<String>> = None;
+        gfx.transparent = video_lines.is_some();
         let t_begin = Instant::now();
         gfx.begin(draw_w, draw_h, ui::BG);
         images.begin_frame(now);
         let t_begun = Instant::now();
-        if matches!(app.top(), Screen::Browse | Screen::Auth) {
+        if let Some(lines) = &video_lines {
+            let mut screen = ui::Screen { gfx: &mut gfx, text: &mut text, s: scale, width: draw_w as f32 };
+            ui::draw_video_probe(&mut screen, lines);
+        } else if matches!(app.top(), Screen::Browse | Screen::Auth) {
             let mut painter = browse_ui::Painter {
                 gfx: &mut gfx,
                 text: &mut text,
@@ -893,7 +905,7 @@ fn main() {
                 hud.draw(&mut painter, &app.stats, base, top);
             }
         }
-        {
+        if video_lines.is_none() {
             let mut screen = ui::Screen { gfx: &mut gfx, text: &mut text, s: scale, width: draw_w as f32 };
             ui::draw(&mut screen, &app, &view, now, cursor_px);
         }
@@ -1084,6 +1096,9 @@ mod test_build {
     pub struct Channel {
         control: Control,
         last: String,
+        /// Player research (stage 3) and the last stage journaled for it.
+        video: Option<crate::video_probe::Probe>,
+        video_noted: String,
     }
 
     /// Starts listening with a fresh code. The code is shown on screen and
@@ -1101,7 +1116,8 @@ mod test_build {
             }
             app.navigation_log = open_navigation_log(dir);
         }
-        let mut channel = Channel { control: Control::start(code), last: String::new() };
+        let mut channel =
+            Channel { control: Control::start(code), last: String::new(), video: None, video_noted: String::new() };
         channel.note_status(app);
         channel
     }
@@ -1143,6 +1159,41 @@ mod test_build {
             crate::probe::unix_now()
         );
         Some(file)
+    }
+
+    /// Lines for the panel over the video while the player research runs.
+    pub fn video_lines(channel: &Channel) -> Option<Vec<String>> {
+        channel.video.as_ref().map(|p| p.lines())
+    }
+
+    /// Journals the research's stage, decoder and error once each changes;
+    /// stream addresses never go in.
+    fn note_video(channel: &mut Channel, app: &mut App) {
+        let Some(probe) = &channel.video else { return };
+        let s = probe.state();
+        let mut note = format!("video probe {}: {}", s.method, s.stage);
+        if let Some(d) = &s.video_decoder {
+            let kind = match s.hardware {
+                Some(true) => "hardware",
+                Some(false) => "software",
+                None => "unknown",
+            };
+            note.push_str(&format!("; video decoder {d} ({kind})"));
+        }
+        if let Some(sink) = &s.video_sink {
+            note.push_str(&format!("; sink {sink}"));
+        }
+        if let Some(e) = &s.error {
+            note.push_str(&format!("; error {}", crate::video_probe::without_urls(e)));
+        }
+        if note != channel.video_noted {
+            app.journal.log(uptime_ms(), "play", &note);
+            if let Some(lib) = s.library.as_ref().filter(|_| s.stage == "playing" || s.stage == "failed") {
+                let elements = s.elements.join(" ");
+                app.journal.log(uptime_ms(), "play", &format!("video probe {}: {lib}; elements {elements}", s.method));
+            }
+            channel.video_noted = note;
+        }
     }
 
     pub fn banner(channel: &Channel) -> String {
@@ -1451,6 +1502,7 @@ mod test_build {
         now: f64,
     ) -> Vec<Sender<Reply>> {
         channel.note_status(app);
+        note_video(channel, app);
         let mut snapshots = Vec::new();
         for request in channel.control.poll() {
             let answer = match request.command {
@@ -1475,7 +1527,31 @@ mod test_build {
                 }
                 Command::Stats => stats(app, view, images, now),
                 Command::Tree => tree(app, view),
-                Command::Player => "{\"ok\":true,\"player\":null,\"note\":\"no player before stage 3\"}".to_owned(),
+                Command::Player => match &channel.video {
+                    Some(probe) => format!(
+                        "{{\"ok\":true,\"player\":{}}}",
+                        serde_json::to_string(&probe.state()).unwrap_or_else(|_| "null".into())
+                    ),
+                    None => "{\"ok\":true,\"player\":null}".to_owned(),
+                },
+                Command::Play(None) => {
+                    if channel.video.take().is_some() {
+                        app.journal.log(uptime_ms(), "play", "video probe stopped");
+                    }
+                    channel.video_noted.clear();
+                    "{\"ok\":true}".to_owned()
+                }
+                Command::Play(Some((way, address))) => {
+                    channel.video = None;
+                    channel.video_noted.clear();
+                    match crate::video_probe::Probe::start(&way, &address) {
+                        Ok(probe) => {
+                            channel.video = Some(probe);
+                            "{\"ok\":true}".to_owned()
+                        }
+                        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                    }
+                }
                 Command::Pointer(x, y) => {
                     app.pointer_to(x, y, now);
                     format!("{{\"ok\":true,\"pointer_active\":{}}}", app.browse.pointer_active)

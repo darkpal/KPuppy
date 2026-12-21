@@ -70,12 +70,28 @@ pub enum Command {
     Click,
     /// Wheel notches where the pointer is; positive scrolls the content up.
     Wheel(i32),
+    /// Player research (stage 3): plays an address one way
+    /// (`PLAY gst https://…`), or stops (`PLAY stop`).
+    Play(Option<(String, String)>),
 }
 
 /// Parses one command line, e.g. `PRESS Up` or `SCREEN diagnostics`.
 pub fn parse_command(line: &str) -> Result<Command, String> {
     let mut words = line.split_whitespace();
     let verb = words.next().unwrap_or("").to_ascii_uppercase();
+    if verb == "PLAY" {
+        let way = words.next().ok_or("PLAY needs a way (gst) and an address, or stop")?.to_ascii_lowercase();
+        let address = words.next().map(str::to_owned);
+        if words.next().is_some() {
+            return Err("too many arguments".into());
+        }
+        return match (way.as_str(), address) {
+            ("stop", None) => Ok(Command::Play(None)),
+            ("stop", Some(_)) => Err("PLAY stop takes nothing more".into()),
+            (_, Some(address)) => Ok(Command::Play(Some((way, address)))),
+            (_, None) => Err(format!("PLAY {way} needs an address")),
+        };
+    }
     let arg = words.next();
     if words.next().is_some() {
         return Err("too many arguments".into());
