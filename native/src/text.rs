@@ -76,6 +76,8 @@ pub struct Text {
     /// Set when a glyph did not fit in the atlas.
     pub atlas_full: bool,
     pub rasterized: usize,
+    /// Layouts built because the cache had none (for frame-time notes).
+    pub layouts_built: usize,
 }
 
 impl Text {
@@ -98,6 +100,7 @@ impl Text {
             frame: 0,
             atlas_full: false,
             rasterized: 0,
+            layouts_built: 0,
         })
     }
 
@@ -358,6 +361,7 @@ impl Text {
             Self::emit(gfx, layout, x, baseline, color);
             return layout.width;
         }
+        self.layouts_built += 1;
         let fitted = self.fit(style, text, max_width);
         let (layout, complete) = self.layout(gfx, style, &fitted);
         Self::emit(gfx, &layout, x, baseline, color);

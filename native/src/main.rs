@@ -594,21 +594,26 @@ fn main() {
     let test_crash_frame: u64 =
         std::env::var("KPUPPY_TEST_CRASH_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
 
-    // Until the presentation rate is measured, warn about frames slower than
-    // four intervals at the reported rate, but at most 60 Hz.
+    // Slow frames go to the journal with where the time went: more than 1.5
+    // presentation intervals once the rate is measured, before that more
+    // than four intervals at the reported rate (at most 60 Hz).
     let fallback_ms = 1000.0 / refresh_hz.min(60.0);
+    let mut slow_detail = String::new();
     let mut last_frame_end = Instant::now();
     #[cfg(feature = "test-channel")]
     let mut snapshot_replies: Vec<std::sync::mpsc::Sender<control::Reply>> = Vec::new();
     let (mut slow_pending, mut slow_worst, mut slow_logged_at) = (0u32, 0.0f32, 0.0f64);
     loop {
         let now = start.elapsed().as_secs_f64();
+        let (journal_before, layouts_before, glyphs_before) = (app.journal.total, text.layouts_built, text.rasterized);
+        let mut events = 0u32;
         while let Some(event) = sdl.poll_event() {
             if let Some(layout) = sdl.take_key_layout_switch() {
                 let line = format!("key events have the {} layout; switched to it", layout.name());
                 app.journal.log(uptime_ms(), "warn", &line);
             }
             app.handle(&event, now, &sdl);
+            events += 1;
         }
         app.update(now);
         if app.exit.is_some() {
@@ -635,6 +640,7 @@ fn main() {
             continue;
         }
 
+        let t_input = Instant::now();
         view.system[window_line_index] =
             format!("Window {win_w}×{win_h} · drawable {draw_w}×{draw_h} · UI scale {scale:.2}");
         let cursor_px = app.cursor.map(|(x, y)| {
@@ -647,14 +653,18 @@ fn main() {
         }
         gfx.end();
         text.end_frame();
+        #[cfg_attr(not(feature = "test-channel"), allow(unused_mut))]
+        let mut frame_notes: Vec<&str> = Vec::new();
         #[cfg(feature = "test-channel")]
         if !snapshot_replies.is_empty() {
+            frame_notes.push("snapshot");
             let rgba = gfx.read_pixels(draw_w, draw_h);
             for reply in snapshot_replies.drain(..) {
                 let pixels = control::Reply::Pixels { width: draw_w as u32, height: draw_h as u32, rgba: rgba.clone() };
                 let _ = reply.send(pixels);
             }
         }
+        let t_draw = Instant::now();
         sdl.gl_swap_window(window);
         view.frames += 1;
 
@@ -679,15 +689,31 @@ fn main() {
             app.journal.log(uptime_ms(), "info", &line);
             view.system[startup_line_index] = line;
         }
-        // Slow frames go to the journal, at most one line every 2 seconds.
+        // Slow frames go to the journal, at most one line every 2 seconds,
+        // with the worst one's breakdown.
         let frame = end.duration_since(last_frame_end);
         let frame_ms = frame.as_secs_f32() * 1000.0;
-        if view.frames > 1 && frame_ms > app.stats.presented_ms().unwrap_or(fallback_ms) * 4.0 {
+        let threshold = app.stats.presented_ms().map_or(fallback_ms * 4.0, |ms| ms * 1.5);
+        if view.frames > 1 && frame_ms > threshold {
             slow_pending += 1;
-            slow_worst = slow_worst.max(frame_ms);
+            if frame_ms > slow_worst {
+                slow_worst = frame_ms;
+                let part = |a: Instant, b: Instant| b.duration_since(a).as_secs_f32() * 1000.0;
+                slow_detail = format!(
+                    "events {:.0} · draw {:.0} · swap {:.0} ms; {}; {events} events, {} journal lines, {} layouts, {} glyphs{}",
+                    part(last_frame_end, t_input),
+                    part(t_input, t_draw),
+                    part(t_draw, end),
+                    app.top().name(),
+                    app.journal.total - journal_before,
+                    text.layouts_built - layouts_before,
+                    text.rasterized - glyphs_before,
+                    frame_notes.iter().map(|n| format!("; {n}")).collect::<String>()
+                );
+            }
         }
         if slow_pending > 0 && now - slow_logged_at >= 2.0 {
-            let line = format!("{slow_pending} slow frame(s), worst {slow_worst:.0} ms");
+            let line = format!("{slow_pending} slow frame(s), worst {slow_worst:.0} ms ({slow_detail})");
             app.journal.log(uptime_ms(), "warn", &line);
             (slow_pending, slow_worst, slow_logged_at) = (0, 0.0, now);
         }
@@ -714,6 +740,10 @@ fn main() {
         }
     }
 
+    if slow_pending > 0 {
+        let line = format!("{slow_pending} slow frame(s), worst {slow_worst:.0} ms ({slow_detail})");
+        app.journal.log(uptime_ms(), "warn", &line);
+    }
     let reason = app.exit.clone().unwrap_or_default();
     let summary = format!("exit: {reason} after {} frames, {} slow", view.frames, app.stats.long_frames);
     app.journal.log(uptime_ms(), "info", &summary);

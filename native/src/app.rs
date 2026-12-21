@@ -36,7 +36,7 @@ pub enum Screen {
 }
 
 impl Screen {
-    fn name(&self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             Screen::Probe => "probe",
             Screen::Diagnostics => "diagnostics",
