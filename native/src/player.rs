@@ -56,6 +56,11 @@ pub trait Stream {
     /// Starts unloading; the window stays until `released`.
     fn unload(&mut self);
     fn released(&mut self) -> bool;
+    /// The media server's first answers and events, addresses taken out
+    /// (the control channel's PLAYER, for finding why a stream stalls).
+    fn raw(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 impl Stream for crate::media::Media {
@@ -79,6 +84,9 @@ impl Stream for crate::media::Media {
     }
     fn released(&mut self) -> bool {
         crate::media::Media::released(self)
+    }
+    fn raw(&self) -> Vec<String> {
+        self.raw.clone()
     }
 }
 
@@ -1510,7 +1518,8 @@ impl Player {
             "{{\"phase\":\"{phase}\",\"position\":{:.1},\"duration\":{:.1},\"buffered\":{:.1},\"buffering\":{},\"controls\":{},\"panel\":\"{panel}\",\
              \"stream\":\"{}\",\"qualities\":{},\"quality\":{},\"audios\":{},\"audio\":{},\"tracks\":{},\"subtitles\":{},\"subtitle\":{},\"cues\":{},\
              \"series\":{},\"season\":{},\"video\":{},\"has_previous\":{},\"has_next\":{},\"resume_prompt\":{},\"next_card\":{},\"pause_screen\":{},\
-             \"hold\":{},\"info\":{},\"start\":{},\"marks_waiting\":{},\"video_width\":{},\"video_height\":{},\"trailer\":{},\"windowed\":{}}}",
+             \"hold\":{},\"info\":{},\"start\":{},\"marks_waiting\":{},\"video_width\":{},\"video_height\":{},\"trailer\":{},\"windowed\":{},\
+             \"events\":{}}}",
             self.time(now),
             self.duration,
             self.buffered,
@@ -1541,7 +1550,8 @@ impl Player {
             self.video_info.as_ref().map_or(0, |v| v.width),
             self.video_info.as_ref().map_or(0, |v| v.height),
             self.trailer.is_some(),
-            self.window.is_some()
+            self.window.is_some(),
+            serde_json::to_string(&self.stream.as_ref().map(|s| s.raw()).unwrap_or_default()).unwrap_or_default()
         )
     }
 }
@@ -1957,5 +1967,17 @@ mod tests {
         p.press(Button::Back, false, &mut store, &open, 1.0);
         assert!(p.wanted.is_empty(), "no marktime for a trailer");
         assert_eq!(stream_kind("https://t/x.mp4"), "file");
+    }
+
+    #[test]
+    fn the_control_channel_s_state_is_json_with_the_server_s_events() {
+        let mut store = Store::open(None);
+        let mut p = Player::trailer("https://t/live.m3u8".into(), "T".into(), 0.0, &store);
+        let open = opener();
+        p.attach("w", &open, 0.0);
+        p.update(&mut store, &open, 0.0);
+        let state: serde_json::Value = serde_json::from_str(&p.state_json(0.5)).unwrap();
+        assert_eq!(state["phase"], "playing");
+        assert_eq!(state["events"], serde_json::json!([]), "the simulated stream has none");
     }
 }

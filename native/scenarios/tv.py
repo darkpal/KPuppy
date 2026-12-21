@@ -21,6 +21,8 @@ import shlex
 import subprocess
 
 APP_ID = "com.kpuppy.native"
+# The TV's «Photo & Video» app: the player «Native (webOS)» hands streams to.
+TV_PLAYER = "com.webos.app.photovideo"
 # Files the app writes in its own data folder (native/src/journal.rs,
 # native/src/main.rs); nothing else may be read.
 APP_FILES = ("control-code", "journal.log", "journal.prev.log", "session", "last-report.json")
@@ -89,6 +91,13 @@ class TV:
 
     def close(self):
         return self._luna("luna://com.webos.applicationManager/closeByAppId")
+
+    def close_tv_player(self):
+        """Closes the TV's own player, which «Native (webOS)» in the app's
+        settings opens (pages.py --parts tvplayer, with the owner's leave):
+        that app only."""
+        message = '{"id":"%s"}' % TV_PLAYER
+        return self._ssh("luna-send -n 1 luna://com.webos.applicationManager/closeByAppId {} </dev/null".format(shlex.quote(message)))
 
     def remove(self):
         """Not verified on the TV yet."""

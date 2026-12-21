@@ -13,12 +13,20 @@ TV's own keyboard for voice input (proposal 16).
     # removed, created, changed or played
     python3 scenarios/pages.py ... --kinopub real
 
+    # … and, only with the owner's leave, one live channel (by its place
+    # on the page) watched for a while: how far the media server gets,
+    # each second; no names, no addresses
+    python3 scenarios/pages.py ... --kinopub real --parts live --play-live 0
+
     # desktop: KPUPPY_FAKE=1 cargo run --release --features test-channel
     python3 scenarios/pages.py --host 127.0.0.1 \\
         --code-file ~/.local/share/KPuppy/native/control-code --kinopub fake
 
 --parts picks some of: watching, history, bookmarks, collections, search,
-settings, live, voice (all by default). The same guards as player.py: no
+settings, live, voice (all by default), and tvplayer — only when named,
+with the owner's leave: «Native (webOS)» in the settings hands a made-up
+film to the TV's «Photo & Video» app, which is closed after. The same
+guards as player.py: no
 other app in front, 500 MB free to start, a stop below 300 MB. Snapshots,
 the TV's screen pictures and summary.json (no titles, no search words)
 stay on the computer that runs it. Exit status: 0 if every check passed, 1
@@ -36,9 +44,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from kpuppy_control import PORT, ControlError  # noqa: E402
 from player import FREE_TO_USE, START_FREE_MB, STOP_FREE_MB, Stop, element, pair  # noqa: E402
 from smoke import Scenario  # noqa: E402
-from tv import APP_ID, TV  # noqa: E402
+from tv import APP_ID, TV, TV_PLAYER  # noqa: E402
 
-PARTS = ("watching", "history", "bookmarks", "collections", "search", "settings", "live", "voice")
+PARTS = ("watching", "history", "bookmarks", "collections", "search", "settings", "live", "voice", "tvplayer")
+# tvplayer opens another app: only when asked for by name.
+DEFAULT_PARTS = PARTS[:-1]
 
 
 class PagesRun(Scenario):
@@ -48,6 +58,10 @@ class PagesRun(Scenario):
         self.real = real
         self.app_dir = app_dir
         self.memory = []
+        # --play-live: a channel's place, and for how long.
+        self.play_live = None
+        self.live_seconds = 60.0
+        self.extra = {}
 
     def guard(self, where):
         if not self.tv:
@@ -300,7 +314,11 @@ class PagesRun(Scenario):
         e = self.open("livetv", "livetv", lambda e: not e.get("loading", True))
         self.check("live TV: channels", e.get("channels", 0) > 0 and not e.get("failed"), "{}".format(e.get("channels")))
         self.snapshot("livetv", self.info)
-        if self.real or not e.get("channels"):
+        if self.real:
+            if self.play_live is not None and e.get("channels"):
+                self.watch_channel(self.play_live, self.live_seconds)
+            return
+        if not e.get("channels"):
             return
         # The made-up channels: a film as a channel (third), then the
         # test live stream (first).
@@ -327,6 +345,125 @@ class PagesRun(Scenario):
         if self.c.tree().get("screen") == "player":
             self.press("Back", pause=0.5)
         self.check("live TV: Back returns to the channels", self.c.tree().get("focus") == "livetv")
+
+    def watch_channel(self, index, seconds):
+        """One channel of the owner's account (his leave): the player's
+        phase, position and buffer each second, and the media server's
+        first events (addresses taken out). Nothing names the channel."""
+        self.guard("before the channel")
+        e = self.page("livetv")
+        self.press("Left" if e.get("index", 0) > index else "Right", times=abs(e.get("index", 0) - index))
+        e = self.page("livetv")
+        self.check("live TV: the channel's place", e.get("index") == index, "index {}".format(e.get("index")))
+        t0 = time.monotonic()
+        self.press("Ok", pause=0.2)
+        samples = []
+        started = None
+        pictured = False
+        p = {}
+        while time.monotonic() - t0 < seconds:
+            p = self.c.player().get("player") or {}
+            t = round(time.monotonic() - t0, 1)
+            samples.append({
+                "t": t,
+                "phase": p.get("phase"),
+                "position": p.get("position"),
+                "buffered": p.get("buffered"),
+                "buffering": p.get("buffering"),
+                "video": "{}x{}".format(p.get("video_width"), p.get("video_height")),
+            })
+            if p.get("phase") == "playing" and started is None:
+                started = t
+            if not p or str(p.get("phase", "")).startswith("failed"):
+                break
+            if not pictured and ((started is not None and t - started >= 8) or (started is None and t >= 25)):
+                self.picture("live-channel")
+                pictured = True
+                self.guard("live channel")
+            if started is None and t >= 30:
+                break
+            time.sleep(1.0)
+        playing = [x for x in samples if x["phase"] == "playing"]
+        moved = (playing[-1]["position"] or 0) - (playing[0]["position"] or 0) if len(playing) > 1 else 0
+        span = playing[-1]["t"] - playing[0]["t"] if len(playing) > 1 else 0
+        self.extra["live"] = {"index": index, "started_s": started, "samples": samples, "events": p.get("events")}
+        last = samples[-1]["t"] if samples else 0
+        self.check(
+            "live TV: the channel plays",
+            started is not None,
+            "playing from {} s".format(started) if started is not None else "phase {} after {:.0f} s".format(p.get("phase"), last),
+        )
+        if started is not None:
+            self.check("live TV: and goes on", span > 5 and moved >= span * 0.5, "{:.0f} s of picture in {:.0f} s".format(moved, span))
+        self.press("Back", pause=0.5)
+        if self.c.tree().get("screen") == "player":
+            self.press("Back", pause=0.5)
+        self.check("live TV: Back returns to the channels", self.c.tree().get("focus") == "livetv")
+
+    def tvplayer(self):
+        """«Native (webOS)» hands a made-up film to the TV's «Photo & Video»
+        app, as the web app does (launchNativePlayer); it is closed after,
+        the app comes back and the built-in player is chosen again."""
+        if self.real or not self.tv:
+            return
+        self.open("settings", "settings", lambda e: not e.get("loading", True))
+        before = self.row_value("player")
+        self.press("Right")
+        self.press("Down")
+        self.check("TV player: the player's row", self.page("settings").get("focus") == "player")
+        self.press("Ok", pause=0.4)
+        self.press("Up")
+        self.press("Ok", pause=0.6)
+        chosen = self.row_value("player")
+        self.check("TV player: «Native (webOS)» chosen", chosen != before and "webOS" in str(chosen), "{} → {}".format(before, chosen))
+        self.c.screen("movies", pause=0.4)
+        grid = self.wait("grid", lambda g: not g.get("loading", True) and g.get("items"), timeout=15.0)
+        self.check("TV player: a made-up film", bool(grid.get("items")))
+        self.press("Ok", pause=0.4)
+        card = self.wait("card", lambda c: c.get("loaded"), timeout=15.0)
+        self.check("TV player: its card", card.get("loaded") is True)
+        self.guard("before the TV's player")
+        time.sleep(1.0)
+        self.press("Ok", pause=0.2)
+        front = ""
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            front = self.tv.foreground()
+            if front == TV_PLAYER:
+                break
+            time.sleep(0.5)
+        self.check("TV player: «Photo & Video» opens", front == TV_PLAYER, "front {}".format(front))
+        tree = self.c.tree()
+        self.check("TV player: the app's own player stays shut", tree.get("screen") != "player", "screen {}".format(tree.get("screen")))
+        if front == TV_PLAYER:
+            time.sleep(8.0)
+            self.picture("tv-player")
+            self.guard("TV player")
+            self.extra["tvplayer_front_after_8s"] = self.tv.foreground()
+        self.tv.close_tv_player()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            front = self.tv.foreground()
+            if front not in (TV_PLAYER, ""):
+                break
+            time.sleep(0.5)
+        self.extra["tvplayer_front_after_close"] = front
+        if front != APP_ID:
+            self.tv.launch()
+            time.sleep(2.0)
+            front = self.tv.foreground()
+        self.check("TV player: the app is in front again", front == APP_ID, "front {}".format(front))
+        self.open("settings", "settings", lambda e: not e.get("loading", True))
+        self.press("Right")
+        self.press("Down")
+        self.press("Ok", pause=0.4)
+        self.press("Down")
+        self.press("Ok", pause=0.6)
+        self.check("TV player: the built-in player again", self.row_value("player") == before, str(self.row_value("player")))
+
+    def row_value(self, name):
+        rows = {r["name"]: r["value"] for r in self.page("settings").get("rows", [])}
+        return rows.get(name)
 
     def voice(self):
         """The microphone key opens the TV's keyboard (its voice input is
@@ -391,6 +528,8 @@ def run(args):
             print("the app is not in the asked KinoPub mode", file=sys.stderr)
             return 2
         s = PagesRun(control, args.out, tv, real=args.kinopub == "real", app_dir=app_dir)
+        s.play_live = args.play_live
+        s.live_seconds = args.live_seconds
         s.info = control.info()
         summary["info"] = {k: s.info.get(k) for k in ("version", "package_version", "drawable")}
         s.guard("start")
@@ -406,6 +545,7 @@ def run(args):
             s.check("control channel", False, str(e))
         summary["checks"] = s.checks
         summary["memory"] = s.memory
+        summary.update(s.extra)
         if args.kinopub == "fake":
             summary["fake"] = control.call("FAKE state").get("fake") or {}
     finally:
@@ -432,7 +572,9 @@ def main():
     ap.add_argument("--tv-key")
     ap.add_argument("--code-path", help="the app's control-code file on the TV")
     ap.add_argument("--kinopub", choices=("fake", "real"), default="fake")
-    ap.add_argument("--parts", default=",".join(PARTS))
+    ap.add_argument("--parts", default=",".join(DEFAULT_PARTS))
+    ap.add_argument("--play-live", type=int, help="the owner's account, with his leave: watch the channel at this place")
+    ap.add_argument("--live-seconds", type=float, default=60.0)
     ap.add_argument("--out", default="pages-out")
     args = ap.parse_args()
     args.parts = set(args.parts.split(","))
