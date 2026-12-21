@@ -756,7 +756,11 @@ fn main() {
             images_text_at = now;
             view.images = images_lines(&images);
         }
+        let t_begin = Instant::now();
         gfx.begin(draw_w, draw_h, ui::BG);
+        // With vsync the driver can hold the first call that touches the
+        // frame until a buffer is free: that wait is not the app's work.
+        let t_begun = Instant::now();
         if *app.top() == Screen::Browse {
             let mut painter = browse_ui::Painter {
                 gfx: &mut gfx,
@@ -798,7 +802,8 @@ fn main() {
             }
         }
         let t_draw = Instant::now();
-        app.stats.record_work(now, t_draw.duration_since(t_input).as_secs_f32() * 1000.0);
+        let waited = t_begun.duration_since(t_begin);
+        app.stats.record_work(now, (t_draw.duration_since(t_input) - waited).as_secs_f32() * 1000.0);
         sdl.gl_swap_window(window);
         view.frames += 1;
 
@@ -838,10 +843,11 @@ fn main() {
                     other => other.name(),
                 };
                 slow_detail = format!(
-                    "events {:.0} · draw {:.0} (build {:.0}, flush {:.0}, posters {:.0}) · swap {:.0} ms; {screen}; {events} events, {} journal lines, {} layouts, {} glyphs, {} uploads, {} draw calls, {} quads{}",
+                    "events {:.0} · draw {:.0} (wait {:.0}, build {:.0}, flush {:.0}, posters {:.0}) · swap {:.0} ms; {screen}; {events} events, {} journal lines, {} layouts, {} glyphs, {} uploads, {} draw calls, {} quads{}",
                     part(last_frame_end, t_input),
                     part(t_input, t_draw),
-                    part(t_input, t_built),
+                    part(t_begin, t_begun),
+                    part(t_begun, t_built),
                     part(t_built, t_flushed),
                     part(t_flushed, t_images),
                     part(t_draw, end),
