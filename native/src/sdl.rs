@@ -91,6 +91,16 @@ pub struct Version {
     pub patch: u8,
 }
 
+/// `SDL_Rect`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rect {
+    pub x: c_int,
+    pub y: c_int,
+    pub w: c_int,
+    pub h: c_int,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct DisplayMode {
@@ -326,6 +336,9 @@ struct Fns {
     webos_get_panel_resolution: Option<unsafe extern "C" fn(*mut c_int, *mut c_int) -> c_int>,
     webos_get_refresh_rate: Option<unsafe extern "C" fn(*mut c_int) -> c_int>,
     webos_cursor_visibility: Option<unsafe extern "C" fn(c_int) -> c_int>,
+    webos_create_exported_window: Option<unsafe extern "C" fn(c_int) -> *const c_char>,
+    webos_set_exported_window: Option<unsafe extern "C" fn(*const c_char, *mut Rect, *mut Rect) -> c_int>,
+    webos_destroy_exported_window: Option<unsafe extern "C" fn(*const c_char)>,
 }
 
 pub struct Sdl {
@@ -442,6 +455,9 @@ impl Sdl {
             webos_get_panel_resolution: optional!("SDL_webOSGetPanelResolution"),
             webos_get_refresh_rate: optional!("SDL_webOSGetRefreshRate"),
             webos_cursor_visibility: optional!("SDL_webOSCursorVisibility"),
+            webos_create_exported_window: optional!("SDL_webOSCreateExportedWindow"),
+            webos_set_exported_window: optional!("SDL_webOSSetExportedWindow"),
+            webos_destroy_exported_window: optional!("SDL_webOSDestroyExportedWindow"),
         };
 
         let library_path = loaded_file_of(fns.init as *const c_void).unwrap_or_else(|| requested.clone());
@@ -519,6 +535,30 @@ impl Sdl {
     pub fn webos_cursor_visibility(&self, visible: bool) -> Option<bool> {
         let f = self.fns.webos_cursor_visibility?;
         Some(unsafe { f(c_int::from(visible)) } != 0)
+    }
+
+    /// A webOS exported window: a place on the screen the TV's video
+    /// plane shows through, named by an id the media pipeline's video sink
+    /// takes (`window-id`). `kind` 0 is video.
+    #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
+    pub fn webos_create_exported_window(&self, kind: i32) -> Option<String> {
+        let f = self.fns.webos_create_exported_window?;
+        let id = unsafe { f(kind) };
+        (!id.is_null()).then(|| unsafe { CStr::from_ptr(id) }.to_string_lossy().into_owned())
+    }
+
+    /// Shows the part `src` of the video at `dst` on the screen.
+    #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
+    pub fn webos_set_exported_window(&self, id: &str, mut src: Rect, mut dst: Rect) -> bool {
+        let (Some(f), Ok(id)) = (self.fns.webos_set_exported_window, CString::new(id)) else { return false };
+        unsafe { f(id.as_ptr(), &mut src, &mut dst) != 0 }
+    }
+
+    #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
+    pub fn webos_destroy_exported_window(&self, id: &str) {
+        if let (Some(f), Ok(id)) = (self.fns.webos_destroy_exported_window, CString::new(id)) {
+            unsafe { f(id.as_ptr()) }
+        }
     }
 
     pub fn webos_refresh_rate(&self) -> Option<i32> {

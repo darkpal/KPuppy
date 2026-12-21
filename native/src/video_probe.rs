@@ -29,6 +29,8 @@ pub struct State {
     pub video_sink: Option<String>,
     /// Whether the video decoder is the TV's hardware one.
     pub hardware: Option<bool>,
+    /// The webOS exported window the video sink draws into, if any.
+    pub window: Option<String>,
     pub position_ms: Option<i64>,
     pub duration_ms: Option<i64>,
     pub buffering: Option<i32>,
@@ -39,26 +41,35 @@ pub struct State {
     pub seconds: f32,
 }
 
+/// A way of playing: address, exported window, shared state, stop flag.
+type Runner = fn(CString, Option<CString>, Arc<Mutex<State>>, Arc<AtomicBool>);
+
 pub struct Probe {
     state: Arc<Mutex<State>>,
     stop: Arc<AtomicBool>,
 }
 
 impl Probe {
-    /// Starts playing `uri` with `method` in a thread of its own.
-    pub fn start(method: &str, uri: &str) -> Result<Probe, String> {
+    /// Starts playing `uri` with `method` in a thread of its own; with
+    /// `window` (a webOS exported window) the picture goes there.
+    pub fn start(method: &str, uri: &str, window: Option<String>) -> Result<Probe, String> {
         let uri = CString::new(uri).map_err(|_| "the address has a zero byte".to_owned())?;
-        let state =
-            Arc::new(Mutex::new(State { method: method.to_owned(), stage: "starting".to_owned(), ..State::default() }));
+        let state = Arc::new(Mutex::new(State {
+            method: method.to_owned(),
+            stage: "starting".to_owned(),
+            window: window.clone(),
+            ..State::default()
+        }));
         let stop = Arc::new(AtomicBool::new(false));
-        let run: fn(CString, Arc<Mutex<State>>, Arc<AtomicBool>) = match method {
+        let run: Runner = match method {
             "gst" => run_gst,
             other => return Err(format!("unknown way {other}: gst")),
         };
+        let window = window.and_then(|w| CString::new(w).ok());
         let (s, t) = (state.clone(), stop.clone());
         std::thread::Builder::new()
             .name(format!("probe-{method}"))
-            .spawn(move || run(uri, s, t))
+            .spawn(move || run(uri, window, s, t))
             .map_err(|e| e.to_string())?;
         Ok(Probe { state, stop })
     }
@@ -119,7 +130,8 @@ pub fn screen_lines(s: &State) -> Vec<String> {
         lines.push(format!("Декодер видео: {d} — {kind}"));
     }
     if let Some(sink) = &s.video_sink {
-        lines.push(format!("Вывод видео: {sink}"));
+        let window = s.window.as_deref().map(|w| format!(" в окно {w}")).unwrap_or_default();
+        lines.push(format!("Вывод видео: {sink}{window}"));
     }
     if let Some(a) = &s.audio_decoder {
         lines.push(format!("Декодер звука: {a}"));
@@ -131,7 +143,7 @@ pub fn screen_lines(s: &State) -> Vec<String> {
         lines.push(format!("Ошибка: {e}"));
     }
     if !s.elements.is_empty() {
-        lines.push(format!("Цепочка: {}", s.elements.join(" → ")));
+        lines.push(format!("Цепочка: {}", s.elements.join(" > ")));
     }
     lines
 }
@@ -394,7 +406,13 @@ unsafe extern "C" fn release_state(data: *mut c_void, _closure: *mut c_void) {
     drop(unsafe { Arc::from_raw(data as *const Mutex<State>) });
 }
 
-fn run_gst(uri: CString, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
+/// playbin flags: video, audio, subtitles, software volume and native video
+/// only, so no software converter stands between the TV's decoder and its
+/// sink (the default adds deinterlacing and colour balance, which cannot
+/// read the hardware decoder's buffers).
+const PLAY_FLAGS: c_uint = 0x01 | 0x02 | 0x04 | 0x10 | 0x40;
+
+fn run_gst(uri: CString, window: Option<CString>, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
     let gst = match Gst::get() {
         Ok(gst) => gst,
         Err(e) => {
@@ -420,6 +438,17 @@ fn run_gst(uri: CString, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
             return;
         }
         (gst.object_set)(playbin, c"uri".as_ptr(), uri.as_ptr(), std::ptr::null::<c_char>());
+        (gst.object_set)(playbin, c"flags".as_ptr(), PLAY_FLAGS, std::ptr::null::<c_char>());
+        if let Some(window) = &window {
+            // The TV's sink, told which exported window shows the picture.
+            let sink = (gst.element_factory_make)(c"omx_lxvideosink".as_ptr(), c"kpuppy-video".as_ptr());
+            if sink.is_null() {
+                update(&state, |s| s.warnings.push("there is no omx_lxvideosink element".into()));
+            } else {
+                (gst.object_set)(sink, c"window-id".as_ptr(), window.as_ptr(), std::ptr::null::<c_char>());
+                (gst.object_set)(playbin, c"video-sink".as_ptr(), sink, std::ptr::null::<c_char>());
+            }
+        }
         let data = Arc::into_raw(state.clone()) as *mut c_void;
         (gst.signal_connect_data)(
             playbin,
@@ -570,7 +599,7 @@ mod tests {
         assert_eq!(lines[1], "Состояние: играет · 1:15 из 9:56");
         assert_eq!(lines[2], "Декодер видео: lxvideodec — аппаратный");
         assert!(lines.iter().any(|l| l == "Загрузка процессора приложением: 6 %"));
-        assert!(lines.iter().any(|l| l == "Цепочка: souphttpsrc → hlsdemux"));
+        assert!(lines.iter().any(|l| l == "Цепочка: souphttpsrc > hlsdemux"));
     }
 
     #[test]

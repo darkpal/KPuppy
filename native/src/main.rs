@@ -828,7 +828,15 @@ fn main() {
         #[cfg(feature = "test-channel")]
         {
             let frame_info = test_build::FrameInfo { draw_w, draw_h, refresh_hz };
-            snapshot_replies.extend(test_build::handle(&mut control, &mut app, &view, &images.stats, &frame_info, now));
+            snapshot_replies.extend(test_build::handle(
+                &mut control,
+                &mut app,
+                &sdl,
+                &view,
+                &images.stats,
+                &frame_info,
+                now,
+            ));
             view.test_banner = Some(test_build::banner(&control));
         }
         if app.report_requested {
@@ -1096,9 +1104,11 @@ mod test_build {
     pub struct Channel {
         control: Control,
         last: String,
-        /// Player research (stage 3) and the last stage journaled for it.
+        /// Player research (stage 3), the last stage journaled for it and
+        /// the webOS exported window its picture goes to.
         video: Option<crate::video_probe::Probe>,
         video_noted: String,
+        video_window: Option<String>,
     }
 
     /// Starts listening with a fresh code. The code is shown on screen and
@@ -1116,8 +1126,13 @@ mod test_build {
             }
             app.navigation_log = open_navigation_log(dir);
         }
-        let mut channel =
-            Channel { control: Control::start(code), last: String::new(), video: None, video_noted: String::new() };
+        let mut channel = Channel {
+            control: Control::start(code),
+            last: String::new(),
+            video: None,
+            video_noted: String::new(),
+            video_window: None,
+        };
         channel.note_status(app);
         channel
     }
@@ -1493,9 +1508,11 @@ mod test_build {
 
     /// Carries out waiting commands; returns the snapshot requests, which
     /// are answered after the next frame is drawn.
+    #[allow(clippy::too_many_arguments)]
     pub fn handle(
         channel: &mut Channel,
         app: &mut App,
+        sdl: &crate::sdl::Sdl,
         view: &ui::View,
         images: &ImageStats,
         frame: &FrameInfo,
@@ -1539,12 +1556,25 @@ mod test_build {
                         app.journal.log(uptime_ms(), "play", "video probe stopped");
                     }
                     channel.video_noted.clear();
+                    if let Some(id) = channel.video_window.take() {
+                        sdl.webos_destroy_exported_window(&id);
+                    }
                     "{\"ok\":true}".to_owned()
                 }
                 Command::Play(Some((way, address))) => {
                     channel.video = None;
                     channel.video_noted.clear();
-                    match crate::video_probe::Probe::start(&way, &address) {
+                    if let Some(id) = channel.video_window.take() {
+                        sdl.webos_destroy_exported_window(&id);
+                    }
+                    // A full-screen video window under the app's own one.
+                    let screen = crate::sdl::Rect { x: 0, y: 0, w: 1920, h: 1080 };
+                    channel.video_window = sdl.webos_create_exported_window(0);
+                    if let Some(id) = &channel.video_window {
+                        let placed = sdl.webos_set_exported_window(id, screen, screen);
+                        app.journal.log(uptime_ms(), "play", &format!("video window created, placed: {placed}"));
+                    }
+                    match crate::video_probe::Probe::start(&way, &address, channel.video_window.clone()) {
                         Ok(probe) => {
                             channel.video = Some(probe);
                             "{\"ok\":true}".to_owned()
