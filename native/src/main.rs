@@ -53,6 +53,7 @@ mod settings_page;
 mod stats;
 mod store;
 mod subtitles;
+mod sysplayer;
 mod text;
 mod ui;
 #[cfg(feature = "test-channel")]
@@ -820,6 +821,15 @@ fn main() {
             events += 1;
         }
         app.update(now);
+        match app.text_input.take() {
+            Some(true) => {
+                if !sdl.start_text_input() {
+                    app.journal.log(uptime_ms(), "warn", "this SDL has no text input");
+                }
+            }
+            Some(false) => sdl.stop_text_input(),
+            None => {}
+        }
         if app.exit.is_some() {
             break;
         }
@@ -1858,6 +1868,10 @@ mod test_build {
                 }
                 Command::Wheel(n) => {
                     app.wheel_at_pointer(n, now);
+                    "{\"ok\":true}".to_owned()
+                }
+                Command::Type(text) => {
+                    app.handle(&crate::sdl::Event::TextInput(text), now, sdl);
                     "{\"ok\":true}".to_owned()
                 }
                 Command::Info => info(view, frame),

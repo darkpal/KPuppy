@@ -189,6 +189,9 @@ pub enum Phase {
     Playing,
     /// The stream failed: what happened and what can be done (proposal 15).
     Failed(Problem),
+    /// Chosen for the TV's own player («Native (webOS)» in the settings):
+    /// the app hands the stream over.
+    System,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,6 +274,9 @@ pub struct VideoInfo {
 
 pub struct Player {
     pub request: PlayRequest,
+    /// For the TV's own player: the device's stream type, no voice by
+    /// address, and the stream handed over instead of played here.
+    pub system: bool,
     /// A trailer: no position, voices or subtitles.
     pub trailer: Option<String>,
     pub phase: Phase,
@@ -357,6 +363,7 @@ impl Player {
     pub fn new(request: PlayRequest, now: f64, store: &Store) -> Player {
         let mut p = Player {
             request,
+            system: false,
             trailer: None,
             phase: Phase::Preparing,
             title: String::new(),
@@ -589,13 +596,16 @@ impl Player {
         // The card's choice, else the one remembered for the title.
         let preferred = self.request.quality.clone().or_else(|| store.quality(id).map(str::to_owned));
         let qualities = details::qualities(&files);
-        let Some(mut url) = details::stream_url(&files, preferred.as_deref(), self.streaming_type.as_deref(), true)
+        // The built-in player prefers classic HLS, whose voice is in the
+        // address; the TV's player gets the device's stream type.
+        let classic = !self.system;
+        let Some(mut url) = details::stream_url(&files, preferred.as_deref(), self.streaming_type.as_deref(), classic)
         else {
             self.fail(Problem::NoStream, "no stream address");
             return;
         };
         let audio = details::find_audio(&video.audios, store.audio(id));
-        if audio > 0 {
+        if audio > 0 && !self.system {
             url = details::with_audio_index(&url, audio);
             // The remembered voice sticks across episodes.
             if let Some(a) = video.audios.get(audio) {
@@ -640,6 +650,11 @@ impl Player {
             duration: video.duration,
         };
         self.duration = video.duration as f64;
+        if self.system {
+            self.log.push("handed to the TV's player".into());
+            self.phase = Phase::System;
+            return;
+        }
         if let Some(i) = subtitle {
             self.load_cues(i);
         }
@@ -1124,7 +1139,7 @@ impl Player {
             return Outcome::Close;
         }
         match &self.phase {
-            Phase::Preparing => return if b == Button::Back { Outcome::Close } else { Outcome::None },
+            Phase::Preparing | Phase::System => return if b == Button::Back { Outcome::Close } else { Outcome::None },
             Phase::Failed(problem) => return self.press_failed(*problem, b, open, store, now),
             Phase::Loading | Phase::Playing => {}
         }
@@ -1487,6 +1502,7 @@ impl Player {
             Phase::Playing if self.playing => "playing".to_owned(),
             Phase::Playing => "paused".to_owned(),
             Phase::Failed(p) => format!("failed-{p:?}").to_lowercase(),
+            Phase::System => "system".to_owned(),
         };
         let panel = format!("{:?}", self.panel).to_lowercase();
         let opt = |v: Option<usize>| v.map_or("null".to_owned(), |v| v.to_string());
@@ -1629,6 +1645,29 @@ mod tests {
     /// Episode 1 was watched to the end: it starts from 0, with no prompt.
     fn fresh_request() -> PlayRequest {
         PlayRequest { episode: Some(1), ..series_request() }
+    }
+
+    #[test]
+    fn the_tv_s_player_gets_the_device_s_stream_type() {
+        let mut store = Store::open(None);
+        let mut p = Player::new(series_request(), 0.0, &store);
+        p.system = true;
+        let d = details::parse_details(details::tests::SERIES.as_bytes()).unwrap();
+        p.answer(&Ticket::Details { id: d.item.id }, &Ok(Arc::new(Data::Details(Box::new(d)))), &mut store);
+        let links = details::MediaLinks {
+            files: vec![File {
+                quality: "720p".into(),
+                hls: "https://c/master-v1a1.m3u8".into(),
+                hls4: "https://c/h4.m3u8".into(),
+                ..Default::default()
+            }],
+            subtitles: Vec::new(),
+        };
+        finish_preparing(&mut p, &mut store, links, None);
+        // No classic HLS first (preferClassicHls is the built-in player's).
+        assert_eq!(p.phase, Phase::System);
+        assert_eq!(p.playback.url, "https://c/h4.m3u8");
+        assert!(!p.wants_window(), "nothing plays in the app");
     }
 
     #[test]

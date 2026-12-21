@@ -78,6 +78,8 @@ pub enum Command {
     /// next launch only, `FAKE off` takes that back, `FAKE state` tells
     /// what it was sent.
     Fake(FakeCommand),
+    /// Text as the TV's keyboard sends it (`TYPE abc`; `+` for a space).
+    Type(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -167,6 +169,13 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
             }
         }
         "CLICK" => Command::Click,
+        "TYPE" => {
+            let text = need("the text (+ for a space)")?.replace('+', " ");
+            if text.chars().count() > 200 {
+                return Err("TYPE takes at most 200 characters".into());
+            }
+            Command::Type(text)
+        }
         "WHEEL" => {
             let n = need("notches")?;
             Command::Wheel(n.parse::<i32>().ok().filter(|n| n.abs() <= 50).ok_or_else(|| format!("bad notches {n}"))?)

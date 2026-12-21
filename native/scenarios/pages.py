@@ -1,0 +1,434 @@
+#!/usr/bin/env python3
+"""Stage 5 scenario (native/SPEC.md): the side menu's pages — «I'm
+watching», history, bookmarks, collections, search with the on-screen
+keyboard and a person's search from a card, settings, live TV — and the
+TV's own keyboard for voice input (proposal 16).
+
+    # TV, with the made-up KinoPub of the test build (src/fake.rs): the app
+    # is restarted once in that mode, and again normally at the end
+    python3 scenarios/pages.py --host <TV> --tv-ssh root@<TV> --tv-key <key> \\
+        --code-path <app folder>/control-code --kinopub fake
+
+    # TV, the owner's account: pages are only looked at — nothing is
+    # removed, created, changed or played
+    python3 scenarios/pages.py ... --kinopub real
+
+    # desktop: KPUPPY_FAKE=1 cargo run --release --features test-channel
+    python3 scenarios/pages.py --host 127.0.0.1 \\
+        --code-file ~/.local/share/KPuppy/native/control-code --kinopub fake
+
+--parts picks some of: watching, history, bookmarks, collections, search,
+settings, live, voice (all by default). The same guards as player.py: no
+other app in front, 500 MB free to start, a stop below 300 MB. Snapshots,
+the TV's screen pictures and summary.json (no titles, no search words)
+stay on the computer that runs it. Exit status: 0 if every check passed, 1
+otherwise, 2 if the app could not be reached or a guard stopped the run.
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from kpuppy_control import PORT, ControlError  # noqa: E402
+from player import FREE_TO_USE, START_FREE_MB, STOP_FREE_MB, Stop, element, pair  # noqa: E402
+from smoke import Scenario  # noqa: E402
+from tv import APP_ID, TV  # noqa: E402
+
+PARTS = ("watching", "history", "bookmarks", "collections", "search", "settings", "live", "voice")
+
+
+class PagesRun(Scenario):
+    def __init__(self, control, out, tv, real, app_dir):
+        super().__init__(control, out)
+        self.tv = tv
+        self.real = real
+        self.app_dir = app_dir
+        self.memory = []
+
+    def guard(self, where):
+        if not self.tv:
+            return
+        free = self.tv.mem_available_mb()
+        self.memory.append({"at": where, "free_mb": free})
+        if free is not None and free < STOP_FREE_MB:
+            raise Stop("{} MB free at {}: below {} MB".format(free, where, STOP_FREE_MB))
+
+    def press(self, button, times=1, pause=0.25):
+        for _ in range(times):
+            self.c.press(button, pause=pause)
+
+    def page(self, role):
+        return element(self.c.tree(), role)
+
+    def wait(self, role, test, timeout=10.0):
+        deadline = time.monotonic() + timeout
+        e = self.page(role)
+        while not test(e) and time.monotonic() < deadline:
+            time.sleep(0.25)
+            e = self.page(role)
+        return e
+
+    def fake(self):
+        return (self.c.call("FAKE state").get("fake") or {}) if not self.real else {}
+
+    def open(self, name, role, loaded):
+        self.c.screen(name, pause=0.4)
+        e = self.wait(role, loaded, timeout=15.0)
+        tree = self.c.tree()
+        self.check(name + ": the page opens", tree.get("focus") == name, "focus {}".format(tree.get("focus")))
+        return e
+
+    def picture(self, name):
+        """The TV's whole screen (overlays included), else the app's frame."""
+        path = os.path.join(self.out, name + (".jpg" if self.tv else ".png"))
+        try:
+            if self.tv and self.app_dir:
+                size = self.tv.capture_screen(self.app_dir, path)
+            else:
+                size = self.c.snapshot(path)[2]
+            self.check("picture " + name, size > 0, path)
+        except (RuntimeError, ControlError) as e:
+            self.check("picture " + name, False, str(e)[:200])
+
+    # ---- Pages ----
+
+    def watching(self):
+        e = self.open("watching", "watching", lambda e: not e.get("grid", {}).get("loading", True))
+        g = e.get("grid", {})
+        self.check("watching: loaded without errors", not g.get("failed"), json.dumps(g)[:160])
+        if not self.real:
+            self.check("watching: series with new episodes", g.get("items", 0) > 0, "{} cards".format(g.get("items")))
+        self.snapshot("watching", self.info)
+        self.press("Left")
+        self.check("watching: Left opens the menu", self.c.tree().get("focus") == "menu")
+
+    def history(self):
+        e = self.open("history", "history", lambda e: not e.get("loading", True))
+        self.check("history: loaded without errors", not e.get("failed"), "")
+        series, movies = e.get("series", {}).get("items", 0), e.get("movies", {}).get("items", 0)
+        self.check("history: series and films", series + movies > 0 or self.real, "{} + {}".format(series, movies))
+        self.snapshot("history", self.info)
+        if series == 0 and movies == 0:
+            return
+        if not self.real and series > 0:
+            before = self.fake().get("history_cleared", 0)
+            self.press("Red", pause=0.8)
+            after = self.page("history")
+            self.check(
+                "history: Red removes the title",
+                self.fake().get("history_cleared", 0) == before + 1 and after.get("series", {}).get("items") == series - 1,
+                "{} → {}".format(series, after.get("series", {}).get("items")),
+            )
+        # «See all» above the first section, then its full list.
+        self.press("Up")
+        e = self.page("history")
+        if e.get("focus", "").endswith("-all"):
+            self.press("Ok", pause=1.0)
+            e = self.wait("history", lambda e: e.get("list") and not e["list"]["grid"].get("loading"))
+            self.check("history: «See all» opens the full list", bool(e.get("list")), json.dumps(e.get("list"))[:160])
+            self.snapshot("history-all", self.info)
+            self.press("Back")
+            self.check("history: Back returns to both sections", self.page("history").get("list") is None)
+        else:
+            self.check("history: «See all» is there", self.real, "focus {}".format(e.get("focus")))
+
+    def bookmarks(self):
+        e = self.open("bookmarks", "bookmarks", lambda e: not e.get("loading", True))
+        self.check("bookmarks: folders loaded", not e.get("failed"), "{} folders".format(e.get("folders")))
+        self.snapshot("bookmarks", self.info)
+        folders = e.get("folders", 0)
+        if folders > 0:
+            self.press("Ok", pause=1.0)
+            e = self.wait("bookmarks", lambda e: not e.get("grid", {}).get("loading", True))
+            self.check("bookmarks: a folder opens", e.get("open") is True, json.dumps(e.get("grid"))[:160])
+            self.press("Back")
+            self.check("bookmarks: Back returns to the folders", self.page("bookmarks").get("open") is False)
+        if self.real:
+            return
+        # A folder made and deleted (the made-up KinoPub only).
+        self.press("Down", times=folders)
+        self.press("Ok", pause=0.5)
+        e = self.page("bookmarks")
+        self.check("bookmarks: «Create folder» asks for a name", (e.get("dialog") or {}).get("kind") == "create")
+        self.press("Ok")
+        self.check(
+            "bookmarks: the name takes the on-screen keyboard",
+            (self.page("bookmarks").get("dialog") or {}).get("keyboard") is not None,
+        )
+        self.press("Back")
+        self.press("Right", times=2)
+        self.press("Ok", pause=1.0)
+        state = self.fake()
+        self.check("bookmarks: the folder is made", state.get("folders") == folders + 1, "{}".format(state.get("folders")))
+        e = self.wait("bookmarks", lambda e: e.get("folders") == folders + 1)
+        self.press("Up", times=max(0, e.get("index", 0) - folders))
+        self.press("Red", pause=0.4)
+        self.check("bookmarks: Red asks to delete", (self.page("bookmarks").get("dialog") or {}).get("kind") == "delete")
+        self.press("Ok", pause=1.0)
+        self.check("bookmarks: the folder is deleted", self.fake().get("folders") == folders)
+
+    def collections(self):
+        e = self.open("collections", "collections", lambda e: not e.get("loading", True))
+        self.check("collections: loaded", e.get("items", 0) > 0 and not e.get("failed"), "{}".format(e.get("items")))
+        self.snapshot("collections", self.info)
+        if not e.get("items"):
+            return
+        self.press("Ok", pause=1.0)
+        e = self.wait("collections", lambda e: not e.get("grid", {}).get("loading", True))
+        self.check("collections: one opens with titles", e.get("open") and e.get("grid", {}).get("items", 0) > 0)
+        self.press("Yellow")
+        self.check("collections: yellow sorts by year", self.page("collections").get("sort") == "Year")
+        self.snapshot("collection", self.info)
+        self.press("Back")
+        e = self.page("collections")
+        self.check("collections: Back returns to the list", e.get("open") is False)
+        if not self.real:
+            self.press("Red", pause=2.0)
+            e = self.wait("collections", lambda e: not e.get("has_more"), timeout=10.0)
+            self.check("collections: red loads all and sorts", not e.get("has_more"), "{}".format(e.get("items")))
+
+    def search(self):
+        e = self.open("search", "search", lambda e: e.get("types", 0) > 0)
+        self.check("search: the type filter's list arrived", e.get("types", 0) > 0, "{} types".format(e.get("types")))
+        self.check("search: the keyboard has the focus", e.get("area") == "query" and e.get("keyboard", "").startswith("key"))
+        # «ма» (or «ma») typed on the on-screen keyboard; the search follows.
+        m_column = {"EN": 1, "UK": 5}.get(e.get("layout"), 2)
+        self.press("Down")
+        self.press("Right", times=m_column)
+        self.press("Ok")
+        self.press("Up")
+        self.press("Left", times=m_column)
+        self.press("Ok", pause=1.2)
+        e = self.wait("search", lambda e: e.get("searched") and not e.get("searching"))
+        self.check("search: two letters search", e.get("query_chars") == 2 and e.get("searched"), "")
+        self.snapshot("search", self.info)
+        self.press("Down", times=5)
+        e = self.page("search")
+        items = e.get("grid", {}).get("items", 0)
+        self.check("search: Down past the keyboard reaches the results", e.get("area") in ("results", "query"))
+        if self.real or items == 0 or e.get("area") != "results":
+            return
+        self.press("Ok", pause=1.0)
+        card = self.wait("card", lambda c: c.get("loaded") or c.get("failed"))
+        self.check("search: a result opens its card", card.get("loaded") is True)
+        # The card's first actor: a search for them over the card.
+        for _ in range(4):
+            if self.page("card").get("focus") == "cast":
+                break
+            self.press("Down")
+        if self.page("card").get("focus") == "cast":
+            self.press("Ok", pause=1.2)
+            e = self.wait("search", lambda e: e.get("searched"))
+            self.check(
+                "search: an actor of the card is searched for",
+                e.get("over_card") and e.get("field") == "actor" and e.get("grid", {}).get("items", 0) > 0,
+                json.dumps({k: e.get(k) for k in ("over_card", "field", "area")}),
+            )
+            self.snapshot("search-person", self.info)
+            self.press("Back", pause=0.6)
+            self.check("search: Back returns to the card", self.c.tree().get("screen") == "card")
+        self.press("Back", times=2, pause=0.5)
+        self.check("search: and Back again to the search", self.c.tree().get("focus") == "search")
+
+    def settings(self):
+        e = self.open("settings", "settings", lambda e: not e.get("loading", True))
+        self.check("settings: the device's settings arrived", e.get("device") is True)
+        rows = {r["name"]: r["value"] for r in e.get("rows", [])}
+        self.check("settings: both columns", "support4k" in rows and "language" in rows, ", ".join(rows)[:200])
+        self.snapshot("settings", self.info)
+        if self.real:
+            return
+        before = list(self.fake().get("device_toggles", []))
+        self.press("Ok", pause=0.8)
+        after = list(self.fake().get("device_toggles", []))
+        self.check("settings: 4K is saved on the server at once", before[:1] != after[:1], "{} → {}".format(before, after))
+        self.press("Ok", pause=0.8)
+        self.check("settings: and back", list(self.fake().get("device_toggles", [])) == before)
+        # The server list.
+        self.press("Down", times=5)
+        self.press("Ok", pause=0.4)
+        e = self.page("settings")
+        self.check("settings: the server list opens", (e.get("dropdown") or {}).get("row") == "server")
+        server = self.fake().get("server")
+        self.press("Down")
+        self.press("Ok", pause=0.8)
+        self.check("settings: another server is saved", self.fake().get("server") != server)
+        # The list opens on the chosen one: Up to the first again.
+        self.press("Ok", pause=0.3)
+        self.press("Up")
+        self.press("Ok", pause=0.8)
+        self.check("settings: and the first one again", self.fake().get("server") == server)
+        # «Continue watching» off hides the home row; on again.
+        self.press("Up", times=5)
+        self.press("Right")
+        self.press("Down", times=2)
+        self.press("Ok", pause=0.5)
+        self.c.screen("home", pause=0.8)
+        rows = element(self.c.tree(), "rows").get("rows", [])
+        self.check(
+            "settings: «Continue watching» off hides its row",
+            not any(r.get("key") == "categoryContinueWatching" for r in rows),
+            ", ".join(r.get("key", "") for r in rows)[:200],
+        )
+        self.c.screen("settings", pause=0.8)
+        self.press("Right")
+        self.press("Down", times=2)
+        self.press("Ok", pause=0.5)
+        # The menu kept open: a picture, then back.
+        self.press("Down")
+        self.press("Ok", pause=0.6)
+        self.check("settings: the menu stays open", self.page("settings").get("focus") == "pin")
+        self.snapshot("settings-pinned", self.info)
+        self.press("Ok", pause=0.4)
+        self.c.screen("home", pause=0.8)
+        rows = element(self.c.tree(), "rows").get("rows", [])
+        self.check(
+            "settings: «Continue watching» is back",
+            any(r.get("key") == "categoryContinueWatching" for r in rows),
+            "",
+        )
+
+    def live(self):
+        e = self.open("livetv", "livetv", lambda e: not e.get("loading", True))
+        self.check("live TV: channels", e.get("channels", 0) > 0 and not e.get("failed"), "{}".format(e.get("channels")))
+        self.snapshot("livetv", self.info)
+        if self.real or not e.get("channels"):
+            return
+        self.guard("before live")
+        self.press("Ok", pause=1.0)
+        deadline = time.monotonic() + 25.0
+        p = self.c.player().get("player") or {}
+        while p.get("phase") not in ("playing", "paused") and not str(p.get("phase", "")).startswith("failed"):
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.5)
+            p = self.c.player().get("player") or {}
+        self.check("live TV: a channel plays", p.get("phase") == "playing", "phase {}".format(p.get("phase")))
+        time.sleep(3.0)
+        self.picture("live-playing")
+        self.guard("live playing")
+        self.press("Back", pause=0.5)
+        if self.c.tree().get("screen") == "player":
+            self.press("Back", pause=0.5)
+        self.check("live TV: Back returns to the channels", self.c.tree().get("focus") == "livetv")
+
+    def voice(self):
+        """The microphone key opens the TV's keyboard (its voice input is
+        for the owner to try); leaving the words closes it."""
+        self.open("search", "search", lambda e: e.get("types", 0) > 0)
+        self.press("Down", times=4)
+        self.press("Right", times=2)
+        e = self.page("search")
+        self.check("voice: the microphone key", e.get("keyboard") == "voice", "focus {}".format(e.get("keyboard")))
+        self.press("Ok", pause=2.0)
+        self.picture("voice-keyboard")
+        # Text as the TV's keyboard sends it.
+        self.c.call("TYPE ab")
+        time.sleep(1.2)
+        e = self.wait("search", lambda e: e.get("searched"))
+        self.check("voice: text from the TV's keyboard searches", e.get("query_chars") == 2, "")
+        self.press("Up", times=5)
+        time.sleep(1.5)
+        self.picture("voice-closed")
+
+
+def run(args):
+    os.makedirs(args.out, exist_ok=True)
+    tv = TV(ssh=args.tv_ssh, identity=args.tv_key) if args.tv_ssh else None
+    app_dir = os.path.dirname(args.code_path) if args.code_path else None
+    summary = {"kinopub": args.kinopub, "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    if tv:
+        front = tv.foreground()
+        free = tv.mem_available_mb()
+        summary["before"] = {"front": front, "free_mb": free}
+        if front not in FREE_TO_USE:
+            print("another app is in front ({}): not now".format(front), file=sys.stderr)
+            return 2
+        if free is not None and free < START_FREE_MB:
+            print("{} MB free: below {} MB, not now".format(free, START_FREE_MB), file=sys.stderr)
+            return 2
+        if front != APP_ID:
+            tv.launch()
+            time.sleep(3.0)
+    try:
+        control, code = pair(args, tv)
+    except (OSError, ControlError) as e:
+        print("cannot reach or pair with the app: {}".format(e), file=sys.stderr)
+        return 2
+    restarted = False
+    try:
+        fake = control.call("FAKE state").get("fake")
+        if args.kinopub == "fake" and fake is None:
+            if not tv:
+                print("start the desktop app with KPUPPY_FAKE=1", file=sys.stderr)
+                return 2
+            control.call("FAKE next")
+            control.close()
+            tv.close()
+            time.sleep(2.0)
+            tv.launch()
+            restarted = True
+            time.sleep(3.0)
+            control, code = pair(args, tv, old_code=code)
+            fake = control.call("FAKE state").get("fake")
+        if (args.kinopub == "fake") != (fake is not None):
+            print("the app is not in the asked KinoPub mode", file=sys.stderr)
+            return 2
+        s = PagesRun(control, args.out, tv, real=args.kinopub == "real", app_dir=app_dir)
+        s.info = control.info()
+        summary["info"] = {k: s.info.get(k) for k in ("version", "package_version", "drawable")}
+        s.guard("start")
+        try:
+            for part in PARTS:
+                if part in args.parts:
+                    print("— " + part, flush=True)
+                    getattr(s, part)()
+                    s.guard(part)
+        except Stop as e:
+            s.check("guard", False, str(e))
+        except ControlError as e:
+            s.check("control channel", False, str(e))
+        summary["checks"] = s.checks
+        summary["memory"] = s.memory
+        if args.kinopub == "fake":
+            summary["fake"] = control.call("FAKE state").get("fake") or {}
+    finally:
+        control.close()
+        if restarted and tv:
+            tv.close()
+            if summary.get("before", {}).get("front") == APP_ID:
+                time.sleep(2.0)
+                tv.launch()
+    with open(os.path.join(args.out, "summary.json"), "w") as f:
+        json.dump(summary, f, ensure_ascii=False, indent=2)
+    failed = [c for c in summary.get("checks", []) if not c["ok"]]
+    print("\n{} checks, {} failed".format(len(summary.get("checks", [])), len(failed)))
+    return 0 if not failed else 1
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--host", required=True)
+    ap.add_argument("--port", type=int, default=PORT)
+    ap.add_argument("--code")
+    ap.add_argument("--code-file")
+    ap.add_argument("--tv-ssh", help="root@<TV>: guards, restarts and the code over the TV's root SSH")
+    ap.add_argument("--tv-key")
+    ap.add_argument("--code-path", help="the app's control-code file on the TV")
+    ap.add_argument("--kinopub", choices=("fake", "real"), default="fake")
+    ap.add_argument("--parts", default=",".join(PARTS))
+    ap.add_argument("--out", default="pages-out")
+    args = ap.parse_args()
+    args.parts = set(args.parts.split(","))
+    unknown = args.parts - set(PARTS)
+    if unknown:
+        ap.error("unknown parts: " + ", ".join(sorted(unknown)))
+    sys.exit(run(args))
+
+
+if __name__ == "__main__":
+    main()

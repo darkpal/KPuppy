@@ -197,6 +197,12 @@ pub struct App {
     pub local: Local,
     /// The screen in base units (the player's), set by the main loop.
     pub screen_view: (f32, f32),
+    /// A stream handed to the TV's player: whether it took it.
+    tv_player: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    /// For the main loop: open (true) or close the TV's keyboard.
+    pub text_input: Option<bool>,
+    /// The TV's keyboard was asked for and not closed since.
+    text_input_on: bool,
     /// Cards left for a person's search, newest last.
     pub nav: Vec<NavEntry>,
 }
@@ -284,6 +290,9 @@ impl App {
             local: Local::default(),
             nav: Vec::new(),
             screen_view: (1920.0, 1080.0),
+            tv_player: None,
+            text_input: None,
+            text_input_on: false,
         }
     }
 
@@ -700,8 +709,25 @@ impl App {
             }
             None => Player::new(request, now, &self.store),
         };
+        let mut player = player;
+        player.system = !self.local.builtin;
         self.player = Some(player);
         self.push(Screen::Player, now);
+    }
+
+    /// «Native (webOS)» in the settings: the stream goes to the TV's player
+    /// (launchNativePlayer), and the card stays where it was.
+    fn hand_to_tv(&mut self, now: f64) {
+        let Some(mut p) = self.player.take() else { return };
+        if self.screens.last() == Some(&Screen::Player) {
+            self.screens.pop();
+        }
+        let start = p.playback.start;
+        self.tv_player = Some(crate::sysplayer::launch(&p.playback.url, &p.title, &p.poster, start));
+        p.wanted.clear();
+        for line in p.log.drain(..) {
+            self.journal.log(ms(now), "play", &line);
+        }
     }
 
     /// A live channel (handlePlayTrailer of the web app's live TV): the
@@ -1085,10 +1111,13 @@ impl App {
                 self.journal.log(ms(now), "event", &text);
                 self.log.push(now, text);
             }
-            Event::TextInput(_) => {
+            Event::TextInput(ref text) => {
                 // Typed text is user content: only the fact is recorded.
                 self.journal.log(ms(now), "event", "TEXT INPUT");
                 self.log.push(now, "TEXT INPUT".into());
+                if *self.top() == Screen::Browse {
+                    self.browse.typed(text, now);
+                }
             }
             Event::Other(ty) => {
                 let name = event_type_name(ty);
@@ -1514,6 +1543,17 @@ impl App {
             self.nav.clear();
             self.browse.pages.search.over_card = false;
         }
+        // The TV's keyboard (proposal 16): opened by the microphone key,
+        // closed once no field takes its text.
+        if self.browse.pages.take_system_keyboard() {
+            self.text_input = Some(true);
+            self.text_input_on = true;
+            self.journal.log(ms(now), "info", "the TV's keyboard asked for");
+        } else if self.text_input_on && !(*self.top() == Screen::Browse && self.browse.wants_text()) {
+            self.text_input = Some(false);
+            self.text_input_on = false;
+            self.journal.log(ms(now), "info", "the TV's keyboard closed");
+        }
         self.drain_focus_events(now);
         for page in &mut self.items {
             page.update(now);
@@ -1535,6 +1575,22 @@ impl App {
                 self.journal.log(ms(now), "play", &line);
             }
             self.player_outcome(outcome, now);
+        }
+        if self.player.as_ref().is_some_and(|p| p.phase == crate::player::Phase::System) {
+            self.hand_to_tv(now);
+        }
+        if let Some(rx) = &self.tv_player
+            && let Ok(result) = rx.try_recv()
+        {
+            self.tv_player = None;
+            match result {
+                Ok(()) => self.journal.log(ms(now), "play", "the TV's player took the stream"),
+                Err(e) => {
+                    self.journal.log(ms(now), "play", &format!("the TV's player did not open: {e}"));
+                    let text = tr(self.lang, "systemPlayerFailed");
+                    self.browse.show_toast(text, now);
+                }
+            }
         }
         self.preload(now);
         self.prepare(now);
@@ -1566,7 +1622,8 @@ impl App {
         {
             self.prepared = None;
         }
-        if *self.top() != Screen::Item || self.menu_over {
+        // The TV's own player gets the stream when asked, not before.
+        if *self.top() != Screen::Item || self.menu_over || !self.local.builtin {
             return;
         }
         let Some(page) = self.items.last() else { return };
@@ -1899,6 +1956,26 @@ mod tests {
         }
         assert_eq!(app.cursor, Some((102, 50)));
         assert_eq!(app.log.lines.back().unwrap().repeats, 3);
+    }
+
+    #[test]
+    fn the_tv_s_keyboard_types_into_the_search() {
+        let mut app = with_data();
+        app.browse.select(MenuId::Search, 0.5);
+        app.update(0.6);
+        // The microphone key on the on-screen keyboard's last row.
+        app.browse.pages.search.keyboard.row = 4;
+        app.browse.pages.search.keyboard.col = 2;
+        press(&mut app, SC_RETURN, 1.0);
+        app.update(1.1);
+        assert_eq!(app.text_input.take(), Some(true));
+        app.handle(&Event::TextInput("ma".into()), 2.0, &Names);
+        assert_eq!(app.browse.pages.search.query, "ma");
+        assert!(app.journal.entries().all(|e| !e.text.contains("ma\"")), "the words are not logged");
+        // Leaving the words closes it.
+        press(&mut app, SC_WEBOS_BACK, 3.0);
+        app.update(3.1);
+        assert_eq!(app.text_input.take(), Some(false));
     }
 
     #[test]

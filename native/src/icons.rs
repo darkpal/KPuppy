@@ -38,6 +38,8 @@ pub enum Icon {
     Check,
     /// The on-screen keyboard's delete key.
     Backspace,
+    /// The on-screen keyboard's key for the TV's keyboard and its voice input.
+    Mic,
 }
 
 /// One filled path; `None` colour: white, to be tinted when drawn.
@@ -190,6 +192,12 @@ impl Icon {
                     "M22 3H7c-.69 0-1.23.35-1.59.88L0 12l5.41 8.11c.36.53.9.89 1.59.89h15c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-3 12.59L17.59 17 14 13.41 10.41 17 9 15.59 12.59 12 9 8.41 10.41 7 14 10.59 17.59 7 19 8.41 15.41 12 19 15.59z"
                 )],
             ),
+            Icon::Mic => (
+                24.0,
+                &[mono!(
+                    "M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"
+                )],
+            ),
             Icon::ThumbUp => (
                 24.0,
                 &[colored!(
@@ -282,7 +290,7 @@ pub fn rasterize(icon: Icon, size: usize) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 28] = [
+    const ALL: [Icon; 29] = [
         Icon::Home,
         Icon::Search,
         Icon::History,
@@ -311,6 +319,7 @@ mod tests {
         Icon::Minus,
         Icon::Check,
         Icon::Backspace,
+        Icon::Mic,
     ];
 
     fn alpha(rgba: &[u8], size: usize, x: usize, y: usize) -> u8 {

@@ -339,6 +339,9 @@ struct Fns {
     webos_create_exported_window: Option<unsafe extern "C" fn(c_int) -> *const c_char>,
     webos_set_exported_window: Option<unsafe extern "C" fn(*const c_char, *mut Rect, *mut Rect) -> c_int>,
     webos_destroy_exported_window: Option<unsafe extern "C" fn(*const c_char)>,
+    // Text input: on webOS the TV's keyboard (the text_model protocol).
+    start_text_input: Option<unsafe extern "C" fn()>,
+    stop_text_input: Option<unsafe extern "C" fn()>,
 }
 
 pub struct Sdl {
@@ -458,6 +461,8 @@ impl Sdl {
             webos_create_exported_window: optional!("SDL_webOSCreateExportedWindow"),
             webos_set_exported_window: optional!("SDL_webOSSetExportedWindow"),
             webos_destroy_exported_window: optional!("SDL_webOSDestroyExportedWindow"),
+            start_text_input: optional!("SDL_StartTextInput"),
+            stop_text_input: optional!("SDL_StopTextInput"),
         };
 
         let library_path = loaded_file_of(fns.init as *const c_void).unwrap_or_else(|| requested.clone());
@@ -565,6 +570,23 @@ impl Sdl {
         let f = self.fns.webos_get_refresh_rate?;
         let mut rate = 0;
         (unsafe { f(&mut rate) } != 0).then_some(rate)
+    }
+
+    /// Asks for text input: on the TV, its own keyboard with voice input.
+    pub fn start_text_input(&self) -> bool {
+        match self.fns.start_text_input {
+            Some(f) => {
+                unsafe { f() };
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn stop_text_input(&self) {
+        if let Some(f) = self.fns.stop_text_input {
+            unsafe { f() };
+        }
     }
 
     pub fn create_window(&self, title: &str, x: i32, y: i32, w: i32, h: i32, flags: u32) -> Result<Window, String> {

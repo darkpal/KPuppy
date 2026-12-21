@@ -2,7 +2,9 @@
 //! клавиатурой»). The web app types with the TV's own keyboard, which a
 //! native app does not get, so the app draws one: letters in alphabetical
 //! order as TV apps lay them out for the remote, Russian, Ukrainian and
-//! English, digits, space, delete, clear and «Done».
+//! English, digits, space, delete, clear and «Done». The microphone key
+//! opens the TV's own keyboard, whose voice input (the Magic Remote's
+//! microphone) types into the same field (proposal 16).
 
 use crate::browse_ui::{Painter, RED, WHITE};
 use crate::gfx::Color;
@@ -55,13 +57,21 @@ pub const GAP: f32 = 8.0;
 pub enum Special {
     Layout,
     Space,
+    /// The TV's keyboard, with its voice input.
+    Voice,
     Backspace,
     Clear,
     Done,
 }
 
-const SPECIALS: [(Special, usize); 5] =
-    [(Special::Layout, 2), (Special::Space, 4), (Special::Backspace, 1), (Special::Clear, 2), (Special::Done, 2)];
+const SPECIALS: [(Special, usize); 6] = [
+    (Special::Layout, 2),
+    (Special::Space, 3),
+    (Special::Voice, 1),
+    (Special::Backspace, 1),
+    (Special::Clear, 2),
+    (Special::Done, 2),
+];
 
 /// What a key on the keyboard did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +81,8 @@ pub enum KeyOut {
     Typed,
     /// «Done» or Back: typing is over.
     Done,
+    /// The microphone key: the TV's keyboard is wanted.
+    System,
     /// The focus leaves the keyboard: up from its first row, left from its
     /// first column, down from its last row.
     Up,
@@ -157,6 +169,7 @@ impl Keyboard {
                     KeyOut::None
                 }
                 Special::Space => self.type_char(' '),
+                Special::Voice => KeyOut::System,
                 Special::Backspace => {
                     self.text.pop();
                     KeyOut::Typed
@@ -172,6 +185,19 @@ impl Keyboard {
             Some(&c) => self.type_char(c),
             None => KeyOut::None,
         }
+    }
+
+    /// Text from the TV's keyboard (typed or spoken): added as if typed
+    /// here, without line breaks. Returns whether the text changed.
+    pub fn insert(&mut self, text: &str) -> bool {
+        let mut changed = false;
+        for c in text.chars() {
+            let c = if c.is_whitespace() { ' ' } else { c };
+            if !c.is_control() && self.type_char(c) == KeyOut::Typed {
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn type_char(&mut self, c: char) -> KeyOut {
@@ -235,7 +261,7 @@ impl Keyboard {
                 let label = match SPECIALS[col].0 {
                     Special::Layout => self.layouts[(self.layout + 1) % self.layouts.len()].name().to_owned(),
                     Special::Space => tr(lang, "keySpace").to_owned(),
-                    Special::Backspace => String::new(),
+                    Special::Voice | Special::Backspace => String::new(),
                     Special::Clear => tr(lang, "keyClear").to_owned(),
                     Special::Done => tr(lang, "keyDone").to_owned(),
                 };
@@ -245,14 +271,13 @@ impl Keyboard {
                 (c.to_uppercase().collect::<String>(), key_bg)
             };
             p.round_rect(r[0], r[1], r[2], r[3], 8.0, if focused { RED } else { bg });
-            if row == 4 && SPECIALS[col].0 == Special::Backspace {
-                p.icon(
-                    crate::icons::Icon::Backspace,
-                    r[0] + (r[2] - 28.0) / 2.0,
-                    r[1] + (r[3] - 28.0) / 2.0,
-                    28.0,
-                    WHITE,
-                );
+            let icon = match (row, SPECIALS[col.min(SPECIALS.len() - 1)].0) {
+                (4, Special::Backspace) => Some(crate::icons::Icon::Backspace),
+                (4, Special::Voice) => Some(crate::icons::Icon::Mic),
+                _ => None,
+            };
+            if let Some(icon) = icon {
+                p.icon(icon, r[0] + (r[2] - 28.0) / 2.0, r[1] + (r[3] - 28.0) / 2.0, 28.0, WHITE);
             } else {
                 p.text_centred(
                     MEDIUM,
@@ -301,11 +326,16 @@ mod tests {
         assert_eq!(k.press(Button::Ok), KeyOut::Typed, "space");
         assert_eq!(k.press(Button::Ok), KeyOut::None, "no double space");
         k.press(Button::Right);
+        assert_eq!(k.press(Button::Ok), KeyOut::System, "the microphone: the TV's keyboard");
+        k.press(Button::Right);
         k.press(Button::Ok);
         assert_eq!(k.text, "аб2", "backspace took the space");
         assert_eq!(k.press(Button::Down), KeyOut::Down);
         k.press(Button::Up);
         assert_eq!((k.row, k.col), (3, 6), "the backspace key's column");
+        // What the TV's keyboard sends: one line, no double spaces.
+        assert!(k.insert("  ve\nry"));
+        assert_eq!(k.text, "аб2 ve ry");
         // Layouts: Russian, English, Ukrainian.
         k.row = 4;
         k.col = 0;
@@ -314,7 +344,7 @@ mod tests {
         k.row = 0;
         k.col = 0;
         k.press(Button::Ok);
-        assert_eq!(k.text, "аб2a");
+        assert_eq!(k.text, "аб2 ve rya");
         assert_eq!(k.press(Button::Left), KeyOut::Left);
         assert_eq!(k.press(Button::Up), KeyOut::Up);
         assert_eq!(k.press(Button::Back), KeyOut::Done);

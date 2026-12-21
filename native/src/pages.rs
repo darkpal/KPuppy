@@ -281,6 +281,30 @@ impl Pages {
         out
     }
 
+    /// Whether the page shown has a text field taking text (the TV's
+    /// keyboard stays open only then).
+    pub fn wants_text(&self, id: MenuId) -> bool {
+        match id {
+            MenuId::Search => self.search.wants_text(),
+            MenuId::Bookmarks => self.bookmarks.wants_text(),
+            _ => false,
+        }
+    }
+
+    /// Text from the TV's keyboard for the page shown.
+    pub fn typed(&mut self, id: MenuId, text: &str, now: f64) {
+        match id {
+            MenuId::Search => self.search.typed(text, now),
+            MenuId::Bookmarks => self.bookmarks.typed(text),
+            _ => {}
+        }
+    }
+
+    /// The microphone key was pressed on a page's keyboard.
+    pub fn take_system_keyboard(&mut self) -> bool {
+        std::mem::take(&mut self.search.system_keyboard) | std::mem::take(&mut self.bookmarks.system_keyboard)
+    }
+
     /// What was shown has changed on the server (after watching): lists
     /// built from it load again when next opened.
     pub fn stale(&mut self) {

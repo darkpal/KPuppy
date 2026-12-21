@@ -64,6 +64,8 @@ pub struct SearchPage {
     seq: u64,
     /// Opened for an actor or director from a card: Back returns there.
     pub over_card: bool,
+    /// The microphone key was pressed: the app opens the TV's keyboard.
+    pub system_keyboard: bool,
     pub lang: Lang,
     pub wanted: Vec<(Call, Ticket)>,
     types_requested: bool,
@@ -93,6 +95,7 @@ impl Default for SearchPage {
             due: None,
             seq: 0,
             over_card: false,
+            system_keyboard: false,
             lang: Lang::default(),
             wanted: Vec::new(),
             types_requested: false,
@@ -262,6 +265,7 @@ impl SearchPage {
                     }
                     KeyOut::Up => self.area = Area::Type,
                     KeyOut::Left => return PageOut::Menu,
+                    KeyOut::System => self.system_keyboard = true,
                     KeyOut::None => {}
                 }
             }
@@ -313,6 +317,19 @@ impl SearchPage {
 
     pub fn moving(&self, now: f64) -> bool {
         self.grid.scroll.moving(now)
+    }
+
+    /// Whether the words have the focus (where the TV's keyboard types).
+    pub fn wants_text(&self) -> bool {
+        self.area == Area::Query && self.dropdown.is_none()
+    }
+
+    /// Text from the TV's keyboard, typed or spoken.
+    pub fn typed(&mut self, text: &str, now: f64) {
+        if self.wants_text() && self.keyboard.insert(text) {
+            self.query = self.keyboard.text.clone();
+            self.changed(now, true);
+        }
     }
 
     pub fn pointer(&mut self, x: f32, y: f32, now: f64) -> bool {

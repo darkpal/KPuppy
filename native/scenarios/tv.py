@@ -120,6 +120,36 @@ class TV:
                 return int(line.split()[1]) // 1024
         return None
 
+    def capture_screen(self, app_dir, local_path):
+        """A picture of the whole screen, video and the TV's own overlays
+        included (com.webos.service.capture): written in the app's own
+        folder, copied here and removed there."""
+        if not any(mark in app_dir.split("/") for mark in APP_FOLDER_MARKS):
+            raise NotAllowed("not the app's folder: " + app_dir)
+        remote = posixpath.join(posixpath.normpath(app_dir), "tv-capture.jpg")
+        message = json.dumps(
+            {"path": remote, "method": "DISPLAY", "width": 960, "height": 540, "format": "JPG"}, separators=(",", ":")
+        )
+        self._ssh(
+            "luna-send -n 1 -w 8000 luna://com.webos.service.capture/executeOneShot {} </dev/null".format(
+                shlex.quote(message)
+            )
+        )
+        argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+        if self.identity:
+            argv += ["-i", self.identity, "-o", "IdentitiesOnly=yes"]
+        argv += [self.ssh, "cat {0} && rm -f {0}".format(shlex.quote(remote))]
+        self.commands.append(" ".join(shlex.quote(a) for a in argv))
+        print("$", self.commands[-1], flush=True)
+        if self.dry_run:
+            return 0
+        done = subprocess.run(argv, capture_output=True, timeout=60)
+        if done.returncode != 0 or not done.stdout:
+            raise RuntimeError("capture failed: " + done.stderr.decode(errors="replace").strip())
+        with open(local_path, "wb") as f:
+            f.write(done.stdout)
+        return len(done.stdout)
+
     def foreground(self):
         """The id of the app in front (read-only), "" if none is reported."""
         out = self._ssh("luna-send -n 1 luna://com.webos.applicationManager/getForegroundAppInfo '{}' </dev/null")

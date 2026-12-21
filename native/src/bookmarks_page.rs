@@ -45,6 +45,8 @@ pub struct BookmarksPage {
     busy: bool,
     /// The app's language: the new folder's name and the keyboard.
     pub lang: crate::i18n::Lang,
+    /// The microphone key was pressed: the app opens the TV's keyboard.
+    pub system_keyboard: bool,
     pub wanted: Vec<(Call, Ticket)>,
     scroll: Tween,
     top: Cell<f32>,
@@ -52,6 +54,20 @@ pub struct BookmarksPage {
 }
 
 impl BookmarksPage {
+    /// Whether a folder's name is being typed (where the TV's keyboard types).
+    pub fn wants_text(&self) -> bool {
+        matches!(self.dialog, Some(Dialog::Create { keyboard: Some(_), .. }))
+    }
+
+    /// Text from the TV's keyboard, typed or spoken.
+    pub fn typed(&mut self, text: &str) {
+        if let Some(Dialog::Create { keyboard: Some(k), name, .. }) = &mut self.dialog
+            && k.insert(text)
+        {
+            *name = k.text.clone();
+        }
+    }
+
     pub fn opened(&mut self, _now: f64) {
         // As the web screen does on each visit: the counts may have changed.
         self.loading = self.folders.is_empty();
@@ -181,6 +197,10 @@ impl BookmarksPage {
             Dialog::Create { focus, keyboard: Some(mut k), name } => match k.press(b) {
                 KeyOut::Done | KeyOut::Down => Some(Dialog::Create { focus: 2, keyboard: None, name: k.text }),
                 KeyOut::Up | KeyOut::Left => Some(Dialog::Create { focus, keyboard: Some(k), name }),
+                KeyOut::System => {
+                    self.system_keyboard = true;
+                    Some(Dialog::Create { focus, keyboard: Some(k), name })
+                }
                 _ => {
                     let name = k.text.clone();
                     Some(Dialog::Create { focus, keyboard: Some(k), name })

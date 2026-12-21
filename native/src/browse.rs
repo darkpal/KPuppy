@@ -1806,6 +1806,18 @@ impl Browse {
             || self.pages.moving(self.menu.selected, now)
     }
 
+    /// Text from the TV's keyboard: to the page shown, if it takes text.
+    pub fn typed(&mut self, text: &str, now: f64) {
+        if self.area == Area::Content {
+            self.pages.typed(self.menu.selected, text, now);
+        }
+    }
+
+    /// Whether the page shown has a field the TV's keyboard types into.
+    pub fn wants_text(&self) -> bool {
+        self.area == Area::Content && self.pages.wants_text(self.menu.selected)
+    }
+
     /// The side menu's width now, in the content's units (kept open, it is
     /// beside the content, which starts at MENU_W in its own units).
     pub fn menu_width(&self) -> f32 {
