@@ -287,7 +287,7 @@ fn other_title(title: &str, lang: Lang) -> Option<&str> {
     let (local, original) = (local.trim(), original.trim());
     let shown = i18n::card_title(title, lang);
     let other = if shown == local { original } else { local };
-    (!other.is_empty() && other != shown).then_some(other)
+    (!other.is_empty() && other != shown && i18n::legible(other)).then_some(other)
 }
 
 /// The year, the length or the seasons, what is new, the genres.
@@ -1029,6 +1029,7 @@ mod tests {
         assert_eq!(other_title("Чужой / Alien", Lang::En), Some("Чужой"));
         assert_eq!(other_title("Без перевода", Lang::Ru), None);
         assert_eq!(other_title("Same / Same", Lang::Ru), None);
+        assert_eq!(other_title("Паразиты / 기생충", Lang::Ru), None);
     }
 
     #[test]

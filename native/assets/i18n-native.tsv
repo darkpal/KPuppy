@@ -9,11 +9,8 @@ retrying	Trying again…	Пробую снова…	Пробую знову…	N
 scanCode	Or point your phone's camera here	Или наведите сюда камеру телефона	Або наведіть сюди камеру телефона	Oder die Handykamera hierauf richten
 codeRenewed	The old code expired; this is a new one	Старый код истёк, это новый	Старий код сплив, це новий	Der alte Code ist abgelaufen, das ist ein neuer
 sessionEnded	The server ended the session. Please sign in again.	Сервер завершил вход. Войдите снова.	Сервер завершив вхід. Увійдіть знову.	Der Server hat die Sitzung beendet. Bitte erneut anmelden.
-openLater	The title page comes in stage 4	Карточка фильма появится на этапе 4	Картка фільму з'явиться на етапі 4	Die Titelseite kommt in Phase 4
-sectionLater	This section comes in stage {n}	Этот раздел появится на этапе {n}	Цей розділ з'явиться на етапі {n}	Dieser Bereich kommt in Phase {n}
 exitAgain	Press Back again to exit	Нажмите Back ещё раз, чтобы выйти	Натисніть Back ще раз, щоб вийти	Zum Beenden noch einmal Zurück drücken
 lostMarked	Marked: lost	Отметка «потерялся» поставлена	Позначку «загубився» поставлено	Markiert: verloren
-endsAt	ends at {time}	закончится в {time}	закінчиться о {time}	endet um {time}
 continueFrom	Continue from {time}	Продолжить с {time}	Продовжити з {time}	Fortsetzen ab {time}
 fromStart	From the start	С начала	З початку	Von vorn
 nextIn	Next episode in {n} s	Следующая серия через {n} с	Наступна серія через {n} с	Nächste Folge in {n} s
@@ -25,7 +22,6 @@ playFailed	Playback failed	Не удалось воспроизвести	Не �
 problemUnplayable	The TV could not play this stream	Телевизор не смог воспроизвести этот поток	Телевізор не зміг відтворити цей потік	Der Fernseher konnte diesen Stream nicht abspielen
 problemNoStream	KinoPub has no stream for this video	У KinoPub нет потока для этого видео	У KinoPub немає потоку для цього відео	KinoPub hat keinen Stream für dieses Video
 otherQuality	Choose another quality	Выбрать другое качество	Вибрати іншу якість	Andere Qualität wählen
-subtitlesOffHint	off	выкл.	вимк.	aus
 subtitleSize	Size	Размер	Розмір	Größe
 subtitleSmall	Small	Мелкий	Дрібний	Klein
 subtitleMedium	Medium	Средний	Середній	Mittel
@@ -35,7 +31,6 @@ streamInfo	Stream details	Сведения о потоке	Відомості п
 bufferAhead	buffer {n} s	буфер {n} с	буфер {n} с	Puffer {n} s
 keySpace	Space	Пробел	Пробіл	Leerzeichen
 keyClear	Clear	Очистить	Очистити	Löschen
-keyDone	Done	Готово	Готово	Fertig
 systemPlayerFailed	The TV's player did not open	Не удалось открыть плеер телевизора	Не вдалося відкрити плеєр телевізора	Der Player des Fernsehers ließ sich nicht öffnen
 menuCatalog	Catalogue	Каталог	Каталог	Katalog
 menuMine	Mine	Моё	Моє	Meins
@@ -72,7 +67,6 @@ moreAbout	More	Подробнее	Докладніше	Mehr
 allEpisodes	All episodes	Все серии	Усі серії	Alle Folgen
 imWatching	I’m watching	Я смотрю	Я дивлюся	Ich schaue
 toBookmarks	To bookmarks	В закладки	У закладки	Merken
-newFolder	New folder	Новая папка	Нова тека	Neuer Ordner
 factCountry	Country	Страна	Країна	Land
 factGenres	Genres	Жанры	Жанри	Genres
 factVoices	Voices	Озвучки	Озвучення	Tonspuren

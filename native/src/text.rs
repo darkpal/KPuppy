@@ -306,11 +306,13 @@ impl Text {
     }
 
     fn key(&self, style: Style, ch: char) -> GlyphKey {
-        GlyphKey {
-            font: style.font,
-            index: self.fonts[style.font].lookup_glyph_index(ch),
-            size: (style.px * 4.0).round() as u32,
-        }
+        let font = &self.fonts[style.font];
+        let index = match font.lookup_glyph_index(ch) {
+            0 => font.lookup_glyph_index(stand_in(ch)),
+            _ if ch == SOFT_HYPHEN => font.lookup_glyph_index(NOTHING),
+            index => index,
+        };
+        GlyphKey { font: style.font, index, size: (style.px * 4.0).round() as u32 }
     }
 
     fn glyph(&mut self, key: GlyphKey, gfx: Option<&mut Gfx>) -> Glyph {
@@ -594,6 +596,25 @@ impl Text {
     }
 }
 
+/// Shows where a word may be divided; nothing is drawn for it.
+const SOFT_HYPHEN: char = '\u{ad}';
+/// The space of no width, which is drawn for marks that only steer a layout.
+const NOTHING: char = '\u{200b}';
+
+/// What is drawn for a character the fonts lack: the one closest to it.
+fn stand_in(ch: char) -> char {
+    match ch {
+        '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => ' ',
+        '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' => NOTHING,
+        '\u{fe00}'..='\u{fe0f}' | '\u{feff}' => NOTHING,
+        '\u{2010}' | '\u{2011}' | '\u{2043}' => '-',
+        '\u{2032}' | '\u{2035}' | '\u{201b}' => '\'',
+        '\u{2033}' | '\u{2036}' | '\u{201f}' => '"',
+        '\u{2024}' | '\u{2027}' => '·',
+        _ => ch,
+    }
+}
+
 /// Glyphs and icons to make ahead of need: the characters of Russian and
 /// English titles in the styles the browsing screens draw them in, and the
 /// icons at the sizes they are drawn at.
@@ -670,6 +691,39 @@ mod tests {
 
     fn text() -> Text {
         Text::new(&crate::fonts::ALL).unwrap()
+    }
+
+    #[test]
+    fn characters_the_fonts_lack_have_a_stand_in() {
+        let mut t = text();
+        let s = Style { font: MEDIUM, px: 100.0 };
+        for (given, drawn) in [
+            ("1\u{202f}240", "1 240"),
+            ("6\u{2032} 2\u{2033}", "6' 2\""),
+            ("co\u{2011}op", "co-op"),
+            ("сло\u{ad}во\u{200e}", "слово"),
+        ] {
+            assert_eq!(t.measure(s, given), t.measure(s, drawn), "{given:?}");
+        }
+        assert_eq!(t.measure(s, "\u{ad}\u{200b}\u{feff}"), 0.0);
+    }
+
+    #[test]
+    fn the_fonts_have_the_letters_of_titles_and_their_kerning() {
+        let t = text();
+        for (i, font) in t.fonts.iter().enumerate() {
+            for ch in "Её Ґїєі ČšğŁÅøñß Κυνόδοντας Việt — …«»„“”’•·№™€₴₽½←→".chars()
+            {
+                assert_ne!(font.lookup_glyph_index(ch), 0, "font {i} has no {ch}");
+            }
+            // «Го» and "To" close up, equal digits do not differ.
+            for (a, b) in [('Г', 'о'), ('T', 'o'), ('А', 'У')] {
+                assert!(font.horizontal_kern(a, b, 100.0).is_some_and(|k| k < -1.0), "font {i}: {a}{b}");
+            }
+            let digits = even_digits("0123456789");
+            let widths: Vec<f32> = digits.chars().map(|c| font.metrics(c, 100.0).advance_width).collect();
+            assert!(widths.iter().all(|w| *w == widths[0]), "font {i}: {widths:?}");
+        }
     }
 
     #[test]

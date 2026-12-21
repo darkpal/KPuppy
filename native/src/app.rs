@@ -351,9 +351,12 @@ impl App {
         self.network = Some(network);
     }
 
-    /// The browsing screens with the app's settings: the settings page's
-    /// copy, «Continue watching» and the menu kept open.
+    /// The browsing screens with what the app keeps on this TV: the settings
+    /// page's copy, «Continue watching», the menu kept open, the recent
+    /// searches.
     fn browse_settings(&mut self, dir: Option<PathBuf>, now: f64) {
+        let recent = crate::search_page::Recent::load(dir.clone());
+        self.browse.pages.search.recent = std::rc::Rc::new(std::cell::RefCell::new(recent));
         self.browse.pages.settings.local = self.local.clone();
         self.browse.pages.settings.dir = dir;
         self.browse.pinned = self.local.pin_menu;
@@ -365,8 +368,6 @@ impl App {
         self.browse = Browse::new(crate::probe::unix_now() as i64, self.lang);
         self.nav.clear();
         let dir = self.network.as_ref().and_then(|n| n.dir.clone());
-        let recent = crate::search_page::Recent::load(dir.clone());
-        self.browse.pages.search.recent = std::rc::Rc::new(std::cell::RefCell::new(recent));
         self.browse_settings(dir, now);
     }
 
@@ -646,6 +647,10 @@ impl App {
             let session = Arc::new(Session::open(network.dir.as_ref().map(|d| d.join(SESSION_FILE))));
             self.api = Some(Api::new(Arc::clone(&network.transport), session, network.base.clone(), 3));
         }
+        if notice.is_none() {
+            // What this user searched for is not the next one's business.
+            self.browse.pages.search.recent.borrow_mut().clear();
+        }
         self.new_browse(now);
         self.close_pages(now);
         self.prepared = None;
@@ -696,7 +701,6 @@ impl App {
         self.screens.last().unwrap_or(&Screen::Browse)
     }
 
-    /// The remembered quality of a title, for its card.
     /// The remembered quality of a title, else the default quality of the
     /// settings (defaultQuality picks the card's first quality).
     fn remembered(&self, id: u64) -> Option<String> {
@@ -2045,6 +2049,35 @@ mod tests {
         press(&mut app, SC_WEBOS_BACK, 3.0);
         app.update(3.1);
         assert_eq!(app.text_input.take(), Some(false));
+    }
+
+    #[test]
+    fn recent_searches_outlive_the_app_but_not_the_user() {
+        struct Nobody;
+        impl Transport for Nobody {
+            fn send(&self, _: &crate::net::Request) -> Result<crate::net::Response, crate::net::NetError> {
+                Err(crate::net::NetError::Connection("no network in tests".into()))
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("kpuppy-signout-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let started = |dir: &PathBuf| {
+            let mut app = App::default();
+            let base = String::from("https://api.invalid");
+            let transport: Arc<dyn Transport> = Arc::new(Nobody);
+            app.connect(Network { transport, base, dir: Some(dir.clone()), hardware: String::new() }, 0.0);
+            app
+        };
+        started(&dir).browse.pages.search.recent.borrow_mut().add("маяк");
+        let mut app = started(&dir);
+        let words = |app: &App| app.browse.pages.search.recent.borrow().words.clone();
+        assert_eq!(words(&app), ["маяк"]);
+        // The server ended the session: the same user signs in again.
+        app.sign_out(Some("sessionEnded"), 1.0);
+        assert_eq!(words(&app), ["маяк"]);
+        app.sign_out(None, 2.0);
+        assert!(words(&app).is_empty() && words(&started(&dir)).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

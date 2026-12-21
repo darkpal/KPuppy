@@ -223,6 +223,11 @@ pub fn note(badge: &str, lang: Lang) -> String {
     }
 }
 
+/// Written in letters the app's fonts have: Latin, Greek, Cyrillic.
+pub fn legible(text: &str) -> bool {
+    text.chars().all(|c| matches!(c as u32, 0..=0x52f | 0x1e00..=0x1eff | 0x2000..=0x2bff | 0xfe00..=0xfe0f | 0xfeff))
+}
+
 /// "Local / Original" as the card shows it in `lang`.
 pub fn card_title(title: &str, lang: Lang) -> &str {
     match title.split_once('/') {
@@ -230,98 +235,10 @@ pub fn card_title(title: &str, lang: Lang) -> &str {
         Some((local, original)) => {
             let (local, original) = (local.trim(), original.trim());
             let (first, second) = if lang.prefers_local_titles() { (local, original) } else { (original, local) };
-            if first.is_empty() { second } else { first }
+            if first.is_empty() || (!legible(first) && !second.is_empty()) { second } else { first }
         }
     }
 }
-
-/// Keys of the strings the app draws; checked against the table in tests.
-#[cfg(test)]
-pub const USED_KEYS: &[&str] = &[
-    "menuHome",
-    "menuSearch",
-    "menuHistory",
-    "menuMovies",
-    "menuSeries",
-    "menuConcerts",
-    "menu3D",
-    "menuDocs",
-    "menuTvShows",
-    "menuLiveTV",
-    "menuCollections",
-    "menuBookmarks",
-    "menuWatching",
-    "menuSettings",
-    "menuProfile",
-    "categoryMovies",
-    "categorySeries",
-    "categoryConcerts",
-    "category3D",
-    "categoryDocs",
-    "categoryTvShows",
-    "categoryContinueWatching",
-    "popularMovies",
-    "freshMovies",
-    "popularSeries",
-    "freshSeries",
-    "newConcerts",
-    "newDocs",
-    "newDocuseries",
-    "newTvShows",
-    "loading",
-    "loadingContent",
-    "loadingMore",
-    "errorNoItems",
-    "authTitle",
-    "authInstructions",
-    "authVisit",
-    "authEnterCode",
-    "authWaiting",
-    "genre",
-    "country",
-    "sort",
-    "year",
-    "quality",
-    "filterKp",
-    "filterImdb",
-    "filterFinished",
-    "allGenres",
-    "allCountries",
-    "allYears",
-    "allQualities",
-    "filter4k",
-    "ratingAny",
-    "ratingFrom6",
-    "ratingFrom7",
-    "ratingFrom8",
-    "finishedAny",
-    "finishedOnly",
-    "sortNewest",
-    "sortRating",
-    "sortViews",
-    "sortYear",
-    "sortTitle",
-    "profile",
-    "logout",
-    "subscription",
-    "subscriptionActive",
-    "subscriptionInactive",
-    "expires",
-    "daysLeft",
-    "errorLoading",
-    "retry",
-    "positionOf",
-    "reset",
-    "noConnection",
-    "retrying",
-    "scanCode",
-    "codeRenewed",
-    "sessionEnded",
-    "openLater",
-    "sectionLater",
-    "exitAgain",
-    "lostMarked",
-];
 
 #[cfg(test)]
 mod tests {
@@ -350,14 +267,76 @@ mod tests {
         assert_eq!(tr(Lang::Ru, "noSuchKey"), "noSuchKey");
     }
 
+    /// The app's sources, without their tests.
+    fn sources() -> Vec<(String, String)> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let files = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
+        let rust = files.filter(|p| p.extension().is_some_and(|e| e == "rs"));
+        rust.map(|p| {
+            let text = std::fs::read_to_string(&p).unwrap();
+            let code = text.split("#[cfg(test)]\nmod tests").next().unwrap_or_default().to_owned();
+            (p.file_name().unwrap().to_string_lossy().into_owned(), code)
+        })
+        .collect()
+    }
+
+    /// The string literals of a piece of code that could name a string.
+    fn names(code: &str) -> impl Iterator<Item = &str> {
+        code.split('"')
+            .skip(1)
+            .step_by(2)
+            .filter(|s| s.starts_with(|c: char| c.is_ascii_lowercase()) && s.chars().all(|c| c.is_ascii_alphanumeric()))
+    }
+
+    /// What stands between the bracket `code` starts with and its pair.
+    fn arguments(code: &str) -> &str {
+        let mut depth = 0;
+        for (i, c) in code.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                return &code[..i];
+            }
+        }
+        code
+    }
+
     #[test]
     fn every_key_the_app_uses_is_in_the_table() {
-        for key in USED_KEYS {
-            assert!(strings().contains_key(key), "{key} is in neither assets/i18n.tsv nor assets/i18n-native.tsv");
+        let mut checked = 0;
+        for (file, code) in sources() {
+            for call in ["tr(", "tr_with("] {
+                for (at, _) in code.match_indices(call) {
+                    if code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                        continue;
+                    }
+                    let inside = arguments(&code[at + call.len() - 1..]);
+                    // The values of the placeholders are not names of strings.
+                    for key in names(inside.split("&[").next().unwrap_or_default()) {
+                        assert!(strings().contains_key(key), "{file}: {key} is in no table of assets/");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 100, "only {checked} names were found");
+        for (key, _) in strings().iter() {
             for lang in Lang::ALL {
                 assert!(!tr(lang, key).is_empty(), "{key} is empty in {lang:?}");
             }
         }
+    }
+
+    #[test]
+    fn every_string_of_the_native_table_is_used() {
+        let code: String = sources().into_iter().map(|s| s.1).collect();
+        let used: std::collections::HashSet<&str> = names(&code).collect();
+        let keys = include_str!("../assets/i18n-native.tsv").lines().filter(|l| !l.starts_with('#')).skip(1);
+        let unused: Vec<&str> = keys.filter_map(|l| l.split('\t').next()).filter(|k| !used.contains(k)).collect();
+        assert!(unused.is_empty(), "nothing draws {unused:?}");
     }
 
     #[test]
@@ -385,6 +364,7 @@ mod tests {
         assert_eq!(card_title("Чужой / Alien", Lang::Uk), "Чужой");
         assert_eq!(card_title("Чужой / Alien", Lang::En), "Alien");
         assert_eq!(card_title("Чужой / ", Lang::De), "Чужой");
+        assert_eq!(card_title("Паразиты / 기생충", Lang::En), "Паразиты", "no letters to draw it with");
         assert_eq!(card_title("Без перевода", Lang::En), "Без перевода");
     }
 }

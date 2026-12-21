@@ -65,7 +65,8 @@ native/
     compat.rs                 getauxval for the glibc 2.12 sysroot
     control.rs                control channel (test builds only)
   build.rs                    package version (x.y.z, test builds x.y.z+9000)
-  assets/fonts/               Roboto Regular, Medium and Bold (Apache License 2.0)
+  assets/fonts/               Fira Sans and Fira Sans Condensed (SIL Open Font License),
+                              cut down by scripts/cut-fonts.py
   assets/i18n.tsv             the web app's strings (scripts/import-translations.py)
   assets/i18n-native.tsv      strings only the native app has
   testdata/                   test posters (public domain) and titles, for tests and the fake server
@@ -562,8 +563,10 @@ Facts the probe and the scenarios found on the OLED55GX3LA (webOS 5.4.1):
 - **Text with [`fontdue`](https://crates.io/crates/fontdue).** Pure Rust, no
   C library to cross-compile; glyphs are rasterized once into an RGBA atlas
   and each line's layout and wrapping is cached, so a frame costs one lookup
-  per string. Roboto is embedded in the binary; Bold stands in for the web
-  app's weights 600 and 700.
+  per string. Fira Sans is embedded in the binary: Regular, Medium and
+  SemiBold, and the condensed Medium and SemiBold for the lines under
+  posters. `scripts/cut-fonts.py` cuts the families down to Latin, Greek and
+  Cyrillic and turns their kerning into the plain table fontdue reads.
 - **Icons with [`kurbo`](https://crates.io/crates/kurbo) and
   [`ab_glyph_rasterizer`](https://crates.io/crates/ab_glyph_rasterizer).**
   The web app's Material icons and rating logos are SVG paths; kurbo parses

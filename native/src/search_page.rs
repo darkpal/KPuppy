@@ -86,12 +86,12 @@ impl Recent {
 
     fn save(&self) {
         let Some(dir) = &self.dir else { return };
-        let path = dir.join(Self::FILE);
-        let _ = if self.words.is_empty() {
-            std::fs::remove_file(path)
+        if self.words.is_empty() {
+            let _ = std::fs::remove_file(dir.join(Self::FILE));
         } else {
-            std::fs::write(path, serde_json::to_string(&self.words).unwrap_or_default())
-        };
+            let text = serde_json::to_string(&self.words).unwrap_or_default();
+            crate::app::write_private(dir, Self::FILE, text.as_bytes());
+        }
     }
 }
 

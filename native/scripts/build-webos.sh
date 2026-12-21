@@ -99,7 +99,7 @@ rm -rf build/ipk
 mkdir -p "$stage/licenses" dist
 cp "$BIN" "$stage/kpuppy-native"
 cp webos/icon.png webos/largeIcon.png "$stage/"
-cp assets/fonts/LICENSE-Roboto.txt "$stage/licenses/"
+cp assets/fonts/LICENSE-FiraSans.txt "$stage/licenses/"
 cp ../LICENSE "$stage/licenses/LICENSE-KPuppy.txt"
 sed -e "s/0\.0\.0-placeholder/$PACKAGE_VERSION/" -e "s/\"title\": \"KPuppy Native\"/\"title\": \"$TITLE\"/" \
   webos/appinfo.json > "$stage/appinfo.json"
