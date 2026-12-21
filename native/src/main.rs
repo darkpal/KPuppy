@@ -758,8 +758,6 @@ fn main() {
         }
         let t_begin = Instant::now();
         gfx.begin(draw_w, draw_h, ui::BG);
-        // With vsync the driver can hold the first call that touches the
-        // frame until a buffer is free: that wait is not the app's work.
         let t_begun = Instant::now();
         if *app.top() == Screen::Browse {
             let mut painter = browse_ui::Painter {
@@ -802,9 +800,19 @@ fn main() {
             }
         }
         let t_draw = Instant::now();
-        let waited = t_begun.duration_since(t_begin);
-        app.stats.record_work(now, (t_draw.duration_since(t_input) - waited).as_secs_f32() * 1000.0);
+        app.stats.record_work(now, t_draw.duration_since(t_input).as_secs_f32() * 1000.0);
         sdl.gl_swap_window(window);
+        let t_swapped = Instant::now();
+        // With vsync the driver holds the first call that touches a frame
+        // buffer until the display has freed one. Making that call here, at
+        // the end of the frame, ends every frame in step with the display:
+        // the next frame reads input and the clock right after the display
+        // took this one (a frame less of input lag, animation times one
+        // refresh apart), and the time between frame ends is the time
+        // between frames on the screen.
+        if app.visible {
+            gfx.acquire(draw_w, draw_h, ui::BG);
+        }
         view.frames += 1;
 
         let end = Instant::now();
@@ -817,12 +825,12 @@ fn main() {
         if view.frames == 1 {
             let line = format!(
                 "Startup: {:.0} ms to first frame (SDL {:.0} · window+GL {:.0} · fonts {:.0} · probes {:.0} · drawing {:.0})",
-                ms_since(end),
+                ms_since(t_swapped),
                 ms_since(t_sdl),
                 ms_since(t_gl) - ms_since(t_sdl),
                 ms_since(t_fonts) - ms_since(t_gl),
                 ms_since(t_probe) - ms_since(t_fonts),
-                ms_since(end) - ms_since(t_probe)
+                ms_since(t_swapped) - ms_since(t_probe)
             );
             eprintln!("kpuppy-native: {line}");
             app.journal.log(uptime_ms(), "info", &line);
@@ -843,14 +851,15 @@ fn main() {
                     other => other.name(),
                 };
                 slow_detail = format!(
-                    "events {:.0} · draw {:.0} (wait {:.0}, build {:.0}, flush {:.0}, posters {:.0}) · swap {:.0} ms; {screen}; {events} events, {} journal lines, {} layouts, {} glyphs, {} uploads, {} draw calls, {} quads{}",
+                    "events {:.0} · draw {:.0} (setup {:.0}, build {:.0}, flush {:.0}, posters {:.0}) · swap {:.0} · wait {:.0} ms; {screen}; {events} events, {} journal lines, {} layouts, {} glyphs, {} uploads, {} draw calls, {} quads{}",
                     part(last_frame_end, t_input),
                     part(t_input, t_draw),
                     part(t_begin, t_begun),
                     part(t_begun, t_built),
                     part(t_built, t_flushed),
                     part(t_flushed, t_images),
-                    part(t_draw, end),
+                    part(t_draw, t_swapped),
+                    part(t_swapped, end),
                     app.journal.total - journal_before,
                     text.layouts_built - layouts_before,
                     text.rasterized - glyphs_before,

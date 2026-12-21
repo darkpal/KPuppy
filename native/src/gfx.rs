@@ -117,6 +117,8 @@ pub struct Gfx {
     white_uv: (f32, f32),
     /// The texture the queued quads sample.
     bound: glow::Texture,
+    /// The next frame's buffer was cleared by [`Gfx::acquire`].
+    cleared: bool,
     /// The scissor rectangle in effect.
     clip: Option<(i32, i32, i32, i32)>,
     /// Draw calls issued in the current frame.
@@ -197,6 +199,7 @@ impl Gfx {
                 screen: (1.0, 1.0),
                 white_uv: (half, half),
                 bound: atlas,
+                cleared: false,
                 clip: None,
                 draw_calls: 0,
                 quads: 0,
@@ -208,6 +211,23 @@ impl Gfx {
     }
 
     /// Starts a frame: sets the viewport and state, clears to `clear`.
+    /// Clears the next frame's buffer. With vsync the driver holds this
+    /// first call that touches a buffer until the display has freed one, so
+    /// the frame loop makes it right after the swap: the call returns in
+    /// step with the display, and its time is the wait for the display.
+    pub fn acquire(&mut self, width: i32, height: i32, clear: Color) {
+        let gl = &self.gl;
+        unsafe {
+            gl.viewport(0, 0, width, height);
+            gl.disable(glow::SCISSOR_TEST);
+            let [r, g, b, _] = clear.0;
+            gl.clear_color(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+        self.cleared = true;
+    }
+
+    /// Starts drawing a frame, clearing it unless [`Gfx::acquire`] did.
     pub fn begin(&mut self, width: i32, height: i32, clear: Color) {
         self.screen = (width.max(1) as f32, height.max(1) as f32);
         self.draw_calls = 0;
@@ -226,9 +246,11 @@ impl Gfx {
             // Keep destination alpha at 1 so the TV compositor never sees a
             // translucent UI plane.
             gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
-            let [r, g, b, _] = clear.0;
-            gl.clear_color(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT);
+            if !self.cleared {
+                let [r, g, b, _] = clear.0;
+                gl.clear_color(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0);
+                gl.clear(glow::COLOR_BUFFER_BIT);
+            }
             gl.use_program(Some(self.program));
             gl.uniform_2_f32(self.u_screen.as_ref(), self.screen.0, self.screen.1);
             gl.active_texture(glow::TEXTURE0);
@@ -246,6 +268,7 @@ impl Gfx {
             gl.vertex_attrib_pointer_f32(3, 4, glow::FLOAT, false, stride, 20);
             gl.vertex_attrib_pointer_f32(4, 2, glow::FLOAT, false, stride, 36);
         }
+        self.cleared = false;
     }
 
     /// Makes later quads sample `texture`, drawing what was queued first.
