@@ -115,7 +115,10 @@ impl Screen<'_> {
 }
 
 fn button_code(app: &App, b: Button) -> Option<String> {
-    app.seen.find(b).map(|k| format!("{} · {:#x}", k.scancode, k.keycode))
+    app.seen.find(b).map(|k| match k.scancode {
+        crate::input::SC_POINTER_CLICK => "щелчок колесом".to_owned(),
+        _ => format!("{} · {:#x}", k.scancode, k.keycode),
+    })
 }
 
 pub fn draw(sc: &mut Screen, app: &App, view: &View, now: f64, cursor_px: Option<(f32, f32)>) {

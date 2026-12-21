@@ -8,6 +8,9 @@
 use std::collections::VecDeque;
 
 pub const SC_RETURN: i32 = 40;
+/// Not an SDL scancode (those are never negative): a left click, which is
+/// what pressing the Magic Remote's wheel sends while the pointer is shown.
+pub const SC_POINTER_CLICK: i32 = -1;
 pub const SC_ESCAPE: i32 = 41;
 pub const SC_F1: i32 = 58;
 pub const SC_F2: i32 = 59;
@@ -101,6 +104,7 @@ impl Button {
 /// buttons on a desktop keyboard; Escape stands in for Back.
 pub fn classify(scancode: i32, keycode: i32) -> Option<Button> {
     Some(match scancode {
+        SC_POINTER_CLICK => Button::Ok,
         SC_UP => Button::Up,
         SC_DOWN => Button::Down,
         SC_LEFT => Button::Left,

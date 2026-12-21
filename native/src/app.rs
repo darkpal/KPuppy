@@ -6,8 +6,8 @@
 //! the report pager on top. Back returns to the screen below.
 
 use crate::input::{
-    BackAction, BackGate, Button, Combo, EventLog, HoldToExit, SC_WEBOS_CURSOR_HIDE, SC_WEBOS_CURSOR_SHOW, SeenKeys,
-    classify, describe_key, describe_key_short,
+    BackAction, BackGate, Button, Combo, EventLog, HoldToExit, SC_POINTER_CLICK, SC_WEBOS_CURSOR_HIDE,
+    SC_WEBOS_CURSOR_SHOW, SeenKeys, classify, describe_key, describe_key_short,
 };
 use crate::journal::Journal;
 use crate::sdl::{Event, event_type_name, window_event, window_event_name};
@@ -155,6 +155,17 @@ impl App {
                 let text = format!("MOUSE BUTTON {button} {state} at {x},{y}{clicks}");
                 self.journal.log(ms(now), "event", &text);
                 self.log.push(now, text);
+                // The Magic Remote's wheel press arrives as a left click while
+                // the pointer is shown (on the TV, nearly always): it is OK.
+                if button == 1 {
+                    if down {
+                        self.seen.record(SC_POINTER_CLICK, 1, || "щелчок колесом при курсоре (OK)".to_owned());
+                        self.act(Button::Ok, false, now);
+                    } else {
+                        self.seen.record_release(SC_POINTER_CLICK, 1);
+                        self.release(Button::Ok);
+                    }
+                }
             }
             Event::MouseWheel { x, y, flipped } => {
                 self.wheel.0 += x;
@@ -399,6 +410,29 @@ mod tests {
         app.update(9.0);
         assert!(app.exit.is_none());
         assert!(app.report_requested);
+    }
+
+    #[test]
+    fn pointer_click_is_ok() {
+        let click = |down| Event::MouseButton { down, button: 1, clicks: 1, x: 10, y: 10 };
+        let mut app = App::default();
+        app.handle(&click(true), 1.0, &Names);
+        assert!(app.seen.find(Button::Ok).is_some());
+        app.handle(&click(false), 1.2, &Names);
+        assert!(app.held.is_empty());
+        // Held for 3 s it is the fallback exit, as OK is.
+        app.handle(&click(true), 2.0, &Names);
+        app.update(5.1);
+        assert_eq!(app.exit.as_deref(), Some("OK held"));
+        // On diagnostics a click sends the report, as OK does.
+        let mut app = App::default();
+        open_diagnostics(&mut app, 0.0);
+        app.handle(&click(true), 5.0, &Names);
+        assert!(app.report_requested);
+        // Other buttons are not OK.
+        let mut app = App::default();
+        app.handle(&Event::MouseButton { down: true, button: 3, clicks: 1, x: 0, y: 0 }, 1.0, &Names);
+        assert!(app.seen.find(Button::Ok).is_none());
     }
 
     #[test]
