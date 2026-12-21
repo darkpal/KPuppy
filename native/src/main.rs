@@ -21,6 +21,8 @@ mod details;
 #[cfg(feature = "test-channel")]
 mod fake;
 mod feed;
+#[cfg(feature = "test-channel")]
+mod film;
 mod fonts;
 mod gfx;
 mod history_page;
@@ -819,8 +821,13 @@ fn main() {
     let mut snapshot_replies: Vec<std::sync::mpsc::Sender<control::Reply>> = Vec::new();
     let (mut slow_pending, mut slow_worst, mut slow_logged_at) = (0u32, 0.0f32, 0.0f64);
     let mut pointer_hide_failed = false;
+    // Test builds: a film of the interface has its own, even time.
+    #[cfg(feature = "test-channel")]
+    let mut film = film::Film::from_env();
     loop {
         let now = start.elapsed().as_secs_f64();
+        #[cfg(feature = "test-channel")]
+        let now = film.as_mut().map_or(now, film::Film::next_frame);
         let (journal_before, layouts_before, glyphs_before) = (app.journal.total, text.layouts_built, text.rasterized);
         let text_time_before = text.text_time;
         let mut events = 0u32;
@@ -901,8 +908,12 @@ fn main() {
                 &images.stats,
                 &frame_info,
                 fake.as_deref(),
+                film.as_mut().map_or_else(Vec::new, |f| f.due(now)),
                 now,
             ));
+            if film.as_ref().is_some_and(|f| f.ended) {
+                app.exit = Some("the film is done".into());
+            }
             view.test_banner = showcase.is_none().then(|| test_build::banner(&control, fake.is_some()));
         }
         if app.report_requested {
@@ -1018,6 +1029,10 @@ fn main() {
                 let pixels = control::Reply::Pixels { width: draw_w as u32, height: draw_h as u32, rgba: rgba.clone() };
                 let _ = reply.send(pixels);
             }
+        }
+        #[cfg(feature = "test-channel")]
+        if let Some(f) = film.as_mut().filter(|f| f.wants_frame()) {
+            f.frame(&gfx.read_pixels(draw_w, draw_h));
         }
         let t_draw = Instant::now();
         app.stats.record_work(now, t_draw.duration_since(t_input).as_secs_f32() * 1000.0);
@@ -1302,7 +1317,7 @@ mod test_build {
     use std::sync::mpsc::Sender;
 
     use crate::app::{App, Screen};
-    use crate::control::{self, Command, Control, Reply, Status};
+    use crate::control::{self, Command, Control, Reply, Request, Status};
     use crate::images::ImageStats;
     use crate::input::Button;
     use crate::report::json_escape;
@@ -1822,12 +1837,16 @@ mod test_build {
         images: &ImageStats,
         frame: &FrameInfo,
         fake: Option<&crate::fake::Fake>,
+        scripted: Vec<Command>,
         now: f64,
     ) -> Vec<Sender<Reply>> {
         channel.note_status(app);
         note_video(channel, app);
         let mut snapshots = Vec::new();
-        for request in channel.control.poll() {
+        // A film's own commands: nobody waits for the replies.
+        let (silent, _) = std::sync::mpsc::channel();
+        let scripted = scripted.into_iter().map(|command| Request { command, reply: silent.clone() });
+        for request in scripted.chain(channel.control.poll()) {
             let answer = match request.command {
                 // Answered by the channel's own thread; never sent here.
                 Command::Pair(_) | Command::Ping => "{\"ok\":true}".to_owned(),

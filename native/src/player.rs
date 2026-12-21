@@ -116,7 +116,7 @@ impl SimStream {
             time_ms: 0,
             playing: false,
             started: false,
-            last: std::time::Instant::now(),
+            last: sim_clock(),
             events: vec![Event::Loaded],
             ended: false,
         }
@@ -126,7 +126,7 @@ impl SimStream {
 impl Stream for SimStream {
     fn play(&mut self) {
         self.playing = true;
-        self.last = std::time::Instant::now();
+        self.last = sim_clock();
         self.events.push(Event::Playing);
         if !self.started {
             self.started = true;
@@ -153,7 +153,7 @@ impl Stream for SimStream {
     }
     fn select_audio(&mut self, _index: usize) {}
     fn poll(&mut self) -> Vec<Event> {
-        let now = std::time::Instant::now();
+        let now = sim_clock();
         if self.playing && !self.ended {
             self.time_ms = (self.time_ms + now.duration_since(self.last).as_millis() as i64).min(self.duration_ms);
             self.events.push(Event::Time(self.time_ms));
@@ -171,6 +171,14 @@ impl Stream for SimStream {
     fn released(&mut self) -> bool {
         true
     }
+}
+
+/// The simulated stream's clock: a film of the interface has its own time.
+fn sim_clock() -> std::time::Instant {
+    #[cfg(feature = "test-channel")]
+    return crate::film::instant();
+    #[cfg(not(feature = "test-channel"))]
+    std::time::Instant::now()
 }
 
 /// Opens a stream in a window: the media server on the TV, a simulated
