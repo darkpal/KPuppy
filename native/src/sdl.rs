@@ -129,6 +129,48 @@ struct KeyboardEvent {
     keysym: Keysym,
 }
 
+/// `SDL_KeyboardEvent` of LG's webOS SDL: an `inputSource` field follows
+/// `windowID`, so everything after it sits 4 bytes later than in upstream
+/// SDL (SDL_events.h of the webOS sysroot; confirmed on an LG OLED55GX3LA
+/// with webOS 5.4.1). Text input and editing events have the same field,
+/// mouse and window events do not.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct WebOsKeyboardEvent {
+    type_: u32,
+    timestamp: u32,
+    window_id: u32,
+    input_source: u32,
+    state: u8,
+    repeat: u8,
+    padding2: u8,
+    padding3: u8,
+    keysym: Keysym,
+}
+
+/// Which `SDL_KeyboardEvent` layout the loaded SDL uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyLayout {
+    Upstream,
+    WebOs,
+}
+
+impl KeyLayout {
+    pub fn name(self) -> &'static str {
+        match self {
+            KeyLayout::Upstream => "upstream",
+            KeyLayout::WebOs => "webOS (inputSource)",
+        }
+    }
+
+    fn other(self) -> KeyLayout {
+        match self {
+            KeyLayout::Upstream => KeyLayout::WebOs,
+            KeyLayout::WebOs => KeyLayout::Upstream,
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct MouseMotionEvent {
@@ -198,6 +240,7 @@ struct TextInputEvent {
 union RawEvent {
     type_: u32,
     key: KeyboardEvent,
+    webos_key: WebOsKeyboardEvent,
     motion: MouseMotionEvent,
     button: MouseButtonEvent,
     wheel: MouseWheelEvent,
@@ -211,11 +254,36 @@ const _: () = assert!(std::mem::size_of::<RawEvent>() == 56);
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Quit,
-    Key { down: bool, repeat: bool, scancode: i32, keycode: i32, modifiers: u16 },
-    MouseMotion { x: i32, y: i32 },
-    MouseButton { down: bool, button: u8, clicks: u8, x: i32, y: i32 },
-    MouseWheel { x: i32, y: i32, flipped: bool },
-    Window { event: u8, data1: i32, data2: i32 },
+    /// `source` is LG's `inputSource` field (webOS SDL only).
+    Key {
+        down: bool,
+        repeat: bool,
+        scancode: i32,
+        keycode: i32,
+        modifiers: u16,
+        source: Option<u32>,
+    },
+    MouseMotion {
+        x: i32,
+        y: i32,
+    },
+    MouseButton {
+        down: bool,
+        button: u8,
+        clicks: u8,
+        x: i32,
+        y: i32,
+    },
+    MouseWheel {
+        x: i32,
+        y: i32,
+        flipped: bool,
+    },
+    Window {
+        event: u8,
+        data1: i32,
+        data2: i32,
+    },
     TextInput(String),
     Other(u32),
 }
@@ -264,6 +332,10 @@ pub struct Sdl {
     /// The library file that was actually loaded.
     pub library_path: String,
     gles_handle: *mut c_void,
+    /// The keyboard event layout in use: webOS when the library has LG's
+    /// extensions, switched if key events say otherwise.
+    key_layout: std::cell::Cell<KeyLayout>,
+    key_layout_switched: std::cell::Cell<bool>,
 }
 
 /// Reinterprets a symbol address from `dlsym` as the function pointer type
@@ -371,7 +443,15 @@ impl Sdl {
         };
 
         let library_path = loaded_file_of(fns.init as *const c_void).unwrap_or_else(|| requested.clone());
-        Ok(Sdl { fns, library_path, gles_handle: std::ptr::null_mut() })
+        let has_webos = fns.webos_get_panel_resolution.is_some() || fns.webos_get_refresh_rate.is_some();
+        let key_layout = if has_webos { KeyLayout::WebOs } else { KeyLayout::Upstream };
+        Ok(Sdl {
+            fns,
+            library_path,
+            gles_handle: std::ptr::null_mut(),
+            key_layout: std::cell::Cell::new(key_layout),
+            key_layout_switched: std::cell::Cell::new(false),
+        })
     }
 
     pub fn has_webos_extensions(&self) -> bool {
@@ -527,7 +607,22 @@ impl Sdl {
         if unsafe { (self.fns.poll_event)(&mut raw) } == 0 {
             return None;
         }
-        Some(unsafe { decode(&raw) })
+        let (event, layout) = decode(&raw, self.key_layout.get());
+        if layout != self.key_layout.get() {
+            self.key_layout.set(layout);
+            self.key_layout_switched.set(true);
+        }
+        Some(event)
+    }
+
+    pub fn key_layout(&self) -> KeyLayout {
+        self.key_layout.get()
+    }
+
+    /// The layout key events turned out to have, once, if it differs from
+    /// the one chosen at start.
+    pub fn take_key_layout_switch(&self) -> Option<KeyLayout> {
+        self.key_layout_switched.replace(false).then(|| self.key_layout.get())
     }
 
     pub fn scancode_name(&self, scancode: i32) -> String {
@@ -558,20 +653,31 @@ impl Sdl {
     }
 }
 
-unsafe fn decode(raw: &RawEvent) -> Event {
+/// Decodes an event; key events are read with `layout`, or with the other
+/// layout if only that one gives a plausible key. Returns the layout used.
+fn decode(raw: &RawEvent, layout: KeyLayout) -> (Event, KeyLayout) {
     use event_type::*;
     let ty = unsafe { raw.type_ };
-    match ty {
+    let event = match ty {
         QUIT => Event::Quit,
         KEYDOWN | KEYUP => {
-            let k = unsafe { raw.key };
-            Event::Key {
-                down: ty == KEYDOWN,
-                repeat: k.repeat != 0,
-                scancode: k.keysym.scancode,
-                keycode: k.keysym.sym,
-                modifiers: k.keysym.modifiers,
-            }
+            let down = ty == KEYDOWN;
+            let chosen = read_key(raw, layout);
+            let (used, key) = if key_plausible(&chosen, down) {
+                (layout, chosen)
+            } else {
+                let other = read_key(raw, layout.other());
+                if key_plausible(&other, down) { (layout.other(), other) } else { (layout, chosen) }
+            };
+            let event = Event::Key {
+                down,
+                repeat: key.repeat != 0,
+                scancode: key.keysym.scancode,
+                keycode: key.keysym.sym,
+                modifiers: key.keysym.modifiers,
+                source: key.source,
+            };
+            return (event, used);
         }
         MOUSEMOTION => {
             let m = unsafe { raw.motion };
@@ -595,7 +701,35 @@ unsafe fn decode(raw: &RawEvent) -> Event {
             Event::TextInput(String::from_utf8_lossy(&bytes).into_owned())
         }
         other => Event::Other(other),
+    };
+    (event, layout)
+}
+
+struct KeyFields {
+    state: u8,
+    repeat: u8,
+    keysym: Keysym,
+    source: Option<u32>,
+}
+
+fn read_key(raw: &RawEvent, layout: KeyLayout) -> KeyFields {
+    match layout {
+        KeyLayout::Upstream => {
+            let k = unsafe { raw.key };
+            KeyFields { state: k.state, repeat: k.repeat, keysym: k.keysym, source: None }
+        }
+        KeyLayout::WebOs => {
+            let k = unsafe { raw.webos_key };
+            KeyFields { state: k.state, repeat: k.repeat, keysym: k.keysym, source: Some(k.input_source) }
+        }
     }
+}
+
+/// SDL_PRESSED for key down, SDL_RELEASED for key up, repeat 0 or 1, and a
+/// scancode SDL can produce (0, or 4 to SDL_NUM_SCANCODES - 1).
+fn key_plausible(key: &KeyFields, down: bool) -> bool {
+    let scancode = key.keysym.scancode;
+    key.state == u8::from(down) && key.repeat <= 1 && (scancode == 0 || (4..512).contains(&scancode))
 }
 
 fn c_string(ptr: *const c_char) -> Option<String> {
@@ -708,6 +842,60 @@ pub fn pixel_format_name(format: u32) -> String {
 mod tests {
     use super::*;
 
+    /// An SDL_Event as raw bytes: key data at offset 12 (upstream) or 16
+    /// (webOS, after `inputSource`).
+    fn raw_key(ty: u32, webos: Option<u32>, state: u8, pads: [u8; 2], scancode: i32, sym: i32) -> RawEvent {
+        let mut bytes = [0u8; 56];
+        bytes[0..4].copy_from_slice(&ty.to_ne_bytes());
+        bytes[4..8].copy_from_slice(&1234u32.to_ne_bytes());
+        bytes[8..12].copy_from_slice(&1u32.to_ne_bytes());
+        let mut at = 12;
+        if let Some(source) = webos {
+            bytes[12..16].copy_from_slice(&source.to_ne_bytes());
+            at = 16;
+        }
+        bytes[at] = state;
+        bytes[at + 1] = 0;
+        bytes[at + 2..at + 4].copy_from_slice(&pads);
+        bytes[at + 4..at + 8].copy_from_slice(&scancode.to_ne_bytes());
+        bytes[at + 8..at + 12].copy_from_slice(&sym.to_ne_bytes());
+        RawEvent { padding: bytes }
+    }
+
+    fn key_of(event: Event) -> (bool, i32, i32, Option<u32>) {
+        match event {
+            Event::Key { down, scancode, keycode, source, .. } => (down, scancode, keycode, source),
+            other => panic!("not a key: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn decodes_webos_key_events() {
+        // As seen on the TV: inputSource, then state 1 and garbage padding.
+        let raw = raw_key(event_type::KEYDOWN, Some(3), 1, [0xd4, 0xff], 486, 0x4000_0000 | 486);
+        let (event, used) = decode(&raw, KeyLayout::WebOs);
+        assert_eq!(used, KeyLayout::WebOs);
+        assert_eq!(key_of(event), (true, 486, 0x4000_0000 | 486, Some(3)));
+        // Read as upstream it is implausible, so the webOS layout wins.
+        let (event, used) = decode(&raw, KeyLayout::Upstream);
+        assert_eq!(used, KeyLayout::WebOs);
+        assert_eq!(key_of(event).1, 486);
+        let up = raw_key(event_type::KEYUP, Some(3), 0, [0, 0], 30, 0x31);
+        assert_eq!(key_of(decode(&up, KeyLayout::WebOs).0), (false, 30, 0x31, Some(3)));
+    }
+
+    #[test]
+    fn decodes_upstream_key_events() {
+        let raw = raw_key(event_type::KEYDOWN, None, 1, [0, 0], 82, 0x4000_0052);
+        let (event, used) = decode(&raw, KeyLayout::Upstream);
+        assert_eq!(used, KeyLayout::Upstream);
+        assert_eq!(key_of(event), (true, 82, 0x4000_0052, None));
+        // Read as webOS the state byte is the scancode's low byte: implausible.
+        let (event, used) = decode(&raw, KeyLayout::WebOs);
+        assert_eq!(used, KeyLayout::Upstream);
+        assert_eq!(key_of(event).1, 82);
+    }
+
     #[test]
     fn pixel_formats_decode() {
         assert_eq!(pixel_format_name(0x1616_1804), "XRGB8888"); // SDL_PIXELFORMAT_RGB888
@@ -721,6 +909,8 @@ mod tests {
     fn event_union_matches_sdl_layout() {
         assert_eq!(std::mem::size_of::<KeyboardEvent>(), 32);
         assert_eq!(std::mem::offset_of!(KeyboardEvent, keysym), 16);
+        assert_eq!(std::mem::size_of::<WebOsKeyboardEvent>(), 36);
+        assert_eq!(std::mem::offset_of!(WebOsKeyboardEvent, keysym), 20);
         assert_eq!(std::mem::size_of::<MouseButtonEvent>(), 28);
         assert_eq!(std::mem::size_of::<WindowEvent>(), 24);
         assert_eq!(std::mem::size_of::<DisplayMode>(), 16 + std::mem::size_of::<*mut c_void>());

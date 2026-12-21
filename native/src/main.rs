@@ -479,7 +479,10 @@ fn main() {
     system.push(device.clone());
     system.push(format!("Previous run: {}", app.journal.previous.describe()));
     system.push(format!("{} · glibc {} · {}", probe::uname(), probe::glibc_version(), probe::ids()));
-    let mut cpu_line = format!("CPU: {}", cpu.summary());
+    // On 32-bit ARM the CPU's features come from AT_HWCAP: 64-bit kernels
+    // list arm64 names in /proc/cpuinfo, not the ones a 32-bit program uses.
+    let hwcap = if cfg!(target_arch = "arm") { probe::auxv_hwcap() } else { None };
+    let mut cpu_line = format!("CPU: {}", cpu.summary(hwcap));
     if let Some(hw) = &cpu.hardware {
         cpu_line.push_str(&format!(" · {hw}"));
     }
@@ -489,11 +492,12 @@ fn main() {
         None => format!("RAM: {} MB", mb(mem.total_kb)),
     });
     system.push(format!(
-        "SDL {}.{}.{} · driver {driver} · webOS extensions {} · {}",
+        "SDL {}.{}.{} · driver {driver} · webOS extensions {} · key events {} · {}",
         sdl_version.major,
         sdl_version.minor,
         sdl_version.patch,
         yes_no(sdl.has_webos_extensions()),
+        sdl.key_layout().name(),
         sdl.library_path
     ));
     let mode_text = match mode {
@@ -507,6 +511,7 @@ fn main() {
         sdl.num_displays(),
         sdl.num_display_modes(0)
     );
+    let display_line_index = system.len();
     system.push(display.clone());
     let window_line_index = system.len();
     system.push(String::new()); // window and drawable size, filled in each frame
@@ -589,7 +594,9 @@ fn main() {
     let test_crash_frame: u64 =
         std::env::var("KPUPPY_TEST_CRASH_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
 
-    let expected_ms = 1000.0 / refresh_hz;
+    // Until the presentation rate is measured, warn about frames slower than
+    // four intervals at the reported rate, but at most 60 Hz.
+    let fallback_ms = 1000.0 / refresh_hz.min(60.0);
     let mut last_frame_end = Instant::now();
     #[cfg(feature = "test-channel")]
     let mut snapshot_replies: Vec<std::sync::mpsc::Sender<control::Reply>> = Vec::new();
@@ -597,6 +604,10 @@ fn main() {
     loop {
         let now = start.elapsed().as_secs_f64();
         while let Some(event) = sdl.poll_event() {
+            if let Some(layout) = sdl.take_key_layout_switch() {
+                let line = format!("key events have the {} layout; switched to it", layout.name());
+                app.journal.log(uptime_ms(), "warn", &line);
+            }
             app.handle(&event, now, &sdl);
         }
         app.update(now);
@@ -647,7 +658,12 @@ fn main() {
         view.frames += 1;
 
         let end = Instant::now();
-        app.stats.tick(end.duration_since(start).as_secs_f64(), expected_ms);
+        if let Some(hz) = app.stats.tick(end.duration_since(start).as_secs_f64()) {
+            let reported = webos_refresh.map_or(String::new(), |r| format!("; webOS reports {r} Hz"));
+            app.journal.log(uptime_ms(), "info", &format!("frames are presented at {hz:.0} Hz (measured{reported})"));
+            view.display = format!("{} · shown at {hz:.0} Hz (measured)", view.display);
+            view.system[display_line_index] = view.display.clone();
+        }
         if view.frames == 1 {
             let line = format!(
                 "Startup: {:.0} ms to first frame (SDL {:.0} · window+GL {:.0} · fonts {:.0} · probes {:.0} · drawing {:.0})",
@@ -665,7 +681,7 @@ fn main() {
         // Slow frames go to the journal, at most one line every 2 seconds.
         let frame = end.duration_since(last_frame_end);
         let frame_ms = frame.as_secs_f32() * 1000.0;
-        if view.frames > 1 && frame_ms > expected_ms * 4.0 {
+        if view.frames > 1 && frame_ms > app.stats.presented_ms().unwrap_or(fallback_ms) * 4.0 {
             slow_pending += 1;
             slow_worst = slow_worst.max(frame_ms);
         }
@@ -867,8 +883,9 @@ mod test_build {
         let (avg10, max10) = app.stats.frame_ms(now, 10.0).unwrap_or((0.0, 0.0));
         let (rss, peak) = control::memory_kb();
         let opt = |v: Option<u64>| v.map_or("null".to_owned(), |v| v.to_string());
+        let presented = app.stats.presented_hz().map_or("null".to_owned(), |hz| format!("{hz:.0}"));
         format!(
-            "{{\"ok\":true,\"uptime_s\":{now:.1},\"frames\":{},\"fps\":{:.1},\"frame_avg_ms_2s\":{avg2:.2},\
+            "{{\"ok\":true,\"uptime_s\":{now:.1},\"frames\":{},\"presented_hz\":{presented},\"fps\":{:.1},\"frame_avg_ms_2s\":{avg2:.2},\
              \"frame_max_ms_2s\":{max2:.2},\"frame_avg_ms_10s\":{avg10:.2},\"frame_max_ms_10s\":{max10:.2},\
              \"slow_frames_10s\":{},\"slow_frames_total\":{},\"texture_bytes\":{},\"rss_kb\":{},\"rss_peak_kb\":{},\
              \"journal_entries\":{}}}",

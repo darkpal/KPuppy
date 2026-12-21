@@ -69,17 +69,49 @@ impl CpuInfo {
         self.features.as_deref().is_some_and(|f| f.split_whitespace().any(|x| x == name))
     }
 
-    pub fn summary(&self) -> String {
+    /// Cores, core type and the floating-point and SIMD features: from
+    /// `hwcap` (AT_HWCAP of a 32-bit ARM process) when given, otherwise from
+    /// the Features line.
+    pub fn summary(&self, hwcap: Option<u64>) -> String {
         let part = match self.part.as_deref() {
             Some(p) => cpu_part_name(p).map_or_else(|| format!("part {p}"), |n| n.to_owned()),
             None => "unknown core".to_owned(),
         };
-        let flags: Vec<String> = ["neon", "vfpv3", "vfpv4", "vfpd32", "idiva"]
-            .iter()
-            .map(|f| format!("{f} {}", if self.has_feature(f) { "yes" } else { "no" }))
-            .collect();
+        let yes_no = |b: bool| if b { "yes" } else { "no" };
+        let flags: Vec<String> = match hwcap {
+            Some(bits) => ARM_HWCAP
+                .iter()
+                .map(|&(name, bit)| format!("{name} {}", yes_no(bits & (1 << bit) != 0)))
+                .chain(std::iter::once("(AT_HWCAP)".to_owned()))
+                .collect(),
+            None => ARM_HWCAP.iter().map(|&(f, _)| format!("{f} {}", yes_no(self.has_feature(f)))).collect(),
+        };
         format!("{} × {part} · {}", self.cores.max(1), flags.join(" · "))
     }
+}
+
+/// Feature names as in /proc/cpuinfo of 32-bit ARM kernels, and their bits
+/// in AT_HWCAP (linux/arch/arm/include/uapi/asm/hwcap.h).
+const ARM_HWCAP: [(&str, u32); 5] = [("neon", 12), ("vfpv3", 13), ("vfpv4", 16), ("vfpd32", 19), ("idiva", 17)];
+
+/// AT_HWCAP of this process, from /proc/self/auxv.
+pub fn auxv_hwcap() -> Option<u64> {
+    parse_auxv_hwcap(&std::fs::read("/proc/self/auxv").ok()?, std::mem::size_of::<usize>())
+}
+
+fn parse_auxv_hwcap(data: &[u8], word: usize) -> Option<u64> {
+    const AT_NULL: u64 = 0;
+    const AT_HWCAP: u64 = 16;
+    let read = |bytes: &[u8]| bytes.iter().rev().fold(0u64, |acc, &b| (acc << 8) | u64::from(b));
+    for pair in data.chunks_exact(word * 2) {
+        let (key, value) = (read(&pair[..word]), read(&pair[word..]));
+        match key {
+            AT_HWCAP => return Some(value),
+            AT_NULL => break,
+            _ => {}
+        }
+    }
+    None
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -295,6 +327,18 @@ CPU implementer\t: 0x41\nCPU part\t: 0xd03\n\nprocessor\t: 1\nFeatures\t: half t
 Hardware\t: LG Electronics DTV SoC\n";
 
     #[test]
+    fn reads_hwcap_from_auxv() {
+        // 32-bit auxv: (AT_PAGESZ, 4096), (AT_HWCAP, bits), (AT_NULL, 0).
+        let words: [u32; 6] = [6, 4096, 16, 0x0037_b0d7, 0, 0];
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        assert_eq!(parse_auxv_hwcap(&bytes, 4), Some(0x0037_b0d7));
+        assert_eq!(parse_auxv_hwcap(&bytes[..8], 4), None);
+        let words64: [u64; 4] = [16, 0x1234, 0, 0];
+        let bytes64: Vec<u8> = words64.iter().flat_map(|w| w.to_le_bytes()).collect();
+        assert_eq!(parse_auxv_hwcap(&bytes64, 8), Some(0x1234));
+    }
+
+    #[test]
     fn parses_cpuinfo() {
         let info = parse_cpuinfo(CPUINFO);
         assert_eq!(info.cores, 2);
@@ -302,9 +346,17 @@ Hardware\t: LG Electronics DTV SoC\n";
         assert!(info.has_feature("neon") && info.has_feature("vfpd32"));
         assert!(!info.has_feature("aes"));
         assert_eq!(info.hardware.as_deref(), Some("LG Electronics DTV SoC"));
-        assert_eq!(info.summary(), "2 × Cortex-A53 · neon yes · vfpv3 yes · vfpv4 yes · vfpd32 yes · idiva yes");
+        assert_eq!(info.summary(None), "2 × Cortex-A53 · neon yes · vfpv3 yes · vfpv4 yes · vfpd32 yes · idiva yes");
+        // Cortex-A55 on a 64-bit kernel: arm64 names in cpuinfo, the truth in AT_HWCAP.
+        let a55 = parse_cpuinfo("processor : 0\nFeatures : fp asimd evtstrm aes\nCPU part : 0xd05\n");
+        let hwcap = (1 << 12) | (1 << 13) | (1 << 16) | (1 << 19) | (1 << 17);
         assert_eq!(
-            parse_cpuinfo("").summary(),
+            a55.summary(Some(hwcap)),
+            "1 × Cortex-A55 · neon yes · vfpv3 yes · vfpv4 yes · vfpd32 yes · idiva yes · (AT_HWCAP)"
+        );
+        assert_eq!(a55.summary(Some(1 << 12)).matches(" no").count(), 4);
+        assert_eq!(
+            parse_cpuinfo("").summary(None),
             "1 × unknown core · neon no · vfpv3 no · vfpv4 no · vfpd32 no · idiva no"
         );
     }

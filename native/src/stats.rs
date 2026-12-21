@@ -1,10 +1,20 @@
 //! Frame timing: frames per second, frame-time average and worst case, and
-//! long frames (a frame that took more than 1.5 refresh intervals means at
-//! least one missed vsync).
+//! long frames (a frame that took more than 1.5 presentation intervals means
+//! at least one missed vsync).
+//!
+//! The presentation interval is measured, not taken from the refresh rate
+//! the system reports: LG's 2020 OLEDs report the panel's 120 Hz while the
+//! picture is presented at 60 Hz, so every frame would count as late. The
+//! median interval of frames 31 to 150 (2 seconds at 60 Hz), snapped to a
+//! common rate, is used from then on; long frames are counted only after it.
 
 use std::collections::VecDeque;
 
 const KEEP_SECONDS: f64 = 10.0;
+/// Frames skipped before measuring (start-up), and frames measured.
+const CALIBRATION_SKIP: u64 = 30;
+const CALIBRATION_FRAMES: usize = 120;
+const COMMON_RATES: [f32; 13] = [24.0, 25.0, 30.0, 48.0, 50.0, 60.0, 72.0, 75.0, 90.0, 100.0, 120.0, 144.0, 240.0];
 
 #[derive(Debug, Default)]
 pub struct FrameStats {
@@ -14,19 +24,34 @@ pub struct FrameStats {
     pub frames: u64,
     pub long_frames: u64,
     long_times: VecDeque<f64>,
+    calibration: Vec<f32>,
+    presented_hz: Option<f32>,
 }
 
 impl FrameStats {
-    /// Records the end of a frame at `now` (seconds). `expected_ms` is one
-    /// refresh interval.
-    pub fn tick(&mut self, now: f64, expected_ms: f32) {
+    /// Records the end of a frame at `now` (seconds). Returns the measured
+    /// presentation rate in Hz on the frame that completes the measurement.
+    pub fn tick(&mut self, now: f64) -> Option<f32> {
         self.frames += 1;
+        let mut measured = None;
         if let Some(last) = self.last {
             let ms = ((now - last) * 1000.0) as f32;
             self.recent.push_back((now, ms));
-            if ms > expected_ms * 1.5 {
-                self.long_frames += 1;
-                self.long_times.push_back(now);
+            match self.presented_ms() {
+                Some(expected) if ms > expected * 1.5 => {
+                    self.long_frames += 1;
+                    self.long_times.push_back(now);
+                }
+                Some(_) => {}
+                None if self.frames > CALIBRATION_SKIP => {
+                    self.calibration.push(ms);
+                    if self.calibration.len() >= CALIBRATION_FRAMES {
+                        let hz = presentation_rate(&mut std::mem::take(&mut self.calibration));
+                        self.presented_hz = Some(hz);
+                        measured = Some(hz);
+                    }
+                }
+                None => {}
             }
         }
         self.last = Some(now);
@@ -36,6 +61,17 @@ impl FrameStats {
         while self.long_times.front().is_some_and(|&t| now - t > KEEP_SECONDS) {
             self.long_times.pop_front();
         }
+        measured
+    }
+
+    /// The measured presentation rate, once known.
+    pub fn presented_hz(&self) -> Option<f32> {
+        self.presented_hz
+    }
+
+    /// One presentation interval in ms, once measured.
+    pub fn presented_ms(&self) -> Option<f32> {
+        self.presented_hz.map(|hz| 1000.0 / hz)
     }
 
     /// Frames completed during the last second.
@@ -61,18 +97,39 @@ impl FrameStats {
     }
 }
 
+/// Median interval, snapped to a common refresh rate when within 6 %.
+fn presentation_rate(samples: &mut [f32]) -> f32 {
+    samples.sort_by(f32::total_cmp);
+    let median = samples[samples.len() / 2].max(0.1);
+    let hz = 1000.0 / median;
+    let nearest = COMMON_RATES.iter().copied().min_by(|a, b| (a - hz).abs().total_cmp(&(b - hz).abs()));
+    match nearest {
+        Some(rate) if (rate - hz).abs() / rate < 0.06 => rate,
+        _ => hz,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ticks `n` frames `interval` seconds apart, returning the last
+    /// measured rate.
+    fn run(s: &mut FrameStats, t: &mut f64, n: usize, interval: f64) -> Option<f32> {
+        let mut measured = None;
+        for _ in 0..n {
+            *t += interval;
+            measured = s.tick(*t).or(measured);
+        }
+        measured
+    }
 
     #[test]
     fn steady_sixty_hz() {
         let mut s = FrameStats::default();
         let mut t = 0.0;
-        for _ in 0..240 {
-            t += 1.0 / 60.0;
-            s.tick(t, 16.67);
-        }
+        assert_eq!(run(&mut s, &mut t, 240, 1.0 / 60.0), Some(60.0));
+        assert_eq!(s.presented_hz(), Some(60.0));
         assert!((s.fps(t) - 60.0).abs() <= 1.0, "{}", s.fps(t));
         let (avg, max) = s.frame_ms(t, 2.0).unwrap();
         assert!((avg - 16.67).abs() < 0.1 && max < 17.0, "{avg} {max}");
@@ -81,24 +138,57 @@ mod tests {
     }
 
     #[test]
-    fn counts_missed_vsyncs() {
+    fn sixty_hz_on_a_panel_reporting_120() {
+        // What the LG OLED does: frames every 16.7 ms whatever the panel
+        // reports. Nothing is late.
         let mut s = FrameStats::default();
         let mut t = 0.0;
+        run(&mut s, &mut t, 600, 1.0 / 60.0);
+        assert_eq!(s.presented_hz(), Some(60.0));
+        assert_eq!(s.long_frames, 0);
+    }
+
+    #[test]
+    fn measures_other_rates_and_ignores_outliers() {
+        let mut s = FrameStats::default();
+        let mut t = 0.0;
+        for i in 0..200 {
+            t += if i % 25 == 0 { 0.05 } else { 1.0 / 120.0 };
+            s.tick(t);
+        }
+        assert_eq!(s.presented_hz(), Some(120.0));
+        let mut s = FrameStats::default();
+        let mut t = 0.0;
+        run(&mut s, &mut t, 200, 1.0 / 50.0);
+        assert_eq!(s.presented_hz(), Some(50.0));
+    }
+
+    #[test]
+    fn counts_missed_vsyncs_after_measuring() {
+        let mut s = FrameStats::default();
+        let mut t = 0.0;
+        run(&mut s, &mut t, 200, 1.0 / 60.0);
         for i in 0..120 {
             t += if i == 50 || i == 90 { 3.0 / 60.0 } else { 1.0 / 60.0 };
-            s.tick(t, 16.67);
+            s.tick(t);
         }
         assert_eq!(s.long_frames, 2);
         assert_eq!(s.long_recent(), 2);
         let (_, max) = s.frame_ms(t, 10.0).unwrap();
         assert!((max - 50.0).abs() < 0.5, "{max}");
         // Old long frames age out of the recent count.
-        for _ in 0..(60 * 11) {
-            t += 1.0 / 60.0;
-            s.tick(t, 16.67);
-        }
+        run(&mut s, &mut t, 60 * 11, 1.0 / 60.0);
         assert_eq!(s.long_recent(), 0);
         assert_eq!(s.long_frames, 2);
+    }
+
+    #[test]
+    fn nothing_counts_as_late_before_measuring() {
+        let mut s = FrameStats::default();
+        let mut t = 0.0;
+        run(&mut s, &mut t, 20, 0.2);
+        assert_eq!(s.long_frames, 0);
+        assert_eq!(s.presented_hz(), None);
     }
 
     #[test]

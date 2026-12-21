@@ -211,17 +211,23 @@ fn draw_header(sc: &mut Screen, app: &App, view: &View, now: f64, bw: f32, margi
     sc.label(MEDIUM, 40.0, margin + 24.0, 80.0, title, WHITE, bw * 0.5);
     sc.label_right(REGULAR, 21.0, bw - margin, 60.0, &view.meta, SECONDARY);
 
-    let expected = 1000.0 / view.refresh_hz.max(1.0);
-    let perf = match app.stats.frame_ms(now, 2.0) {
-        Some((avg, max)) => format!(
-            "{:.0} кадр/с · кадр {:.1} мс (макс. {:.1}) · пропусков: {} за 10 с, {} всего",
+    let expected = app.stats.presented_ms().unwrap_or(1000.0 / view.refresh_hz.clamp(1.0, 60.0));
+    let perf = match (app.stats.frame_ms(now, 2.0), app.stats.presented_hz()) {
+        (Some((avg, max)), Some(hz)) => format!(
+            "{:.0} кадр/с из {hz:.0} · кадр {:.1} мс (макс. {:.1}) · пропусков: {} за 10 с, {} всего",
             app.stats.fps(now),
             avg,
             max,
             app.stats.long_recent(),
             app.stats.long_frames
         ),
-        None => "измеряю частоту кадров…".to_owned(),
+        (Some((avg, max)), None) => format!(
+            "{:.0} кадр/с · кадр {:.1} мс (макс. {:.1}) · измеряю частоту показа…",
+            app.stats.fps(now),
+            avg,
+            max
+        ),
+        (None, _) => "измеряю частоту кадров…".to_owned(),
     };
     let smooth =
         app.stats.long_recent() == 0 && app.stats.frame_ms(now, 2.0).is_some_and(|(avg, _)| avg < expected * 1.2);

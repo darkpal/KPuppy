@@ -114,8 +114,20 @@ def run(args):
         s.check("player state answered", control.player().get("player", "missing") is None, "no player before stage 3")
         tree = s.wait_screen("probe")
         s.check("starts on the probe screen", tree["stack"] == ["probe"], "stack {}".format(tree["stack"]))
-        summary["stats_start"] = control.stats()
-        print("  " + stats_line(summary["stats_start"]))
+        # Slow frames count only once the app has measured how often frames
+        # are presented (the reported refresh rate can be the panel's).
+        stats = control.stats()
+        deadline = time.monotonic() + 10.0
+        while stats.get("presented_hz") is None and time.monotonic() < deadline:
+            time.sleep(0.25)
+            stats = control.stats()
+        s.check(
+            "presentation rate measured",
+            stats.get("presented_hz") is not None,
+            "frames presented at {} Hz, display reports {} Hz".format(stats.get("presented_hz"), info.get("refresh_hz")),
+        )
+        summary["stats_start"] = stats
+        print("  " + stats_line(stats))
 
         # Screens by name.
         control.screen("diagnostics")
@@ -177,8 +189,8 @@ def run(args):
         s.check(
             "slow frames during the cycles",
             slow <= args.max_slow_frames,
-            "{} of {} frames slower than 1.5 refresh intervals (allowed {}), max frame {} ms".format(
-                slow, frames, args.max_slow_frames, after["frame_max_ms_10s"]
+            "{} of {} frames slower than 1.5 intervals at {} Hz (allowed {}), max frame {} ms".format(
+                slow, frames, after.get("presented_hz"), args.max_slow_frames, after["frame_max_ms_10s"]
             ),
         )
         if before["rss_kb"] is not None and after["rss_kb"] is not None:

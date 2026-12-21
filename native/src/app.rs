@@ -140,8 +140,8 @@ impl App {
                 self.journal.log(ms(now), "event", "SDL_QUIT");
                 self.request_exit("SDL_QUIT");
             }
-            Event::Key { down, repeat, scancode, keycode, modifiers } => {
-                self.handle_key(down, repeat, scancode, keycode, modifiers, now, names)
+            Event::Key { down, repeat, scancode, keycode, modifiers, source } => {
+                self.handle_key(down, repeat, scancode, keycode, modifiers, source, now, names)
             }
             Event::MouseMotion { x, y } => {
                 self.cursor = Some((x, y));
@@ -205,6 +205,7 @@ impl App {
         scancode: i32,
         keycode: i32,
         modifiers: u16,
+        source: Option<u32>,
         now: f64,
         names: &impl KeyNames,
     ) {
@@ -220,7 +221,8 @@ impl App {
         let described = describe_key(scancode, keycode, &sc_name, &key_name);
         if !repeat {
             self.seen.record(scancode, keycode, || describe_key_short(scancode, keycode, &sc_name, &key_name));
-            self.journal.log(ms(now), "key", &format!("{described} · mod {modifiers:#x}"));
+            let source = source.map_or(String::new(), |s| format!(" · source {s}"));
+            self.journal.log(ms(now), "key", &format!("{described} · mod {modifiers:#x}{source}"));
         }
         let mut text = format!("KEY {described}");
         if modifiers != 0 {
@@ -337,7 +339,7 @@ mod tests {
     }
 
     fn key(down: bool, scancode: i32) -> Event {
-        Event::Key { down, repeat: false, scancode, keycode: 0, modifiers: 0 }
+        Event::Key { down, repeat: false, scancode, keycode: 0, modifiers: 0, source: None }
     }
 
     fn press(app: &mut App, scancode: i32, now: f64) {

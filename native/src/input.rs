@@ -31,6 +31,9 @@ pub const SC_WEBOS_GREEN: i32 = 487;
 pub const SC_WEBOS_YELLOW: i32 = 488;
 pub const SC_WEBOS_BLUE: i32 = 489;
 pub const SC_WEBOS_EXIT: i32 = 505;
+/// Play on LG's Magic Remote (MR20GA, webOS 5.4.1): not in SDL_webOS.h, seen
+/// on the owner's TV.
+pub const SC_WEBOS_PLAY: i32 = 450;
 
 pub const SDLK_ESCAPE: i32 = 27;
 pub const SDLK_AC_BACK: i32 = 0x4000_010E;
@@ -54,6 +57,7 @@ pub fn webos_scancode_name(scancode: i32) -> Option<&'static str> {
         SC_WEBOS_YELLOW => "WEBOS_YELLOW",
         SC_WEBOS_BLUE => "WEBOS_BLUE",
         SC_WEBOS_EXIT => "WEBOS_EXIT",
+        SC_WEBOS_PLAY => "WEBOS_PLAY",
         _ => return None,
     })
 }
