@@ -160,8 +160,8 @@ owner pushes a tag `native-v<version>` that matches the version in
 
 ```bash
 git fetch origin
-git tag native-v0.1.0 origin/native/stage-0   # or a commit on main
-git push origin native-v0.1.0
+git tag native-v<version> origin/main
+git push origin native-v<version>
 ```
 
 It runs the same tests and builds as `native.yml` with read-only rights;

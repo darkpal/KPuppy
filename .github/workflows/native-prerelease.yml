@@ -123,7 +123,7 @@ jobs:
             echo "| \`$test_ipk\` | test build with the control channel (native/SPEC.md, section 9) | \`$(sum "$test_ipk")\` |"
             echo "| \`$manifest\` | Homebrew Channel manifest for the release build | \`$(sum "$manifest")\` |"
             echo
-            echo "Both packages install as \`$app\`, so one replaces the other; the web app \`com.kpuppy.app\` is not affected. Install with \`ares-install $release_ipk\`."
+            echo "Both packages install as \`$app\`, so one replaces the other; the web app \`com.kpuppy.app\` is not affected. Install with \`ares-install $release_ipk\`, or with \`native/scenarios/install-on-tv.sh\` where ares-install fails on Homebrew Channel's SSH server."
             echo
             echo "Report for the owner: [native/STATUS.md]($SERVER/$REPO/blob/$TAG/native/STATUS.md)."
           } > notes.md
