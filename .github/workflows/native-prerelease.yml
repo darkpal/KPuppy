@@ -1,7 +1,8 @@
 name: Native pre-release
 
-# Publishes a KPuppy Native pre-release when the owner pushes a tag
-# native-v<version>, where <version> is the version in native/Cargo.toml.
+# Publishes a KPuppy Native pre-release when a tag native-v<version> is
+# pushed (by the agent once the owner approves the stage, or by the owner),
+# where <version> is the version in native/Cargo.toml.
 # The build job runs the same tests and builds as native.yml with read-only
 # rights; the publish job, the only one allowed to write, attaches the
 # release IPK, the test IPK, the Homebrew Channel manifest and SHA256SUMS to

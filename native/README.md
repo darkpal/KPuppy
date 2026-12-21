@@ -196,9 +196,10 @@ release build and the other way round; the launcher shows it as
 
 ## Pre-releases
 
-`.github/workflows/native-prerelease.yml` publishes a pre-release when the
-owner pushes a tag `native-v<version>` that matches the version in
-`Cargo.toml`:
+`.github/workflows/native-prerelease.yml` publishes a pre-release when a
+tag `native-v<version>` that matches the version in `Cargo.toml` is pushed.
+The agent pushes it once the owner approves the stage (the owner decided so
+on 21 December); the owner can push it too:
 
 ```bash
 git fetch origin
