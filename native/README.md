@@ -94,16 +94,28 @@ Remote's pointer (hover, click, wheel). `--frames N` exits after N frames. For t
   write `fatal signal N` (async-signal-safe) and then go to the previous
   handler. The next run shows the cause on screen and in the report.
 - **Diagnostics screen.** Opened from anywhere with
-  Up Up Down Down Left Right Left Right: frame rate and time, slow frames,
-  texture memory, posters (textures, decoding and upload times), device, app
+  Up Up Down Down Left Right Left Right: frame rate and time, the app's
+  work per frame, slow frames, texture memory, posters (textures, decoding and upload times), device, app
   version, journal place, previous run, the journal itself, and three
   buttons: "Send report", the frame counter switch and "Remote and system"
   (stage 0's probe screen: remote codes, pointer, platform facts).
 - **Frame counter.** Drawn over the menu, rows and grids (on by default in
   stage 1): frames per second against the measured presentation rate, the
-  average and worst frame time, slow frames in the last 10 s and in total,
-  the last 120 frame times as bars (red: a missed vsync) and the poster
-  memory.
+  average and worst frame time, the app's work per frame, slow frames in
+  the last 10 s and in total, the last 120 frame times as bars (red: a
+  missed vsync) and the poster memory.
+- **Frame timing.** With vsync the TV's driver holds the first GL call on a
+  frame buffer until the display has freed one. The loop makes that call
+  (the clear) right after the swap, so every frame ends in step with the
+  display: the next frame reads input and the clock just after the display
+  took the last one, animations are computed for times one refresh apart,
+  and the time between frame ends is the time between frames on the screen.
+  A frame counts as slow when that time exceeds 1.5 presentation intervals.
+  The "work" is the app's own time per frame (input, drawing, uploads),
+  without the wait for the display. GPU time is not shown: the Mali driver
+  lists `GL_EXT_disjoint_timer_query`, but its time-elapsed queries report
+  about 0 ms per frame, as a tiled GPU shades the pixels only after the
+  swap.
 - **Report.** Summary, remote keys, platform facts, this run's journal and
   the previous run's last lines, cleaned and capped at 60 KiB
   (`report.rs`). Shown on the TV page by page (Left/Right) and saved as

@@ -353,10 +353,11 @@ fn show_report(app: &mut App, view: &ui::View, text: &mut text::Text, build: &st
     let mut report = report::Report::new(report::short_id(seed), now_unix, &version_label(), build);
     let perf = match app.stats.frame_ms(now, 10.0) {
         Some((avg, max)) => format!(
-            "{:.0} fps · frame {avg:.1} ms, worst in 10 s {max:.1} ms · slow frames {} in 10 s, {} in total",
+            "{:.0} fps · frame {avg:.1} ms, worst in 10 s {max:.1} ms · slow frames {} in 10 s, {} in total{}",
             app.stats.fps(now),
             app.stats.long_recent(),
-            app.stats.long_frames
+            app.stats.long_frames,
+            app.stats.work_ms(now, 10.0).map_or(String::new(), |(a, m)| format!(" · work {a:.1} ms, worst {m:.1}"))
         ),
         None => "no frame timing yet".to_owned(),
     };
@@ -632,6 +633,9 @@ fn main() {
         eprintln!("kpuppy-native: {line}");
         app.journal.log(uptime_ms(), "info", line);
     }
+    // The whole list goes to the journal only: later stages (video, effects)
+    // need to know what the TV's driver offers.
+    app.journal.log(uptime_ms(), "info", &format!("GL extension list: {}", extensions.join(" ")));
 
     let mut view = ui::View {
         title: "KPuppy Native · пульт и система".into(),

@@ -401,8 +401,13 @@ fn draw_diagnostics(sc: &mut Screen, app: &App, view: &View, now: f64) {
         }
         None => "измеряю…".to_owned(),
     };
+    let work = match app.stats.work_ms(now, 2.0) {
+        Some((avg, max)) => format!("Работа приложения: {avg:.1} мс за кадр, худшая за 2 с {max:.1} мс"),
+        None => "Работа приложения: измеряю…".to_owned(),
+    };
     let now_lines = [
         (perf, WHITE),
+        (work, WHITE),
         (
             format!(
                 "Пропущено кадров: {} за 10 с · {} всего · кадров {}",
