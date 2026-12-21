@@ -40,7 +40,9 @@ pub fn video_shows(app: &App) -> bool {
 
 /// Draws everything but the technical screens.
 pub fn draw(p: &mut Painter, app: &App, view: (f32, f32)) {
-    if let (Screen::Auth, Some(auth)) = (app.top(), &app.auth) {
+    let auth = app.auth.as_ref().filter(|_| *app.top() == Screen::Auth);
+    let curtain = p.motion.to(Key("auth", 0, 0), if auth.is_some() { 1.0 } else { 0.0 }, FADE);
+    if let Some(auth) = auth {
         browse_ui::draw_auth(p, auth, view);
     } else {
         let shows = video_shows(app);
@@ -61,6 +63,12 @@ pub fn draw(p: &mut Painter, app: &App, view: (f32, f32)) {
                 p.gfx.alpha = video;
             }
             player_ui::draw(p, player, view, ready);
+            p.gfx.alpha = 1.0;
+        }
+        if curtain > 0.004 {
+            // Signed in: the home screen comes out of the dark.
+            p.gfx.alpha = curtain.clamp(0.0, 1.0);
+            stage::draw_ground(p);
             p.gfx.alpha = 1.0;
         }
     }

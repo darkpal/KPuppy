@@ -179,16 +179,21 @@ fn episode_line(pl: &Player, lang: crate::i18n::Lang) -> Option<String> {
     Some(if title.trim().is_empty() { place } else { format!("{place}, {}", title.trim()) })
 }
 
-/// No picture yet: the title's frame, dark, and the ring over it.
-fn draw_waiting(p: &mut Painter, pl: &Player, view: (f32, f32), a: f32) {
+/// The title's frame, `light` of its brightness, where there is no video.
+fn draw_behind(p: &mut Painter, pl: &Player, view: (f32, f32), light: f32, a: f32) {
     p.rect(0.0, 0.0, view.0, view.1, alpha(theme::BG, a));
     let (w, h) = (p.px(view.0), p.px(view.1));
     if let Some(picture) = crate::stage::wide(&pl.poster, w as u32, h as u32)
         && let Some((t, age)) = p.images.get(picture.key, 0, || picture.source.clone())
     {
-        let shown = (age / 0.3).min(1.0) * a * 0.34;
+        let shown = (age / 0.3).min(1.0) * a * light;
         p.gfx.image(&t, 0.0, 0.0, w, h, 0.0, (255.0 * shown) as u8);
     }
+}
+
+/// No picture yet: the title's frame, dark, and the ring over it.
+fn draw_waiting(p: &mut Painter, pl: &Player, view: (f32, f32), a: f32) {
+    draw_behind(p, pl, view, 0.34, a);
     look::waiting(p, view.0 / 2.0, view.1 / 2.0, 36.0, alpha(WHITE, a));
 }
 
@@ -860,7 +865,7 @@ fn draw_info(p: &mut Painter, pl: &Player) {
 /// What happened and what can be done, without the stream's address.
 fn draw_error(p: &mut Painter, pl: &Player, problem: Problem, view: (f32, f32)) {
     let lang = p.lang;
-    p.rect(0.0, 0.0, view.0, view.1, theme::BG);
+    draw_behind(p, pl, view, 0.2, 1.0);
     let reason = match problem {
         Problem::NoConnection => tr(lang, "noConnection"),
         Problem::Unplayable => tr(lang, "problemUnplayable"),

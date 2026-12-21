@@ -474,11 +474,15 @@ impl Fake {
                 .collect();
             item["seasons"] = Value::Array(seasons);
         } else {
-            let mut videos = vec![self.video(s, t.id, 0, 1, "", false)];
-            if t.id.is_multiple_of(5) && info.is_null() {
-                videos.push(self.video(s, t.id, 0, 2, "Режиссёрская версия", false));
-            }
-            item["videos"] = Value::Array(videos);
+            let named: Vec<&str> =
+                info["versions"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let versions = match (named.is_empty(), t.id.is_multiple_of(5) && info.is_null()) {
+                (false, _) => named,
+                (true, true) => vec!["", "Режиссёрская версия"],
+                _ => vec![""],
+            };
+            let videos = versions.iter().enumerate().map(|(i, name)| self.video(s, t.id, 0, i as u32 + 1, name, false));
+            item["videos"] = Value::Array(videos.collect());
         }
         item
     }

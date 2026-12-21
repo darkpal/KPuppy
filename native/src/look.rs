@@ -4,7 +4,7 @@
 
 use crate::browse::CardStyle;
 use crate::browse_ui::Painter;
-use crate::gfx::{Color, ImageTexture};
+use crate::gfx::{Color, ImageTexture, Line};
 use crate::i18n::{self, Lang};
 use crate::icons::Icon;
 use crate::images::{ImageKey, Source};
@@ -30,6 +30,13 @@ const CAPTION_GAP: f32 = 14.0;
 const MARQUEE_DELAY: f64 = 1.0;
 const MARQUEE_SPEED: f32 = 45.0;
 const MARQUEE_REST: f64 = 1.2;
+/// It gathers speed and slows down this long, and comes back to its
+/// beginning by fading out and in, this long each.
+const MARQUEE_RAMP: f64 = 0.5;
+const MARQUEE_FADE: f64 = 0.24;
+/// A title only this much wider than its poster is shown whole: there is
+/// room between the posters.
+const CAPTION_SPILL: f32 = 14.0;
 
 /// A small push that swings back: the poster leans where the focus went.
 const LEAN: Way = Way { response: 0.50, damping: 0.55 };
@@ -382,6 +389,28 @@ pub fn facts_width(p: &mut Painter, item: &Item, size: f32, others: &[(String, C
     w
 }
 
+/// Where a title that runs stands `t` seconds after it was reached, of the
+/// `travel` units that hide its end; and how opaque it is.
+fn running(t: f64, travel: f32) -> (f32, f32) {
+    let run = (travel / MARQUEE_SPEED) as f64 + MARQUEE_RAMP;
+    let turn = MARQUEE_REST + run + MARQUEE_REST;
+    let t = t.max(0.0) % (turn + 2.0 * MARQUEE_FADE);
+    if t >= turn {
+        let back = (t - turn) / MARQUEE_FADE;
+        return if back < 1.0 { (travel, 1.0 - back as f32) } else { (0.0, back as f32 - 1.0) };
+    }
+    let t = (t - MARQUEE_REST).clamp(0.0, run);
+    let speed = 1.0 / (run - MARQUEE_RAMP);
+    let share = if t < MARQUEE_RAMP {
+        speed * t * t / (2.0 * MARQUEE_RAMP)
+    } else if t > run - MARQUEE_RAMP {
+        1.0 - speed * (run - t) * (run - t) / (2.0 * MARQUEE_RAMP)
+    } else {
+        speed * (t - MARQUEE_RAMP / 2.0)
+    };
+    (travel * share.clamp(0.0, 1.0) as f32, 1.0)
+}
+
 /// The title and the line under it.
 fn caption(p: &mut Painter, c: &CardDraw, l: &Laid, item: &Item) {
     let st = &c.style;
@@ -391,16 +420,20 @@ fn caption(p: &mut Painter, c: &CardDraw, l: &Laid, item: &Item) {
     let w = st.poster_w;
     let color = alpha(TEXT, c.alpha);
     let full = p.measure(font, st.title_px, title);
-    if full > w && c.focused && c.focus_age > MARQUEE_DELAY {
-        let travel = full - w + 4.0;
-        let cycle = 2.0 * MARQUEE_REST + (travel / MARQUEE_SPEED) as f64;
-        let t = (c.focus_age - MARQUEE_DELAY) % cycle;
-        let along = (((t - MARQUEE_REST).max(0.0)) as f32 * MARQUEE_SPEED).min(travel);
-        p.clip(c.x, y, w, st.title_line);
-        p.text_box(font, st.title_px, st.title_line, c.x - along.round(), y, title, color, full + 4.0);
-        p.unclip();
+    if full > w + CAPTION_SPILL && c.focused && c.focus_age > MARQUEE_DELAY {
+        let (along, a) = running(c.focus_age - MARQUEE_DELAY, full - w);
+        // The ends dissolve where there is more of it, and it moves by
+        // parts of a pixel.
+        let soft = 16.0;
+        let from = c.x - (soft - along).max(0.0);
+        let to = c.x + w + (soft - (full - w - along)).max(0.0);
+        let s = p.s;
+        let whole = (along * s).floor();
+        p.gfx.run(Some(Line { from: from * s, to: to * s, edge: soft * s, part: along * s - whole }));
+        p.text_box(font, st.title_px, st.title_line, c.x - whole / s, y, title, alpha(color, a), full + 4.0);
+        p.gfx.run(None);
     } else {
-        p.text_box(font, st.title_px, st.title_line, c.x, y, title, color, w + 1.0);
+        p.text_box(font, st.title_px, st.title_line, c.x, y, title, color, w + CAPTION_SPILL);
     }
     let y = y + st.title_line;
     if let Some(note) = c.note {
@@ -697,6 +730,22 @@ pub fn appear(p: &mut Painter, what: &'static str, id: u64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_title_runs_without_jumps() {
+        let travel = 120.0;
+        let (mut last, mut far) = (running(0.0, travel), 0.0f32);
+        for frame in 1..3000 {
+            let now = running(frame as f64 / 60.0, travel);
+            // Only out of sight does it move faster than it runs.
+            let step = (now.0 - last.0).abs();
+            assert!(step <= MARQUEE_SPEED / 60.0 + 0.01 || now.1.max(last.1) < 0.1, "{step} at {frame}");
+            assert!((0.0..=travel).contains(&now.0));
+            far = far.max(now.0);
+            last = now;
+        }
+        assert!(far > travel - 0.01);
+    }
 
     #[test]
     fn numbers_as_each_language_writes_them() {

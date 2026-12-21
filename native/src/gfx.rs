@@ -152,6 +152,17 @@ void main() {
 /// The edge nothing dissolves at.
 const NO_EDGE: [f32; 4] = [1.0, 0.0, -1.0, 0.0];
 
+/// A line letters run along, in pixels: where it begins and ends, over how
+/// much of it they dissolve there, and by which part of a pixel they stand
+/// further left (a long title under its poster).
+#[derive(Clone, Copy, Debug)]
+pub struct Line {
+    pub from: f32,
+    pub to: f32,
+    pub edge: f32,
+    pub part: f32,
+}
+
 pub struct Gfx {
     pub gl: glow::Context,
     program: glow::Program,
@@ -197,6 +208,8 @@ pub struct Gfx {
     /// Everything drawn is this many times as large, around a point in
     /// pixels (see [`Gfx::zoom`]).
     zoom: Option<(f32, f32, f32)>,
+    /// The line letters run along now (see [`Gfx::run`]).
+    line: Option<Line>,
 }
 
 impl Gfx {
@@ -277,6 +290,7 @@ impl Gfx {
                 shift_y: 0.0,
                 alpha: 1.0,
                 zoom: None,
+                line: None,
                 quads: 0,
                 image_bytes: 0,
                 soft: None,
@@ -360,18 +374,33 @@ impl Gfx {
     /// (`zoom.1`, `zoom.2`), in pixels; `None` ends it. Letters are smoothed
     /// then, so this is for things on their way, not for text to be read.
     pub fn zoom(&mut self, zoom: Option<(f32, f32, f32)>) {
-        let zoom = zoom.filter(|z| (z.0 - 1.0).abs() > 1e-3);
-        if zoom.is_some() != self.zoom.is_some() {
-            self.flush();
-            let filter = if zoom.is_some() { glow::LINEAR } else { glow::NEAREST } as i32;
-            unsafe {
-                self.gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
-                self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, filter);
-                self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, filter);
-            }
-            self.bound = self.atlas;
+        let was = self.zoom.is_some() || self.line.is_some();
+        self.zoom = zoom.filter(|z| (z.0 - 1.0).abs() > 1e-3);
+        self.smooth_letters(was);
+    }
+
+    /// Letters drawn next run along a line: they dissolve at its ends and
+    /// may stand between two pixels. `None` ends it.
+    pub fn run(&mut self, line: Option<Line>) {
+        let was = self.zoom.is_some() || self.line.is_some();
+        self.line = line;
+        self.smooth_letters(was);
+    }
+
+    /// Letters on their way are sampled smoothly, all others texel by pixel.
+    fn smooth_letters(&mut self, was: bool) {
+        let smooth = self.zoom.is_some() || self.line.is_some();
+        if smooth == was {
+            return;
         }
-        self.zoom = zoom;
+        self.flush();
+        let filter = if smooth { glow::LINEAR } else { glow::NEAREST } as i32;
+        unsafe {
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
+            self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, filter);
+            self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, filter);
+        }
+        self.bound = self.atlas;
     }
 
     /// What follows dissolves towards the top of the screen and towards its
@@ -794,7 +823,16 @@ impl Gfx {
         self.bind(self.atlas);
         let (w0, h0) = (ATLAS_W as f32, ATLAS_H as f32);
         let uv = [texels[0] as f32 / w0, texels[1] as f32 / h0, texels[2] as f32 / w0, texels[3] as f32 / h0];
-        self.quad(x, y, w, h, uv, [color; 4], Look::Plain);
+        let Some(line) = self.line else {
+            return self.quad(x, y, w, h, uv, [color; 4], Look::Plain);
+        };
+        let x = x - line.part;
+        let at = |x: f32| {
+            let share = ((x - line.from).min(line.to - x) / line.edge.max(1.0)).clamp(0.0, 1.0);
+            color.with_alpha((color.0[3] as f32 * share).round() as u8)
+        };
+        let (left, right) = (at(x), at(x + w));
+        self.quad(x, y, w, h, uv, [left, right, right, left], Look::Plain);
     }
 
     /// `colors` are the corners', clockwise from the top left.

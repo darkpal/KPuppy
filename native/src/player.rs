@@ -500,6 +500,27 @@ impl Player {
         p
     }
 
+    /// Goes on from another episode or version of the same title: what is
+    /// known of it shows at once, and what was on the screen stays until
+    /// its own answers come.
+    pub fn follow(&mut self, old: &Player) {
+        self.on_screen = true;
+        self.title = old.title.clone();
+        self.plot = old.plot.clone();
+        self.poster = old.poster.clone();
+        self.list = old.list.clone();
+        (self.previous, self.next) = (old.previous, old.next);
+        (self.position, self.duration) = (old.position, old.duration);
+        self.playback = Playback { url: String::new(), ..old.playback.clone() };
+        let (season, number) = (self.request.season, self.request.episode.unwrap_or(0));
+        let entry = |l: &ListSeason| l.entries.iter().find(|x| x.number == number).map(|x| x.title.clone());
+        let title = self.list.iter().find(|l| l.number == season.unwrap_or(0)).and_then(entry).unwrap_or_default();
+        match season {
+            Some(s) => self.episode_line = Some((s, number, title)),
+            None => self.version = Some(title).filter(|t| !t.trim().is_empty()),
+        }
+    }
+
     /// A trailer plays its address as it is (handlePlayTrailer).
     pub fn trailer(url: String, title: String, now: f64, store: &Store) -> Player {
         let request =
@@ -668,11 +689,14 @@ impl Player {
         }
         let number = video.number.max(1);
         let season = if series { self.request.season } else { None };
-        let start = details::merge_resume(
-            self.progress.or(video.watching),
-            store.position(id, Some(number), season),
-            video.duration,
-        );
+        let start = match self.request.from {
+            From::Start => 0,
+            From::Left | From::Ask => details::merge_resume(
+                self.progress.or(video.watching),
+                store.position(id, Some(number), season),
+                video.duration,
+            ),
+        };
         // The card's choice, else the one remembered for the title.
         let preferred = self.request.quality.clone().or_else(|| store.quality(id).map(str::to_owned));
         let qualities = details::qualities(&files);
@@ -730,6 +754,7 @@ impl Player {
             duration: video.duration,
         };
         self.duration = video.duration as f64;
+        self.position = start as f64;
         if self.system {
             self.log.push("handed to the TV's player".into());
             self.phase = Phase::System;
@@ -1827,6 +1852,57 @@ mod tests {
         p.press(Button::Ok, false, &mut store, &open, 0.3);
         assert!(p.resume_prompt.is_none());
         assert!(p.time(0.3) < 1.0);
+    }
+
+    #[test]
+    fn from_the_start_and_from_the_place_left_ask_nothing() {
+        for (from, start) in [(From::Start, 0), (From::Left, 900)] {
+            let mut store = Store::open(None);
+            store.set_position(77, 900, Some(2), Some(1));
+            let mut p = ready(details::tests::SERIES, PlayRequest { from, ..series_request() }, &mut store);
+            let links = details::MediaLinks {
+                files: vec![File {
+                    quality: "720p".into(),
+                    hls: "https://c/master-v1a1.m3u8".into(),
+                    ..Default::default()
+                }],
+                subtitles: Vec::new(),
+            };
+            finish_preparing(&mut p, &mut store, links, None);
+            assert_eq!(p.playback.start, start);
+            let open = opener();
+            p.attach("w", &open, 0.0);
+            p.update(&mut store, &open, 0.1);
+            assert!(p.playing && p.resume_prompt.is_none());
+        }
+    }
+
+    #[test]
+    fn another_episode_keeps_the_screen_and_has_its_name_at_once() {
+        let mut store = Store::open(None);
+        let mut old = ready(details::tests::SERIES, series_request(), &mut store);
+        let links = |address: &str| details::MediaLinks {
+            files: vec![File { quality: "720p".into(), hls: address.into(), ..Default::default() }],
+            subtitles: Vec::new(),
+        };
+        finish_preparing(&mut old, &mut store, links("https://c/master-v1a1.m3u8"), None);
+        assert!(!old.shows(), "the page it was opened from stays until there is a picture");
+        let open = opener();
+        old.attach("w", &open, 0.0);
+        old.update(&mut store, &open, 0.1);
+        assert!(old.shows());
+        old.position = 300.0;
+        let mut next = Player::new(fresh_request(), 1.0, &store);
+        next.follow(&old);
+        assert!(next.shows());
+        assert_eq!(next.title, old.title);
+        assert_eq!(next.episode_line.as_ref().map(|(s, e, _)| (*s, *e)), Some((1, 1)));
+        assert!(next.playback.url.is_empty(), "the old address is never asked for again");
+        let d = details::parse_details(details::tests::SERIES.as_bytes()).unwrap();
+        next.answer(&Ticket::Details { id: 77 }, &Ok(Arc::new(Data::Details(Box::new(d)))), &mut store);
+        finish_preparing(&mut next, &mut store, links("https://c/other-v1a1.m3u8"), None);
+        // Its own place, not the old one's.
+        assert_eq!((next.phase.clone(), next.position), (Phase::Loading, 0.0));
     }
 
     #[test]

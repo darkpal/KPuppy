@@ -827,9 +827,9 @@ impl App {
             from: crate::item::From::Ask,
         };
         self.journal.log(ms(now), "play", if season.is_some() { "next episode" } else { "another version" });
-        self.finish_player(old, now);
         let mut player = Player::new(request, now, &self.store);
-        player.on_screen = true;
+        player.follow(&old);
+        self.finish_player(old, now);
         self.player = Some(player);
     }
 

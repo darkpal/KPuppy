@@ -1088,6 +1088,13 @@ pub fn draw_auth(p: &mut Painter, auth: &Auth, view: (f32, f32)) {
     if let Some(key) = auth.notice {
         p.text_box(REGULAR, 28.0, 40.0, x, 282.0, tr(lang, key), theme::ATTENTION, room + 300.0);
     }
+    // What it shows comes in when it changes.
+    let what = match &auth.phase {
+        Phase::Starting | Phase::Done => 0,
+        Phase::Offline | Phase::Failed(_) => 1,
+        Phase::Code(code) => 2 + crate::images::url_hash(&code.user_code) % 1000,
+    };
+    p.gfx.alpha = look::appear(p, "auth", what);
     match &auth.phase {
         Phase::Starting | Phase::Done => {
             look::waiting(p, x + 24.0, 420.0, 22.0, theme::TEXT_2);
@@ -1138,6 +1145,7 @@ pub fn draw_auth(p: &mut Painter, auth: &Auth, view: (f32, f32)) {
             }
         }
     }
+    p.gfx.alpha = 1.0;
     draw_clock(p, 1.0);
 }
 
