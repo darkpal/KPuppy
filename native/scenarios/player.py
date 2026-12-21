@@ -503,10 +503,12 @@ def run(args):
     finally:
         control.close()
         if restarted and tv:
-            # Back to the owner's KinoPub: the made-up one lasts one launch.
+            # Back to the owner's KinoPub (the made-up one lasts one launch),
+            # or closed if it was not in front before the run.
             tv.close()
-            time.sleep(2.0)
-            tv.launch()
+            if summary.get("before", {}).get("front") == APP_ID:
+                time.sleep(2.0)
+                tv.launch()
     with open(os.path.join(args.out, "summary.json"), "w") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
     failed = [c for c in summary.get("checks", []) if not c["ok"]]

@@ -305,18 +305,19 @@ without the owner. It is in `src/control.rs`, behind the Cargo feature
 | `PING` | `{"ok":true}` (works before pairing) |
 | `PAIR <code>` | pairs this connection |
 | `INFO` | app, version, package version, build, device, data folder, drawable size, refresh rate |
-| `PRESS <button>` | acts like a remote key: `Up Down Left Right Ok Back Exit Red Green Yellow Blue ChannelUp ChannelDown` |
+| `PRESS <button>` | acts like a remote key: `Up Down Left Right Ok Back Exit Red Green Yellow Blue ChannelUp ChannelDown Play Pause Stop Rewind Forward 0` |
 | `POINTER <x>,<y>` | moves the pointer to a point in 1920×1080 units, as the Magic Remote does |
 | `CLICK` | the wheel pressed where the pointer is |
 | `WHEEL <n>` | wheel notches where the pointer is |
 | `SCREEN <page>\|probe\|diagnostics\|report` | opens a menu page (`home`, `movies`, `series`, …, `user`) or that screen (`report` builds a new report) |
 | `SNAPSHOT` | the next frame as PNG in base64, read from the GL back buffer |
 | `STATS` | frame rate, average and worst frame time, slow frames, memory (RSS and peak), texture memory |
-| `TREE` | the screen stack, the visible elements and the focus: positions, counts and states, never titles, ids, codes or account names |
+| `TREE` | the screen stack, the visible elements and the focus: positions, counts and states, never titles, ids, codes or account names; a grid lists the positions of titles rated above 0 and below 5 on IMDb and a card says whether it is one (`imdb_below_5`: the owner allows tests on his account only with those) |
 | `PLAY <way> <address>` | player research: plays an open test stream one way — `luna` (the TV's media server over the system bus, the player's way), `gst` (the TV's GStreamer with a webOS exported window), `gst-native`, `gst-plain` (GStreamer without a window); refused with less than 500 MB of available memory |
 | `PLAY seek <s>`, `PLAY pause`, `PLAY resume`, `PLAY audio <n>` | acts on what plays (`luna` only): seek to a second, pause, play on, choose an audio track |
 | `PLAY stop` | stops it and waits until its pipeline is torn down |
-| `PLAYER` | what the player research sees: stage, element chain, video decoder and whether it is the TV's hardware one, position, buffering, errors without stream addresses, the app's CPU load, available memory; `null` when nothing plays |
+| `PLAYER` | the player of a card (stage 4): phase, position, length, quality, voice and subtitle choices, the media server's audio tracks, panels, prompts and cards over the picture; otherwise what the player research sees (stage, element chain, decoder, position, buffering, errors without stream addresses, CPU load, available memory); `null` when nothing plays |
+| `FAKE next\|off\|state` | the made-up KinoPub (`src/fake.rs`): `next` turns it on for the next launch only, `off` takes that back, `state` tells what it was sent (marks, toggles, lists) or `null` in the real mode. In that mode the app keeps its session, home screen and playback file in `fake/` of its data folder, is signed in at once and plays public test streams (Big Buck Bunny at Mux; Apple's example with two voices for series with an even id). `KPUPPY_FAKE=1` does the same on a computer |
 
   Synthetic presses are journalled as `ctrl press <button>` and not counted
   as remote keys, so the key table still shows only what the real remote
@@ -394,13 +395,32 @@ python3 scenarios/browse.py --host <tv address> --tv-ssh root@<tv address> \
     --out scenario-out
 ```
 
+`player.py` (stage 4) finds a film and a series, opens their cards and
+plays them through the TV's media server: start, seek, quality, voice,
+subtitles, the pause screen, the stream details, leaving and «Continue»
+or «From the start», the seasons screen, CH+ and CH−, the next episode
+card and the move to the next episode. `--kinopub fake` restarts the app
+once with the made-up KinoPub and normally at the end; `--kinopub real`
+uses the owner's account and opens and plays only titles rated below 5 on
+IMDb. Before it starts it checks that no other app is in front and that
+the TV has 500 MB free, and stops below 300 MB. `--screensaver-minutes`
+plays that long without a key and watches the app in front. A shell of the
+desktop bridge lives at most 180 s, so on the TV run `--parts film` and
+`--parts series` separately.
+
+```bash
+python3 scenarios/player.py --host <tv address> --tv-ssh root@<tv address> \
+    --tv-key <key> --code-path <app folder>/control-code --kinopub fake --parts film
+```
+
 `play.py` (stages 3 and 4) plays an open HLS test stream one way (`--way
 luna`, the default, or `gst`, `gst-native`, `gst-plain`), can act on it at
 set times (`--actions "10:seek 300;15:pause;17:resume"`), and prints each
 second what `PLAYER` reports. While it plays, the app's window is transparent with a panel at
-the bottom, so the TV's video plane shows under it; whether the picture is
-there only someone at the TV can see (the TV's screen capture leaves the
-video plane out). The probe stops itself when the TV's available memory
+the bottom, so the TV's video plane shows under it. The TV's capture
+service shows the picture with the video plane (`luna-send -n 1
+luna://com.webos.service.capture/executeOneShot` with `"method":"DISPLAY"`
+and a path in the app's own folder; seen on 21 Dec 2026). The probe stops itself when the TV's available memory
 falls below 300 MB.
 
 ```bash
@@ -408,7 +428,7 @@ python3 scenarios/play.py --host <tv address> --tv-ssh root@<tv address> \
     --tv-key <key> --code-path <app folder>/control-code --way luna --keep-playing
 ```
 
-All three print each check, write `summary.json` (and the snapshots) to
+All four print each check, write `summary.json` (and the snapshots) to
 `--out`, and exit with 0 when every check passed. `--max-slow-frames` changes the limit
 of slow frames (per phase in `browse.py`); `smoke.py --keep-running` skips
 closing the app.
