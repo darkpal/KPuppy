@@ -48,6 +48,10 @@ const MAX_QUEUE: usize = 64;
 /// (about ten seconds).
 const RETRY_FRAMES: u64 = 600;
 
+/// Pictures over this size go to the GPU in strips, one a frame, so that the
+/// frame they arrive in is not a long one.
+const STRIP_BYTES: usize = 1_600_000;
+
 /// Where a poster's JPEG comes from.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
@@ -58,6 +62,8 @@ pub enum Source {
     Url(String),
     /// A logo (live TV): fitted whole into the box, see-through around it.
     Logo(String),
+    /// The light of a picture (light.rs), from the same file.
+    Light(String, crate::light::Kind),
 }
 
 struct Job {
@@ -151,6 +157,8 @@ pub struct Timing {
 struct Decoded {
     key: ImageKey,
     rgba: Result<Vec<u8>, String>,
+    /// A poster's dark tone.
+    tone: Option<[u8; 3]>,
     timing: Timing,
     /// Failed for lack of network: worth another try later.
     retry: bool,
@@ -232,6 +240,11 @@ pub struct Images {
     pub uploads_per_frame: usize,
     pub upload_ms_per_frame: f32,
     pub stats: ImageStats,
+    /// A large picture on its way to the GPU: its texture and pixels, and
+    /// the rows already there.
+    strips: Option<(ImageKey, ImageTexture, Vec<u8>, u32)>,
+    /// The dark tone of every poster decoded so far, by the title's id.
+    tones: HashMap<u64, [u8; 3]>,
     /// The frame clock, seconds: when textures became ready.
     now: f64,
     /// Download and decode counters the workers keep.
@@ -268,9 +281,17 @@ impl Images {
             uploads_per_frame: 4,
             upload_ms_per_frame: 2.0,
             stats: ImageStats::default(),
+            strips: None,
+            tones: HashMap::new(),
             now: 0.0,
             counters,
         }
+    }
+
+    /// The dark tone of a poster drawn before, for its strip and the page
+    /// behind it.
+    pub fn tone(&self, id: u64) -> Option<[u8; 3]> {
+        self.tones.get(&id).copied()
     }
 
     /// The frame clock, set before drawing: fade-ins count from it.
@@ -350,6 +371,9 @@ impl Images {
             }
         }
         for d in arrived {
+            if let Some(tone) = d.tone {
+                self.tones.insert(d.key.id, tone);
+            }
             match &d.rgba {
                 Ok(_) => {
                     self.stats.decoded += 1;
@@ -375,12 +399,33 @@ impl Images {
         self.pending.sort_by_key(|d| wanted.get(&d.key).map_or(i32::MAX, |w| w.0));
         let started = Instant::now();
         let mut done = 0;
+        if let Some((key, texture, rgba, from)) = self.strips.take() {
+            // The next strip of a large picture; nothing else this frame.
+            let row = key.width as usize * 4;
+            let rows = ((STRIP_BYTES / row) as u32).clamp(1, key.height - from);
+            let bytes = &rgba[from as usize * row..(from + rows) as usize * row];
+            gfx.update_rows(&texture, from, rows, bytes);
+            if from + rows >= key.height {
+                self.stats.uploaded += 1;
+                self.slots.insert(key, Slot::Ready { texture, used: self.frame, ready_at: self.now });
+            } else {
+                self.strips = Some((key, texture, rgba, from + rows));
+            }
+            return;
+        }
         while done < self.uploads_per_frame && !self.pending.is_empty() {
             if done > 0 && started.elapsed().as_secs_f32() * 1000.0 > self.upload_ms_per_frame {
                 break;
             }
             let d = self.pending.remove(0);
             let Ok(rgba) = d.rgba else { continue };
+            if d.key.bytes() > STRIP_BYTES * 2
+                && rgba.len() >= d.key.bytes()
+                && let Some(texture) = gfx.empty_image(d.key.width, d.key.height)
+            {
+                self.strips = Some((d.key, texture, rgba, 0));
+                break;
+            }
             let t0 = Instant::now();
             // With the budget full, the least recently drawn poster of the
             // same size gives up its texture: its pixels are replaced
@@ -424,7 +469,8 @@ impl Images {
 
     fn refresh_queue(&mut self) {
         let Ok(mut queue) = self.shared.queue.lock() else { return };
-        let pending: HashSet<ImageKey> = self.pending.iter().map(|d| d.key).collect();
+        let coming = self.strips.iter().map(|s| s.0);
+        let pending: HashSet<ImageKey> = self.pending.iter().map(|d| d.key).chain(coming).collect();
         queue.jobs.clear();
         for (key, (priority, source)) in &self.wanted {
             if self.slots.contains_key(key) || queue.busy.contains(key) || pending.contains(key) {
@@ -527,6 +573,7 @@ fn worker(shared: &Shared, results: &mpsc::Sender<Decoded>, fetcher: Option<&Fet
                 };
             }
         };
+        let mut tone = None;
         let (rgba, timing, retry) = match &job.source {
             Source::File(path) => {
                 let (rgba, timing) = load(path, job.key.width, job.key.height);
@@ -536,7 +583,25 @@ fn worker(shared: &Shared, results: &mpsc::Sender<Decoded>, fetcher: Option<&Fet
                 Ok((data, read_ms)) => {
                     let mut timing = Timing { read_ms, ..Timing::default() };
                     let rgba = decode(&data, job.key.width, job.key.height, &mut timing);
+                    if let Ok(rgba) = &rgba
+                        && job.key.height > job.key.width
+                    {
+                        let (w, h) = (job.key.width as usize, job.key.height as usize);
+                        tone = Some(crate::light::poster_tone(rgba, w, h));
+                    }
                     (rgba, timing, false)
+                }
+                Err((e, retry)) => (Err(e), Timing::default(), retry),
+            },
+            Source::Light(url, kind) => match fetch(url, fetcher, counters) {
+                Ok((data, read_ms)) => {
+                    let mut timing = Timing { read_ms, ..Timing::default() };
+                    let (w, h) = if *kind == crate::light::Kind::Poster { (160, 240) } else { (320, 180) };
+                    let light = decode(&data, w, h, &mut timing).map(|rgba| {
+                        let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+                        crate::light::light(&rgb, w as usize, h as usize, *kind)
+                    });
+                    (light, timing, false)
                 }
                 Err((e, retry)) => (Err(e), Timing::default(), retry),
             },
@@ -549,7 +614,7 @@ fn worker(shared: &Shared, results: &mpsc::Sender<Decoded>, fetcher: Option<&Fet
                 Err((e, retry)) => (Err(e), Timing::default(), retry),
             },
         };
-        if results.send(Decoded { key: job.key, rgba, timing, retry }).is_err() {
+        if results.send(Decoded { key: job.key, rgba, tone, timing, retry }).is_err() {
             return;
         }
     }

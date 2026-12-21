@@ -522,7 +522,7 @@ impl ItemPage {
     fn open_details(&mut self, now: f64) {
         self.expanded = true;
         // .item-details-page slides up as .item-summary fades (260 ms).
-        self.details_anim.go(1.0, now, DETAILS_SLIDE);
+        self.details_anim.go(1.0, now);
         self.scroll.set(0.0);
         if self.cast().is_empty() {
             self.focus = Focus::Details;
@@ -538,7 +538,7 @@ impl ItemPage {
 
     fn close_details(&mut self, now: f64) {
         self.expanded = false;
-        self.details_anim.go(0.0, now, DETAILS_SLIDE);
+        self.details_anim.go(0.0, now);
         self.scroll.set(0.0);
         self.set_focus(Focus::Play, None);
     }

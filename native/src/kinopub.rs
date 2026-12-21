@@ -74,6 +74,15 @@ pub struct Item {
     /// Share of a film watched, 0 to 1, from its details ("Continue
     /// watching" cards; proposal 6).
     pub watched: f32,
+    /// Where a film was left, seconds.
+    pub position: u32,
+    /// The wide frame's address; empty if KinoPub has none.
+    pub wide: String,
+    pub plot: String,
+    /// Length of a film or of an episode; 0 unknown.
+    pub minutes: u16,
+    /// "Ужасы, Детектив".
+    pub genres: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -109,6 +118,15 @@ impl Item {
             percent: num(&v["rating_percentage"]).clamp(0.0, 100.0) as u8,
             episodes,
             watched: 0.0,
+            position: 0,
+            wide: text(&posters["wide"]).trim().to_owned(),
+            plot: text(&v["plot"]).trim().to_owned(),
+            minutes: match num(&v["duration"]["average"]) {
+                // Seconds above 300, else minutes (as KinoPub sends them).
+                d if d > 300.0 => (d / 60.0) as u16,
+                d => d.max(0.0) as u16,
+            },
+            genres: names(&v["genres"]),
         }
     }
 
@@ -136,11 +154,34 @@ impl Item {
             self.year = meta.year;
         }
         self.watched = meta.watched;
+        self.position = meta.position;
+        if self.minutes == 0 {
+            self.minutes = meta.minutes;
+        }
+        for (mine, theirs) in
+            [(&mut self.wide, &meta.wide), (&mut self.plot, &meta.plot), (&mut self.genres, &meta.genres)]
+        {
+            if mine.is_empty() {
+                mine.clone_from(theirs);
+            }
+        }
+    }
+
+    /// The home screen tells about the focused title; the lists of some rows
+    /// come without the texts.
+    pub fn lacks_story(&self) -> bool {
+        self.plot.is_empty() && self.wide.is_empty()
     }
 }
 
+/// The titles of a list of objects, "A, B".
+fn names(v: &Value) -> String {
+    let titles = v.as_array().into_iter().flatten().filter_map(|g| g["title"].as_str());
+    titles.map(str::trim).filter(|t| !t.is_empty()).take(3).collect::<Vec<_>>().join(", ")
+}
+
 /// The card fields of a title's details (ItemCardMeta).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Meta {
     pub imdb: f32,
     pub kinopoisk: f32,
@@ -149,6 +190,11 @@ pub struct Meta {
     pub year: u16,
     /// Share of a film watched, 0 to 1.
     pub watched: f32,
+    pub position: u32,
+    pub wide: String,
+    pub plot: String,
+    pub minutes: u16,
+    pub genres: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

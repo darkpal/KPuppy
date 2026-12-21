@@ -441,7 +441,7 @@ fn draw_diagnostics(sc: &mut Screen, app: &App, view: &View, now: f64) {
                 "Память текстур: {:.1} МБ · атлас знаков: {} из {} строк{} · работает {}",
                 view.texture_bytes as f64 / (1024.0 * 1024.0),
                 view.atlas.0,
-                crate::gfx::ATLAS_SIZE,
+                crate::gfx::ATLAS_H,
                 if view.atlas.1 { ", переполнен" } else { "" },
                 uptime_text(now)
             ),

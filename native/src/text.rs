@@ -5,13 +5,26 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::atlas::ShelfPacker;
-use crate::gfx::{ATLAS_SIZE, Color, Gfx, WHITE_BLOCK};
+use crate::gfx::{ATLAS_H, ATLAS_W, Color, Gfx, WHITE_BLOCK};
 use crate::icons::{self, Icon};
 
 pub const REGULAR: usize = 0;
 pub const MEDIUM: usize = 1;
-/// CSS weights 600 and 700 (the web app's titles and badges).
+/// Weight 600: numbers of ratings and times.
 pub const BOLD: usize = 2;
+/// The narrow cut, weights 500 and 600: captions and ratings of posters.
+pub const NARROW: usize = 3;
+pub const NARROW_BOLD: usize = 4;
+
+/// Digits all of one width, for times that count: they do not shift about.
+pub fn even_digits(text: &str) -> String {
+    text.chars()
+        .map(|c| match c.to_digit(10).filter(|_| c.is_ascii()) {
+            Some(d) => char::from_u32(0xe000 + d).unwrap_or(c),
+            None => c,
+        })
+        .collect()
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Style {
@@ -153,7 +166,7 @@ impl Text {
         for data in font_data {
             fonts.push(fontdue::Font::from_bytes(*data, fontdue::FontSettings::default()).map_err(|e| e.to_string())?);
         }
-        let mut packer = ShelfPacker::new(ATLAS_SIZE, ATLAS_SIZE, 1);
+        let mut packer = ShelfPacker::new(ATLAS_W, ATLAS_H, 1);
         // The white block that solid rectangles sample.
         let white = packer.alloc(WHITE_BLOCK, WHITE_BLOCK);
         debug_assert_eq!(white, Some((0, 0)));
@@ -635,7 +648,7 @@ mod tests {
     use super::*;
 
     fn text() -> Text {
-        Text::new(&[crate::fonts::REGULAR_TTF, crate::fonts::MEDIUM_TTF, crate::fonts::BOLD_TTF]).unwrap()
+        Text::new(&crate::fonts::ALL).unwrap()
     }
 
     #[test]

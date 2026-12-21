@@ -1,9 +1,9 @@
-//! Vector icons: the Material icons of the side menu (src/components/Icons.tsx)
-//! and the rating logos of the cards (src/assets/*.svg), drawn from the same
-//! SVG path data. They are rasterized once per size into the glyph atlas.
+//! Vector icons: thin line icons of one family for the menu, buttons and
+//! hints, and the rating logos of the cards (src/assets/*.svg of the web
+//! app). They are rasterized once per size into the glyph atlas.
 
 use ab_glyph_rasterizer::{Point, Rasterizer, point};
-use kurbo::{Affine, BezPath, PathEl};
+use kurbo::{Affine, BezPath, Cap, Join, PathEl, Stroke, StrokeOpts};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {
@@ -44,43 +44,67 @@ pub enum Icon {
     /// rotated border chevron.
     ChevronDown,
     ChevronUp,
+    ChevronLeft,
+    ChevronRight,
+    Catalog,
+    Pause,
+    Next,
+    Previous,
+    Trailer,
+    Sort,
+    Clock,
+    /// IMDb as a word in a yellow box, twice as wide as high: it fills the
+    /// icon's width and the middle half of its height.
+    ImdbWord,
 }
 
-/// One filled path; `None` colour: white, to be tinted when drawn.
+/// One path, filled or drawn as a line `stroke` wide; `None` colour: white,
+/// to be tinted when drawn.
 struct Layer {
     d: &'static str,
     color: Option<[u8; 3]>,
+    stroke: Option<f64>,
 }
 
 // Struct literals (not const fn calls) so the arrays below are promoted to
 // statics.
 macro_rules! mono {
     ($d:expr $(,)?) => {
-        Layer { d: $d, color: None }
+        Layer { d: $d, color: None, stroke: None }
+    };
+}
+
+macro_rules! line {
+    ($d:expr) => {
+        line!($d, 2.0)
+    };
+    ($d:expr, $w:expr) => {
+        Layer { d: $d, color: None, stroke: Some($w) }
     };
 }
 
 macro_rules! colored {
     ($d:expr, $c:expr $(,)?) => {
-        Layer { d: $d, color: Some([($c as u32 >> 16) as u8, ($c as u32 >> 8) as u8, $c as u32 as u8]) }
+        Layer { d: $d, color: Some([($c as u32 >> 16) as u8, ($c as u32 >> 8) as u8, $c as u32 as u8]), stroke: None }
     };
 }
 
 impl Icon {
     /// True when the icon has its own colours (draw it with white).
     pub fn colored(self) -> bool {
-        matches!(self, Icon::Imdb | Icon::Kinopoisk | Icon::ThumbUp)
+        matches!(self, Icon::Imdb | Icon::ImdbWord | Icon::Kinopoisk | Icon::ThumbUp)
     }
 
     /// Size of the SVG viewBox and the layers, bottom first.
     fn source(self) -> (f64, &'static [Layer]) {
         match self {
-            Icon::Home => (24.0, &[mono!("M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z")]),
+            Icon::Home => (24.0, &[line!("M4 11.2 12 4l8 7.2V20h-5.4v-5.6H9.4V20H4z", 2.0)]),
             Icon::Search => (
                 24.0,
-                &[mono!(
-                    "M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
-                )],
+                &[
+                    line!("M4.2 10.6a6.4 6.4 0 1 0 12.8 0a6.4 6.4 0 1 0 -12.8 0z", 2.0),
+                    line!("M15.4 15.4 20.4 20.4", 2.0),
+                ],
             ),
             Icon::History => (
                 24.0,
@@ -124,21 +148,12 @@ impl Icon {
                     "M21 6h-7.59l3.29-3.29L16 2l-4 4-4-4-.71.71L10.59 6H3c-1.1 0-2 .89-2 2v12c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 14H3V8h18v12zM9 10v8l7-4z",
                 )],
             ),
-            Icon::Live => (
-                24.0,
-                &[
-                    mono!(
-                        "M21 6h-7.59l3.29-3.29L16 2l-4 4-4-4-.71.71L10.59 6H3c-1.1 0-2 .89-2 2v12c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 14H3V8h18v12z",
-                    ),
-                    // <circle cx="12" cy="14" r="2.5" />
-                    mono!("M14.5 14a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0z"),
-                ],
-            ),
+            Icon::Live => (24.0, &[line!("M3.6 8.2h16.8v11.4H3.6zM8 3.6l4 4.6 4-4.6", 2.0)]),
             Icon::Collections => (
                 24.0,
                 &[mono!("M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z")],
             ),
-            Icon::Bookmark => (24.0, &[mono!("M17 3H7c-1.1 0-1.99.9-1.99 2L5 21l7-3 7 3V5c0-1.1-.9-2-2-2z")]),
+            Icon::Bookmark => (24.0, &[line!("M6.4 4h11.2v16.4L12 16.4l-5.6 4z", 2.0)]),
             Icon::Bell => (
                 24.0,
                 &[mono!(
@@ -147,15 +162,18 @@ impl Icon {
             ),
             Icon::Settings => (
                 24.0,
-                &[mono!(
-                    "M19.14 12.94c.04-.31.06-.63.06-.94 0-.31-.02-.63-.06-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.493.493 0 0 0-.49-.41h-3.84c-.24 0-.44.17-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z",
-                )],
+                &[
+                    line!("M4 7.4h7.8M17 7.4h3M4 16.6h3M12.2 16.6H20", 2.0),
+                    line!("M11.8 7.4a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0 -5.2 0z", 2.0),
+                    line!("M7 16.6a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0 -5.2 0z", 2.0),
+                ],
             ),
             Icon::User => (
                 24.0,
-                &[mono!(
-                    "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"
-                )],
+                &[
+                    line!("M8 8.4a4 4 0 1 0 8 0a4 4 0 1 0 -8 0z", 2.0),
+                    line!("M4.6 20.4c.8-4 3.7-6 7.4-6s6.6 2 7.4 6", 2.0),
+                ],
             ),
             Icon::Imdb => (
                 512.0,
@@ -174,36 +192,66 @@ impl Icon {
                 16.0,
                 &[colored!(
                     "M15.518 10.736A8 8 0 11.482 5.264a8 8 0 0115.036 5.472zM8.94 8.342a1 1 0 10-1.88-.684 1 1 0 001.88.684zm-2.906 2.135A2 2 0 102.275 9.11a2 2 0 003.76 1.368zM8.086 4.84A2 2 0 104.328 3.47a2 2 0 003.758 1.368zm5.639 2.052a2 2 0 10-3.76-1.368 2 2 0 003.76 1.368zm-2.053 5.638a2 2 0 10-3.758-1.368 2 2 0 003.758 1.368z",
-                    0xff6600,
+                    0xff7a1f,
                 )],
             ),
-            Icon::Play => (24.0, &[mono!("M8 5v14l11-7z")]),
+            Icon::Play => (24.0, &[mono!("M7.5 4.8v14.4L19 12z"), line!("M7.5 4.8v14.4L19 12z", 2.0)]),
             // Outer triangle one way, the hole the other (non-zero winding).
             Icon::PlayOutline => (24.0, &[mono!("M10 8.64 15.27 12 10 15.36V8.64M8 5v14l11-7L8 5z")]),
             Icon::TriangleUp => (24.0, &[mono!("M12 5.5 20 18.5H4z")]),
             Icon::TriangleDown => (24.0, &[mono!("M12 18.5 4 5.5h16z")]),
             // Arms about 3 units thick, as the web app's 3 px borders.
-            Icon::ChevronDown => (24.0, &[mono!("M4.9 7.2 12 14.3 19.1 7.2 21.2 9.3 12 18.5 2.8 9.3z")]),
-            Icon::ChevronUp => (24.0, &[mono!("M4.9 16.8 12 9.7 19.1 16.8 21.2 14.7 12 5.5 2.8 14.7z")]),
+            Icon::ChevronDown => (24.0, &[line!("M5 9l7 7 7-7", 2.0)]),
+            Icon::ChevronUp => (24.0, &[line!("M5 15l7-7 7 7", 2.0)]),
             Icon::Star => (
                 24.0,
                 &[mono!("M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z")],
             ),
             Icon::Lines => (24.0, &[mono!("M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z")]),
-            Icon::Plus => (24.0, &[mono!("M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z")]),
-            Icon::Minus => (24.0, &[mono!("M19 13H5v-2h14v2z")]),
-            Icon::Check => (24.0, &[mono!("M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z")]),
-            Icon::Backspace => (
-                24.0,
-                &[mono!(
-                    "M22 3H7c-.69 0-1.23.35-1.59.88L0 12l5.41 8.11c.36.53.9.89 1.59.89h15c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-3 12.59L17.59 17 14 13.41 10.41 17 9 15.59 12.59 12 9 8.41 10.41 7 14 10.59 17.59 7 19 8.41 15.41 12 19 15.59z"
-                )],
-            ),
+            Icon::Plus => (24.0, &[line!("M12 5v14M5 12h14", 2.0)]),
+            Icon::Minus => (24.0, &[line!("M5 12h14", 2.0)]),
+            Icon::Check => (24.0, &[line!("M4.5 12.6l5 5L19.6 7", 2.0)]),
+            Icon::Backspace => (24.0, &[line!("M9 5.6h11.4v12.8H9L3 12zM12 9.6l4.8 4.8M16.8 9.6L12 14.4", 2.0)]),
             Icon::Mic => (
                 24.0,
-                &[mono!(
-                    "M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"
-                )],
+                &[
+                    line!("M12 3.6h0a3 3 0 0 1 3 3v4.8a3 3 0 0 1 -3 3h-0a3 3 0 0 1 -3 -3v-4.8a3 3 0 0 1 3 -3z", 2.0),
+                    line!("M5.6 11.6a6.4 6.4 0 0 0 12.8 0M12 18v2.8", 2.0),
+                ],
+            ),
+            Icon::ChevronLeft => (24.0, &[line!("M15 5l-7 7 7 7", 2.0)]),
+            Icon::ChevronRight => (24.0, &[line!("M9 5l7 7-7 7", 2.0)]),
+            Icon::Catalog => {
+                (24.0, &[line!("M4 4h6.4v7.2H4zM13.6 4H20v7.2h-6.4zM4 14h6.4v6.2H4zM13.6 14H20v6.2h-6.4z", 2.0)])
+            }
+            Icon::Pause => (24.0, &[line!("M8 5v14M16 5v14", 4.0)]),
+            Icon::Next => {
+                (24.0, &[mono!("M6 5.4v13.2L15 12z"), line!("M6 5.4v13.2L15 12z", 2.0), line!("M18.4 5v14", 2.0)])
+            }
+            Icon::Previous => {
+                (24.0, &[mono!("M18 5.4v13.2L9 12z"), line!("M18 5.4v13.2L9 12z", 2.0), line!("M5.6 5v14", 2.0)])
+            }
+            Icon::Trailer => (
+                24.0,
+                &[line!("M3.6 6h16.8v12H3.6z", 2.0), mono!("M10 9.2v5.6l4.8-2.8z"), line!("M10 9.2v5.6l4.8-2.8z", 2.0)],
+            ),
+            Icon::Sort => (24.0, &[line!("M7 4.6v14.8M3.6 16l3.4 3.4L10.4 16M13.4 6h7M13.4 11h5.4M13.4 16h3.8", 2.0)]),
+            Icon::Clock => (
+                24.0,
+                &[line!("M3.8 12a8.2 8.2 0 1 0 16.4 0a8.2 8.2 0 1 0 -16.4 0z", 2.0), line!("M12 7.4V12l3.2 2", 2.0)],
+            ),
+            Icon::ImdbWord => (
+                380.0,
+                &[
+                    colored!(
+                        "M102 158H410a36 36 0 0 1 36 36V318a36 36 0 0 1-36 36H102a36 36 0 0 1-36-36V194a36 36 0 0 1 36-36z",
+                        0xf5c518
+                    ),
+                    colored!(
+                        "M91.716 190.287h33.883v131.222H91.716zM241.831 321.509h-29.469v-88.714l-11.912 88.714H179.3l-12.528-86.763v86.763h-29.776V190.287h43.947c3.39 20.329 6.16 40.968 8.934 61.504l7.803-61.504h44.152v131.222zM330.544 236.8c0-8.317.31-17.25-1.438-25.055-4.414-23.102-32.24-21.458-50.311-21.458h-25.261v131.222c88.408.103 77.01 6.16 77.01-84.709zm-43.022 61.913v-85.94c12.219 0 10.576 6.47 10.576 16.428v50.622c.001 9.958 1.951 19.199-10.576 18.89zM395.949 223.656c-9.137 0-15.298 2.773-21.457 9.447v-42.816h-32.55v131.222h30.597l1.953-8.317c5.852 6.982 12.218 10.063 21.457 10.063 20.331 0 22.795-15.607 22.795-31.729v-36.963c0-17.763-.821-30.907-22.795-30.907zm-16.427 80.706c-1.642 0-3.081-.823-3.902-2.465-2.26-5.237-1.128-45.281-1.128-45.897 0-3.901-1.132-13.04 5.03-13.04 7.496 0 6.364 7.496 6.364 13.04v33.574c.001 5.546 1.644 14.788-6.364 14.788z",
+                        0x17181a,
+                    ),
+                ],
             ),
             Icon::ThumbUp => (
                 24.0,
@@ -273,7 +321,14 @@ pub fn rasterize(icon: Icon, size: usize) -> Vec<u8> {
     // Premultiplied accumulation, layers composited "over" in order.
     let mut acc = vec![[0.0f32; 4]; size * size];
     for layer in layers {
-        let Ok(path) = BezPath::from_svg(layer.d) else { continue };
+        let Ok(mut path) = BezPath::from_svg(layer.d) else { continue };
+        if icon == Icon::ImdbWord {
+            path.apply_affine(Affine::translate((-66.0, -66.0)));
+        }
+        if let Some(width) = layer.stroke {
+            let style = Stroke::new(width).with_caps(Cap::Round).with_join(Join::Round);
+            path = kurbo::stroke(path, &style, &StrokeOpts::default(), 0.02);
+        }
         let [r, g, b] = layer.color.unwrap_or([255, 255, 255]).map(|c| c as f32 / 255.0);
         for (px, a) in acc.iter_mut().zip(coverage(&path, scale, size)) {
             let keep = 1.0 - a;
@@ -297,7 +352,7 @@ pub fn rasterize(icon: Icon, size: usize) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 31] = [
+    const ALL: [Icon; 41] = [
         Icon::Home,
         Icon::Search,
         Icon::History,
@@ -329,6 +384,16 @@ mod tests {
         Icon::Mic,
         Icon::ChevronDown,
         Icon::ChevronUp,
+        Icon::ChevronLeft,
+        Icon::ChevronRight,
+        Icon::Catalog,
+        Icon::Pause,
+        Icon::Next,
+        Icon::Previous,
+        Icon::Trailer,
+        Icon::Sort,
+        Icon::Clock,
+        Icon::ImdbWord,
     ];
 
     fn alpha(rgba: &[u8], size: usize, x: usize, y: usize) -> u8 {
@@ -360,7 +425,7 @@ mod tests {
         let rgba = rasterize(Icon::Kinopoisk, size);
         assert_eq!(alpha(&rgba, size, 24, 24), 0, "centre hole");
         let disc = (6 * size + 24) * 4;
-        assert_eq!(&rgba[disc..disc + 4], &[0xff, 0x66, 0x00, 255], "orange disc");
+        assert_eq!(&rgba[disc..disc + 4], &[0xff, 0x7a, 0x1f, 255], "orange disc");
     }
 
     #[test]

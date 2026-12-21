@@ -177,7 +177,7 @@ impl SeasonsPage {
             } else {
                 current
             };
-            self.scroll_y.go(target.max(0.0), now, SCROLL_TIME);
+            self.scroll_y.go(target.max(0.0), now);
         } else {
             let top = self.row as f32 * ROW_H;
             let current = self.scroll_y.target();
@@ -188,7 +188,7 @@ impl SeasonsPage {
             } else {
                 current
             };
-            self.scroll_y.go(target.max(0.0), now, SCROLL_TIME);
+            self.scroll_y.go(target.max(0.0), now);
             let width = view_w - crate::browse::MENU_W - 2.0 * PAD_X;
             if let Some(sx) = self.scroll_x.get_mut(self.row) {
                 let x = self.col as f32 * (ROW_CARD_W + ROW_GAP);
@@ -200,7 +200,7 @@ impl SeasonsPage {
                 } else {
                     current
                 };
-                sx.go(target.max(0.0), now, SCROLL_TIME);
+                sx.go(target.max(0.0), now);
             }
         }
     }

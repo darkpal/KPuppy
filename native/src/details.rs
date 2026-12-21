@@ -329,11 +329,11 @@ impl Details {
     /// The card fields, and how much of a film was watched (proposal 6).
     pub fn meta(&self) -> crate::kinopub::Meta {
         let i = &self.item;
-        let watched = match default_video(&self.videos) {
-            Some(v) if !self.is_series() && v.duration > 0 => {
-                v.progress_time().map_or(0.0, |t| (t / v.duration as f64).clamp(0.0, 1.0) as f32)
-            }
-            _ => 0.0,
+        let (watched, position) = match default_video(&self.videos) {
+            Some(v) if !self.is_series() && v.duration > 0 => v
+                .progress_time()
+                .map_or((0.0, 0), |t| ((t / v.duration as f64).clamp(0.0, 1.0) as f32, t.max(0.0) as u32)),
+            _ => (0.0, 0),
         };
         crate::kinopub::Meta {
             imdb: i.imdb,
@@ -342,6 +342,11 @@ impl Details {
             quality: i.quality,
             year: i.year,
             watched,
+            position,
+            wide: self.wide.clone(),
+            plot: self.plot.clone(),
+            minutes: self.duration_minutes(default_video(&self.videos)).unwrap_or(0).min(u16::MAX as u32) as u16,
+            genres: i.genres.clone(),
         }
     }
 

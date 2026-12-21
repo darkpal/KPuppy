@@ -35,11 +35,13 @@ mod item_ui;
 mod journal;
 mod keyboard;
 mod kinopub;
+mod light;
 mod lists;
 mod livetv_page;
 mod locale;
 mod luna;
 mod media;
+mod motion;
 mod net;
 mod pages;
 mod player;
@@ -602,8 +604,7 @@ fn main() {
     let mut gfx = gfx::Gfx::new(gl).unwrap_or_else(|e| fatal(&format!("GL setup: {e}")));
     let t_gl = Instant::now();
 
-    let mut text = text::Text::new(&[fonts::REGULAR_TTF, fonts::MEDIUM_TTF, fonts::BOLD_TTF])
-        .unwrap_or_else(|e| fatal(&format!("fonts: {e}")));
+    let mut text = text::Text::new(&fonts::ALL).unwrap_or_else(|e| fatal(&format!("fonts: {e}")));
     let t_fonts = Instant::now();
     // Posters: downloaded, kept on disk and decoded on four worker threads
     // at a lower priority (waiting for the network takes most of their
@@ -940,7 +941,7 @@ fn main() {
                     warmup.made,
                     warmup.total(),
                     text.atlas_used_rows(),
-                    gfx::ATLAS_SIZE
+                    gfx::ATLAS_H
                 );
                 app.journal.log(uptime_ms(), "info", &line);
             }

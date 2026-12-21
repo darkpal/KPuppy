@@ -386,6 +386,16 @@ impl Feed {
         filled
     }
 
+    /// The home screen's focus rests on a title whose texts and wide frame
+    /// are not known: they come from its details.
+    pub fn want_story(&mut self, id: u64) {
+        let lacks = self.rows.iter().flat_map(|r| &r.items).any(|i| i.id == id && i.lacks_story());
+        if lacks && !self.meta_requested.contains(&id) {
+            self.meta_requested.push(id);
+            self.wanted.push((Call::Meta(id), Ticket::Meta { id }));
+        }
+    }
+
     /// The home screen is open: rows load three at a time, as the web app's
     /// loadRowsWithConcurrency (the API runs three requests at once).
     pub fn want_home(&mut self) {
@@ -451,10 +461,8 @@ impl Feed {
                     let meta = details.meta();
                     self.home_changed = true;
                     for row in &mut self.rows {
-                        if row.source == Source::Watching {
-                            for item in row.items.iter_mut().filter(|i| i.id == *id) {
-                                item.fill_meta(&meta);
-                            }
+                        for item in row.items.iter_mut().filter(|i| i.id == *id) {
+                            item.fill_meta(&meta);
                         }
                     }
                 }
@@ -499,7 +507,7 @@ impl Feed {
                 // watching» a film's details also give its progress bar
                 // (proposal 6), so every film there is asked.
                 let watching = row.source == Source::Watching;
-                for item in row.items.iter().filter(|i| i.lacks_meta() || (watching && i.episodes.is_none())) {
+                for item in row.items.iter().filter(|i| i.lacks_meta() || watching) {
                     if !self.meta_requested.contains(&item.id) {
                         self.meta_requested.push(item.id);
                         self.wanted.push((Call::Meta(item.id), Ticket::Meta { id: item.id }));

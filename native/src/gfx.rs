@@ -6,10 +6,34 @@
 
 use glow::HasContext;
 
-pub const ATLAS_SIZE: i32 = 1024;
+/// The glyph and icon atlas, pixels.
+pub const ATLAS_W: i32 = 2048;
+pub const ATLAS_H: i32 = 1024;
 /// Top-left atlas block kept opaque white; solid rectangles sample it.
 pub const WHITE_BLOCK: i32 = 4;
 const MAX_QUADS: usize = 8192;
+/// Side of the blurred corner's texture.
+const SOFT_SIZE: usize = 48;
+/// Noise over wide dark gradients: one and a half steps of 255.
+const NOISE: f32 = 1.5 / 255.0;
+
+/// How the shader treats a quad.
+#[derive(Clone, Copy)]
+enum Look {
+    Plain,
+    /// Corner radius, and outline width (0: filled).
+    Rounded {
+        radius: f32,
+        border: f32,
+    },
+    /// Dissolves over these shares of its width and height.
+    Soft {
+        left: f32,
+        bottom: f32,
+    },
+    /// With a little noise.
+    Noise(f32),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color(pub [u8; 4]);
@@ -100,6 +124,15 @@ void main() {
             coverage *= clamp(0.5 + d + v_params.y, 0.0, 1.0);
         }
         color.a *= coverage;
+    } else if (v_params.x < -2.5) {
+        // A wide dark gradient: a little noise against bands on the OLED.
+        float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        color += (n - 0.5) * v_params.y;
+    } else if (v_params.x < -1.5) {
+        // A picture dissolving at its left and bottom edges.
+        vec2 e = clamp(v_shape.xy / v_shape.zw, 0.0, 1.0);
+        e = e * e * (3.0 - 2.0 * e);
+        color.a *= e.x * e.y;
     }
     gl_FragColor = color;
 }
@@ -132,6 +165,8 @@ pub struct Gfx {
     pub image_bytes: usize,
     /// The card's text scrim (see [`Gfx::summary_scrim`]), made on first use.
     scrim: Option<ImageTexture>,
+    /// The corner soft boxes are drawn from, made on first use.
+    soft: Option<ImageTexture>,
     /// Image textures uploaded during the current frame, and their bytes.
     pub uploads: u32,
     pub upload_bytes: usize,
@@ -175,13 +210,13 @@ impl Gfx {
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
-            let clear = vec![0u8; (ATLAS_SIZE * ATLAS_SIZE * 4) as usize];
+            let clear = vec![0u8; (ATLAS_W * ATLAS_H * 4) as usize];
             gl.tex_image_2d(
                 glow::TEXTURE_2D,
                 0,
                 glow::RGBA as i32,
-                ATLAS_SIZE,
-                ATLAS_SIZE,
+                ATLAS_W,
+                ATLAS_H,
                 0,
                 glow::RGBA,
                 glow::UNSIGNED_BYTE,
@@ -200,7 +235,7 @@ impl Gfx {
                 glow::PixelUnpackData::Slice(Some(&white)),
             );
 
-            let half = WHITE_BLOCK as f32 / 2.0 / ATLAS_SIZE as f32;
+            let half = |size: i32| WHITE_BLOCK as f32 / 2.0 / size as f32;
             Ok(Gfx {
                 gl,
                 program,
@@ -210,7 +245,7 @@ impl Gfx {
                 u_screen,
                 vertices: Vec::with_capacity(MAX_QUADS * 4),
                 screen: (1.0, 1.0),
-                white_uv: (half, half),
+                white_uv: (half(ATLAS_W), half(ATLAS_H)),
                 bound: atlas,
                 cleared: false,
                 transparent: false,
@@ -222,6 +257,7 @@ impl Gfx {
                 quads: 0,
                 image_bytes: 0,
                 scrim: None,
+                soft: None,
                 uploads: 0,
                 upload_bytes: 0,
             })
@@ -309,7 +345,7 @@ impl Gfx {
         }
         self.bind(self.atlas);
         let (u, v) = self.white_uv;
-        self.quad(x, y, w, h, [u, v, u, v], [color; 2], None);
+        self.quad(x, y, w, h, [u, v, u, v], [color; 4], Look::Plain);
     }
 
     /// A rectangle shaded from `top` to `bottom` (CSS linear-gradient).
@@ -319,7 +355,17 @@ impl Gfx {
         }
         self.bind(self.atlas);
         let (u, v) = self.white_uv;
-        self.quad(x, y, w, h, [u, v, u, v], [top, bottom], None);
+        self.quad(x, y, w, h, [u, v, u, v], [top, top, bottom, bottom], Look::Noise(NOISE));
+    }
+
+    /// A rectangle shaded from `left` to `right`.
+    pub fn gradient_x(&mut self, x: f32, y: f32, w: f32, h: f32, left: Color, right: Color) {
+        if w <= 0.0 || h <= 0.0 || (left.0[3] == 0 && right.0[3] == 0) {
+            return;
+        }
+        self.bind(self.atlas);
+        let (u, v) = self.white_uv;
+        self.quad(x, y, w, h, [u, v, u, v], [left, right, right, left], Look::Noise(NOISE));
     }
 
     /// Filled rectangle with rounded corners of radius `r`.
@@ -327,16 +373,48 @@ impl Gfx {
         self.shape(x, y, w, h, r, 0.0, color);
     }
 
-    /// Soft dark area below and around a rectangle (CSS box-shadow).
+    /// A blurred box (CSS box-shadow): full strength inside, fading out over
+    /// `blur` pixels on both sides of its edge. Used for shadows and for the
+    /// glow behind the focused poster.
     pub fn shadow(&mut self, x: f32, y: f32, w: f32, h: f32, blur: f32, color: Color) {
-        // A rounded rectangle grown by the blur, its radius equal to the blur,
-        // fades out over its corners and edges like a blurred box.
-        let steps = 4;
-        for i in 0..steps {
-            let grow = blur * (i + 1) as f32 / steps as f32;
-            let alpha = (color.0[3] as f32 / steps as f32) as u8;
-            self.shape(x - grow, y - grow, w + 2.0 * grow, h + 2.0 * grow, grow, 0.0, color.with_alpha(alpha));
+        if w <= 0.0 || h <= 0.0 || color.0[3] == 0 {
+            return;
         }
+        let Some(t) = self.soft_corner() else { return };
+        self.bind(t.texture);
+        let r = blur.max(1.0).min(w / 2.0).min(h / 2.0);
+        // A box's blur is the product of its edges' blurs, so one corner
+        // makes the whole: stretched along the sides, flat in the middle.
+        let last = 1.0 - 0.5 / SOFT_SIZE as f32;
+        let xs = [(x - blur, blur + r, 0.0, last), (x + r, w - 2.0 * r, last, last), (x + w - r, blur + r, last, 0.0)];
+        let ys = [(y - blur, blur + r, 0.0, last), (y + r, h - 2.0 * r, last, last), (y + h - r, blur + r, last, 0.0)];
+        for (qy, qh, v0, v1) in ys {
+            for (qx, qw, u0, u1) in xs {
+                if qw > 0.0 && qh > 0.0 {
+                    self.quad(qx, qy, qw, qh, [u0, v0, u1, v1], [color; 4], Look::Plain);
+                }
+            }
+        }
+    }
+
+    /// The blurred corner every soft box is made of.
+    fn soft_corner(&mut self) -> Option<ImageTexture> {
+        if self.soft.is_none() {
+            let n = SOFT_SIZE;
+            // An edge blurred by a bell curve, from outside to inside.
+            let edge = |i: usize| {
+                let t = ((i as f32 + 0.5) / n as f32).clamp(0.0, 1.0);
+                t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+            };
+            let mut rgba = Vec::with_capacity(n * n * 4);
+            for j in 0..n {
+                for i in 0..n {
+                    rgba.extend_from_slice(&[255, 255, 255, (edge(i) * edge(j) * 255.0).round() as u8]);
+                }
+            }
+            self.soft = self.create_image(n as u32, n as u32, &rgba);
+        }
+        self.soft
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -347,7 +425,7 @@ impl Gfx {
         self.bind(self.atlas);
         let (u, v) = self.white_uv;
         let r = r.clamp(0.0, w.min(h) / 2.0);
-        self.quad(x, y, w, h, [u, v, u, v], [color; 2], Some((r, border)));
+        self.quad(x, y, w, h, [u, v, u, v], [color; 4], Look::Rounded { radius: r, border });
     }
 
     /// Draws an image texture stretched over the rectangle, with corners
@@ -357,9 +435,61 @@ impl Gfx {
         if w <= 0.0 || h <= 0.0 || alpha == 0 {
             return;
         }
+        self.image_part(image, x, y, w, h, [0.0, 0.0, 1.0, 1.0], radius, alpha);
+    }
+
+    /// The part `uv` = [u0, v0, u1, v1] of an image, from 0 to 1.
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_part(
+        &mut self,
+        image: &ImageTexture,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        uv: [f32; 4],
+        radius: f32,
+        alpha: u8,
+    ) {
+        if w <= 0.0 || h <= 0.0 || alpha == 0 {
+            return;
+        }
         self.bind(image.texture);
-        let rounded = (radius > 0.0).then(|| (radius.min(w.min(h) / 2.0), 0.0));
-        self.quad(x, y, w, h, [0.0, 0.0, 1.0, 1.0], [Color([255, 255, 255, alpha]); 2], rounded);
+        let look =
+            if radius > 0.0 { Look::Rounded { radius: radius.min(w.min(h) / 2.0), border: 0.0 } } else { Look::Plain };
+        self.quad(x, y, w, h, uv, [Color([255, 255, 255, alpha]); 4], look);
+    }
+
+    /// An image that dissolves over the shares `left` and `bottom` of its
+    /// width and height (the wide frame on the home screen).
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_soft(
+        &mut self,
+        image: &ImageTexture,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        uv: [f32; 4],
+        left: f32,
+        bottom: f32,
+        alpha: u8,
+    ) {
+        if w <= 0.0 || h <= 0.0 || alpha == 0 {
+            return;
+        }
+        self.bind(image.texture);
+        self.quad(x, y, w, h, uv, [Color([255, 255, 255, alpha]); 4], Look::Soft { left, bottom });
+    }
+
+    /// A small dark picture spread over the screen (the light of a frame):
+    /// noise keeps its slow changes from showing bands.
+    pub fn light(&mut self, image: &ImageTexture, x: f32, y: f32, w: f32, h: f32, alpha: u8) {
+        if w <= 0.0 || h <= 0.0 || alpha == 0 {
+            return;
+        }
+        self.bind(image.texture);
+        self.quad(x, y, w, h, [0.0, 0.0, 1.0, 1.0], [Color([255, 255, 255, alpha]); 4], Look::Noise(NOISE));
     }
 
     /// Limits drawing to a rectangle in pixels from the top left; `None`
@@ -419,6 +549,63 @@ impl Gfx {
         self.uploads += 1;
         self.upload_bytes += image.bytes();
         Some(image)
+    }
+
+    /// A texture without contents, to be filled with [`Gfx::update_rows`].
+    pub fn empty_image(&mut self, width: u32, height: u32) -> Option<ImageTexture> {
+        self.flush();
+        let gl = &self.gl;
+        let texture = unsafe { gl.create_texture().ok()? };
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA as i32,
+                width as i32,
+                height as i32,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(None),
+            );
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.bound));
+        }
+        let image = ImageTexture { texture, width, height };
+        self.image_bytes += image.bytes();
+        Some(image)
+    }
+
+    /// Fills `rows` rows of an image texture from row `from` on.
+    pub fn update_rows(&mut self, image: &ImageTexture, from: u32, rows: u32, rgba: &[u8]) {
+        if rgba.len() < image.width as usize * rows as usize * 4 || from + rows > image.height {
+            return;
+        }
+        if self.bound == image.texture {
+            self.flush();
+        }
+        unsafe {
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(image.texture));
+            self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            self.gl.tex_sub_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                0,
+                from as i32,
+                image.width as i32,
+                rows as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(rgba)),
+            );
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(self.bound));
+        }
+        self.uploads += 1;
+        self.upload_bytes += rgba.len();
     }
 
     /// Replaces the pixels of an image texture of the same size: reusing a
@@ -513,29 +700,42 @@ impl Gfx {
     /// Quad with atlas texels `uv` = [u0, v0, u1, v1] in atlas pixels.
     pub fn atlas_quad(&mut self, x: f32, y: f32, w: f32, h: f32, texels: [i32; 4], color: Color) {
         self.bind(self.atlas);
-        let s = ATLAS_SIZE as f32;
-        let uv = [texels[0] as f32 / s, texels[1] as f32 / s, texels[2] as f32 / s, texels[3] as f32 / s];
-        self.quad(x, y, w, h, uv, [color; 2], None);
+        let (w0, h0) = (ATLAS_W as f32, ATLAS_H as f32);
+        let uv = [texels[0] as f32 / w0, texels[1] as f32 / h0, texels[2] as f32 / w0, texels[3] as f32 / h0];
+        self.quad(x, y, w, h, uv, [color; 4], Look::Plain);
     }
 
-    /// `colors` are the top and bottom colours; `rounded` the corner radius
-    /// and outline width of a rounded shape.
+    /// `colors` are the corners', clockwise from the top left.
     #[allow(clippy::too_many_arguments)]
-    fn quad(&mut self, x: f32, y: f32, w: f32, h: f32, uv: [f32; 4], colors: [Color; 2], rounded: Option<(f32, f32)>) {
+    fn quad(&mut self, x: f32, y: f32, w: f32, h: f32, uv: [f32; 4], colors: [Color; 4], look: Look) {
         if self.vertices.len() + 4 > MAX_QUADS * 4 {
             self.flush();
         }
         let x = x + self.shift_x;
         let y = y + self.shift_y;
         let [u0, v0, u1, v1] = uv;
-        let (mut top, mut bottom) = (colors[0].0, colors[1].0);
+        let mut c = colors.map(|c| c.0);
         if self.alpha < 1.0 {
             let a = self.alpha.clamp(0.0, 1.0);
-            top[3] = (top[3] as f32 * a).round() as u8;
-            bottom[3] = (bottom[3] as f32 * a).round() as u8;
+            for c in &mut c {
+                c[3] = (c[3] as f32 * a).round() as u8;
+            }
         }
-        let (hw, hh) = (w / 2.0, h / 2.0);
-        let (radius, border) = rounded.unwrap_or((-1.0, 0.0));
+        let (mut hw, mut hh) = (w / 2.0, h / 2.0);
+        // Rounded shapes: the place relative to the centre; soft pictures:
+        // the share of the way from the left and from the bottom edge.
+        let mut corners = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)];
+        let (radius, border) = match look {
+            Look::Plain => (-1.0, 0.0),
+            Look::Rounded { radius, border } => (radius, border),
+            Look::Soft { left, bottom } => {
+                corners = [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)];
+                // A side that does not dissolve is opaque from its edge.
+                (hw, hh) = (left.max(1e-4), bottom.max(1e-4));
+                (-2.0, 0.0)
+            }
+            Look::Noise(amount) => (-3.0, amount),
+        };
         let vertex = |x: f32, y: f32, u: f32, v: f32, rgba: [u8; 4], lx: f32, ly: f32| Vertex {
             x,
             y,
@@ -548,10 +748,10 @@ impl Gfx {
             border,
         };
         self.vertices.extend_from_slice(&[
-            vertex(x, y, u0, v0, top, -hw, -hh),
-            vertex(x + w, y, u1, v0, top, hw, -hh),
-            vertex(x + w, y + h, u1, v1, bottom, hw, hh),
-            vertex(x, y + h, u0, v1, bottom, -hw, hh),
+            vertex(x, y, u0, v0, c[0], corners[0].0, corners[0].1),
+            vertex(x + w, y, u1, v0, c[1], corners[1].0, corners[1].1),
+            vertex(x + w, y + h, u1, v1, c[2], corners[2].0, corners[2].1),
+            vertex(x, y + h, u0, v1, c[3], corners[3].0, corners[3].1),
         ]);
         self.quads += 1;
     }
@@ -623,7 +823,7 @@ impl Gfx {
 
     /// Bytes of GPU memory in textures: the atlas and image textures.
     pub fn texture_bytes(&self) -> usize {
-        (ATLAS_SIZE * ATLAS_SIZE * 4) as usize + self.image_bytes
+        (ATLAS_W * ATLAS_H * 4) as usize + self.image_bytes
     }
 
     pub fn destroy(&self) {
