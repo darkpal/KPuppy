@@ -1,0 +1,135 @@
+//! The whole picture of a frame: what stands behind the pages, the browsing
+//! page, the film's card over it, the menu, the clock, the one frame of the
+//! focus and the messages; and how one gives way to another. The player
+//! draws over the video once there is a picture; until then the page it was
+//! opened from stays, with a ring where the title is being started.
+
+use crate::app::{App, Screen};
+use crate::browse_ui::{self, Painter};
+use crate::item::ItemPage;
+use crate::item_ui;
+use crate::look;
+use crate::motion::{FADE, Key, LAYER, Way};
+use crate::player_ui;
+use crate::seasons::SeasonsPage;
+use crate::stage;
+
+/// The page gives way to the video, and comes back.
+const VIDEO: Way = Way { response: 0.42, damping: 1.0 };
+/// What is closer to its end than this counts as there.
+const DONE: f32 = 0.996;
+
+/// The card that has the screen, and the episodes open over it.
+fn on_top(app: &App) -> (Option<&ItemPage>, Option<&SeasonsPage>) {
+    let (mut card, mut episodes) = (None, None);
+    let (mut items, mut seasons) = (app.items.iter(), app.seasons.iter());
+    for screen in &app.screens {
+        match screen {
+            Screen::Item => (card, episodes) = (items.next(), None),
+            Screen::Seasons => episodes = seasons.next(),
+            _ => {}
+        }
+    }
+    (card, episodes)
+}
+
+/// The video is on the screen, under a see-through window.
+pub fn video_shows(app: &App) -> bool {
+    *app.top() == Screen::Player && app.player.as_ref().is_some_and(|p| p.shows())
+}
+
+/// Draws everything but the technical screens.
+pub fn draw(p: &mut Painter, app: &App, view: (f32, f32)) {
+    if let (Screen::Auth, Some(auth)) = (app.top(), &app.auth) {
+        browse_ui::draw_auth(p, auth, view);
+    } else {
+        let shows = video_shows(app);
+        let video = p.motion.to(Key("video", 0, 0), if shows { 1.0 } else { 0.0 }, VIDEO).clamp(0.0, 1.0);
+        if video < DONE {
+            p.gfx.alpha = 1.0 - video;
+            draw_pages(p, app, view, !shows);
+            p.gfx.alpha = 1.0;
+        } else {
+            p.stage.clear();
+        }
+        if let Some(player) = app.player.as_ref().filter(|_| shows) {
+            let ready = video > 0.8;
+            p.live = ready;
+            player_ui::draw(p, player, view, ready);
+        }
+    }
+    p.live = true;
+    look::draw_ring(p);
+    if app.back.is_armed(p.now) {
+        browse_ui::draw_exit_banner(p);
+    }
+}
+
+/// The browsing page and the cards over it.
+fn draw_pages(p: &mut Painter, app: &App, view: (f32, f32), live: bool) {
+    let b = &app.browse;
+    let base = p.gfx.alpha;
+    p.starting = live && *app.top() == Screen::Player;
+    let (card, episodes) = on_top(app);
+    let menu = b.menu_open();
+    let cover = p.motion.to(Key("cover", 0, 0), if card.is_some() { 1.0 } else { 0.0 }, LAYER);
+
+    // What stands behind.
+    let new = card.filter(|c| p.stage.card != c.serial);
+    p.stage.card = card.map_or(0, |c| c.serial);
+    if new.is_some() {
+        // The film's frame grows out of the poster it was opened from.
+        p.stage.origin = p.motion.ring().filter(|r| r.white < 0.5).map(|r| r.rect);
+    }
+    let mut back = match card {
+        Some(card) => item_ui::backdrop(p, card, card.expanded || episodes.is_some(), view),
+        None => browse_ui::backdrop(p, b),
+    };
+    if card.is_none() && back.wide.is_none() {
+        // Back in a list: the frame returns to where it came from.
+        back.place.rect = p.stage.origin;
+    }
+    let hidden = card.is_some() && stage::covers(p, view);
+    if !hidden {
+        stage::draw_ground(p);
+    }
+    let tinted = back.tint.is_some();
+    stage::draw_light(p, back.light, if tinted { 0.0 } else { 1.0 }, hidden);
+    if !hidden {
+        stage::draw_tint(p, back.tint, back.tint_strength);
+    }
+    stage::draw_wide(p, back.wide, back.place);
+
+    if cover < DONE {
+        p.live = live && card.is_none();
+        browse_ui::draw(p, b, cover.max(0.0));
+    }
+
+    // Cards that lie under another one, or were closed, go out.
+    let gone = app.left.card.as_ref().map(|(page, _)| page);
+    for page in app.items.iter().chain(gone) {
+        if card.is_some_and(|c| c.serial == page.serial) {
+            continue;
+        }
+        let a = p.motion.from(Key("card-out", page.serial, 0), 0.0, 0.0, FADE);
+        if a > 0.004 {
+            p.live = false;
+            p.gfx.alpha = base * a.clamp(0.0, 1.0);
+            item_ui::draw(p, page, None, false, view);
+            p.gfx.alpha = base;
+        }
+    }
+    if let Some(page) = card {
+        p.motion.put(Key("card-out", page.serial, 0), 1.0, FADE);
+        let closed = app.left.seasons.as_ref().filter(|(s, _)| s.id == page.id).map(|(s, _)| (s, false));
+        let episodes = episodes.map(|s| (s, true)).or(closed);
+        p.live = live && !menu;
+        item_ui::draw(p, page, episodes, live && !menu, view);
+    }
+
+    p.live = live;
+    browse_ui::draw_menu(p, b, (1.0 - cover).clamp(0.0, 1.0));
+    browse_ui::draw_clock(p, 1.0);
+    browse_ui::draw_toast(p, b);
+    p.starting = false;
+}

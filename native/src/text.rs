@@ -151,8 +151,11 @@ pub struct Text {
     icons: HashMap<(Icon, u32), Option<(i32, i32)>>,
     cached: usize,
     frame: u64,
-    /// Set when a glyph did not fit in the atlas.
+    /// Set when a glyph did not fit in the atlas; the next frame starts it
+    /// anew.
     pub atlas_full: bool,
+    /// When the atlas was last started anew, in frames.
+    renewed: u64,
     pub rasterized: usize,
     /// Layouts built because the cache had none (for frame-time notes).
     pub layouts_built: usize,
@@ -166,14 +169,10 @@ impl Text {
         for data in font_data {
             fonts.push(fontdue::Font::from_bytes(*data, fontdue::FontSettings::default()).map_err(|e| e.to_string())?);
         }
-        let mut packer = ShelfPacker::new(ATLAS_W, ATLAS_H, 1);
-        // The white block that solid rectangles sample.
-        let white = packer.alloc(WHITE_BLOCK, WHITE_BLOCK);
-        debug_assert_eq!(white, Some((0, 0)));
         Ok(Text {
             fonts,
             glyphs: FxMap::default(),
-            packer,
+            packer: Self::empty_atlas(),
             layouts: HashMap::new(),
             widths: HashMap::new(),
             wraps: HashMap::new(),
@@ -181,10 +180,19 @@ impl Text {
             cached: 0,
             frame: 0,
             atlas_full: false,
+            renewed: 0,
             rasterized: 0,
             layouts_built: 0,
             text_time: std::time::Duration::ZERO,
         })
+    }
+
+    fn empty_atlas() -> ShelfPacker {
+        let mut packer = ShelfPacker::new(ATLAS_W, ATLAS_H, 1);
+        // The white block that solid rectangles sample.
+        let white = packer.alloc(WHITE_BLOCK, WHITE_BLOCK);
+        debug_assert_eq!(white, Some((0, 0)));
+        packer
     }
 
     pub fn atlas_used_rows(&self) -> i32 {
@@ -387,6 +395,16 @@ impl Text {
     /// widths that were not used during the last [`KEEP_FRAMES`] frames.
     pub fn end_frame(&mut self) {
         self.frame += 1;
+        if self.atlas_full && self.frame - self.renewed > KEEP_FRAMES {
+            // Letters of sizes long gone took the room: only what the
+            // screens draw now is made again.
+            self.packer = Self::empty_atlas();
+            self.glyphs.clear();
+            self.icons.clear();
+            self.layouts.clear();
+            self.renewed = self.frame;
+            self.atlas_full = false;
+        }
         if !self.frame.is_multiple_of(KEEP_FRAMES) {
             return;
         }
@@ -588,7 +606,8 @@ pub struct Warmup {
 
 const LETTERS: &str = "абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ\
                        abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,:;!?-–—«»()'\"…/&";
-const DIGITS: &str = "0123456789.%— ";
+/// With the digits of one width (see [`even_digits`]).
+const DIGITS: &str = "0123456789.,%+— \u{e000}\u{e001}\u{e002}\u{e003}\u{e004}\u{e005}\u{e006}\u{e007}\u{e008}\u{e009}";
 
 #[derive(Clone, Copy)]
 enum Warm {
@@ -599,7 +618,7 @@ enum Warm {
 impl Warmup {
     /// The browsing screens at `scale` pixels per base unit, most used first.
     pub fn browsing(scale: f32, lang: crate::i18n::Lang) -> Warmup {
-        use crate::i18n::{Lang, tr};
+        use crate::i18n::Lang;
         let style = |font, px: f32| Style { font, px: (px * scale).max(6.0) };
         // Letters Russian and English do not have.
         let extra = match lang {
@@ -609,32 +628,34 @@ impl Warmup {
         };
         let letters = format!("{LETTERS}{extra}");
         let mut queue = Vec::new();
-        // Rating icons of shelf and grid cards (CardStyle::rating_icon); the
-        // menu's icons are drawn in the first frame anyway.
-        for size in [20.0f32, 14.0] {
-            for icon in [Icon::Imdb, Icon::Kinopoisk, Icon::ThumbUp] {
-                queue.push(Warm::Icon(icon, (size * scale).round().max(1.0) as u32));
+        // The ratings' signs on posters, beside the home screen's text and
+        // on a card; the menu's are drawn in the first frame anyway.
+        for size in [23.0f32, 24.0, 30.0, 32.0] {
+            let signs = [Icon::ImdbWord, Icon::Kinopoisk, Icon::ThumbUp];
+            for (icon, side) in signs.into_iter().zip(crate::look::mark_sizes(size)) {
+                queue.push(Warm::Icon(icon, (side * scale).round().max(1.0) as u32));
             }
         }
         let mut add = |s: Style, chars: &str| queue.extend(chars.chars().map(|c| Warm::Glyph(s, c)));
-        add(style(BOLD, 18.0), &letters); // row card titles
-        add(style(BOLD, 22.0), &letters); // row titles
-        add(style(BOLD, 12.0), DIGITS); // badges
-        add(style(BOLD, 12.0), "HDK+");
-        add(style(BOLD, 15.0), DIGITS); // ratings
-        add(style(REGULAR, 18.0), &letters); // menu labels
-        add(style(BOLD, 20.0), &letters); // grid card titles
-        add(style(BOLD, 13.0), DIGITS);
-        add(style(BOLD, 13.0), "HDK+");
-        add(style(BOLD, 32.0), &letters); // category titles
-        add(style(REGULAR, 24.0), DIGITS); // position in a grid
-        add(style(REGULAR, 20.0), &letters); // filters and their lists
-        add(style(MEDIUM, 20.0), &letters);
-        add(style(MEDIUM, 26.0), DIGITS); // clock
-        add(style(MEDIUM, 16.0), &letters); // frame counter
-        add(style(REGULAR, 15.0), &letters);
-        add(style(REGULAR, 24.0), tr(lang, "openLater")); // toast
-        add(style(MEDIUM, 26.0), tr(lang, "exitAgain"));
+        add(style(NARROW, 24.0), &letters); // titles under posters of a row
+        add(style(NARROW, 22.0), &format!("{DIGITS},HDK")); // year and quality
+        add(style(NARROW_BOLD, 23.0), DIGITS); // ratings on posters
+        add(style(REGULAR, 28.0), &letters); // plots and most other text
+        add(style(REGULAR, 56.0), &letters); // the title beside the frame
+        add(style(BOLD, 30.0), DIGITS); // its ratings
+        add(style(REGULAR, 60.0), &letters); // a card's title
+        add(style(BOLD, 32.0), DIGITS);
+        add(style(MEDIUM, 30.0), &letters); // buttons
+        add(style(MEDIUM, 32.0), &letters); // names of rows, people
+        add(style(NARROW, 26.0), &letters); // titles under posters of a grid
+        add(style(NARROW_BOLD, 24.0), DIGITS);
+        add(style(MEDIUM, 36.0), &letters); // tabs
+        add(style(REGULAR, 26.0), &letters); // filters, hints, facts
+        add(style(MEDIUM, 26.0), &letters); // episodes
+        add(style(REGULAR, 24.0), &letters);
+        add(style(REGULAR, 30.0), &letters); // lists at the right
+        add(style(MEDIUM, 34.0), &letters); // the menu
+        add(style(REGULAR, 48.0), &letters); // titles of pages
         Warmup { queue, next: 0, made: 0 }
     }
 

@@ -90,6 +90,17 @@ fn toned(lab: Lab, l: f32, most: f32, gain: f32) -> [u8; 3] {
 /// The tone of a poster's strip and of the page behind it: the average of
 /// the poster's lower part, dark.
 pub fn poster_tone(rgba: &[u8], width: usize, height: usize) -> [u8; 3] {
+    let [l, a, b] = lower_part(rgba, width, height);
+    toned([l, a, b], 0.27, 0.062, 1.15)
+}
+
+/// The shade under the text over a wide frame: the same, almost black.
+pub fn frame_ground(rgba: &[u8], width: usize, height: usize) -> [u8; 3] {
+    toned(lower_part(rgba, width, height), 0.14, 0.030, 1.0)
+}
+
+/// The average colour of a picture's lower part.
+fn lower_part(rgba: &[u8], width: usize, height: usize) -> [f32; 3] {
     let table = linear_table();
     let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
     for y in (height * 55 / 100..height).step_by(4) {
@@ -103,7 +114,7 @@ pub fn poster_tone(rgba: &[u8], width: usize, height: usize) -> [u8; 3] {
         }
     }
     let n = n.max(1.0);
-    toned(to_lab(sum[0] / n, sum[1] / n, sum[2] / n), 0.27, 0.062, 1.15)
+    to_lab(sum[0] / n, sum[1] / n, sum[2] / n)
 }
 
 /// Three box blurs one after another come close to a bell curve.

@@ -1,26 +1,25 @@
-//! Bookmarks (BookmarksScreen.tsx): the folders with their counts and
-//! «+ Create folder»; a folder's titles in a grid. Red deletes a folder
-//! (after asking) or takes a title out of the folder; a new folder's name
-//! is typed on the on-screen keyboard.
+//! Bookmarks (BookmarksScreen.tsx): the folders as tiles of three posters
+//! with their counts, and «New folder»; a folder's titles in a grid. Red
+//! deletes a folder (after asking) or takes a title out of the folder; a
+//! new folder's name is typed on the on-screen keyboard.
 
 use std::cell::Cell;
 
-use crate::anim::Tween;
 use crate::api::{Answer, Call, Data, Ticket};
-use crate::browse::{GRID_PAD_X, MENU_W};
-use crate::browse_ui::{Painter, RED, WHITE};
+use crate::browse_ui::{Painter, WHITE};
 use crate::cardgrid::{self, CardGrid, Key};
+use crate::covers::{self, Covers, Step, Tile};
 use crate::details::Folder;
 use crate::gfx::Color;
-use crate::i18n::tr;
+use crate::i18n::{self, tr};
+use crate::images::Images;
 use crate::input::Button;
 use crate::keyboard::{KeyOut, Keyboard};
-use crate::pages::{PageOut, centred_note, spinner, title};
-use crate::text::{BOLD, MEDIUM, REGULAR};
+use crate::look::{self, Label, alpha};
+use crate::motion::{FADE, Key as MotionKey};
+use crate::pages::{PageOut, empty_note, heading, hint_line, retry_note, spinner};
+use crate::text::REGULAR;
 use crate::theme;
-
-const ROW_H: f32 = 68.0;
-const ROW_GAP: f32 = 8.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
@@ -34,8 +33,8 @@ pub enum Dialog {
 #[derive(Default)]
 pub struct BookmarksPage {
     pub folders: Vec<Folder>,
-    /// Focus in the list; `folders.len()` is «+ Create folder».
-    pub index: usize,
+    /// The tiles; `folders.len()` is «New folder».
+    pub covers: Covers,
     pub loading: bool,
     pub failed: bool,
     /// The open folder and its titles.
@@ -49,9 +48,7 @@ pub struct BookmarksPage {
     /// The microphone key was pressed: the app opens the TV's keyboard.
     pub system_keyboard: bool,
     pub wanted: Vec<(Call, Ticket)>,
-    scroll: Tween,
     top: Cell<f32>,
-    rows: std::cell::RefCell<Vec<[f32; 4]>>,
 }
 
 impl BookmarksPage {
@@ -86,7 +83,7 @@ impl BookmarksPage {
             Ticket::Folders => match answer.as_deref() {
                 Ok(Data::Folders(f)) => {
                     self.folders = f.clone();
-                    self.index = self.index.min(self.folders.len());
+                    self.covers.index = self.covers.index.min(self.folders.len());
                     self.loading = false;
                 }
                 _ => {
@@ -94,10 +91,19 @@ impl BookmarksPage {
                     self.failed = self.folders.is_empty();
                 }
             },
-            Ticket::BookmarkItems { folder, page } if self.open.as_ref().is_some_and(|f| f.id == *folder) => {
+            Ticket::BookmarkItems { folder, page } if self.open.as_ref().is_none_or(|f| f.id != *folder) => {
+                // For its tile.
+                match answer.as_deref() {
+                    Ok(Data::Page(p)) if *page <= 1 => self.covers.set(*folder, &p.items),
+                    Ok(_) => {}
+                    Err(_) => self.covers.failed(*folder),
+                }
+            }
+            Ticket::BookmarkItems { folder, page } => {
                 match answer.as_deref() {
                     Ok(Data::Page(p)) => {
                         if *page <= 1 {
+                            self.covers.set(*folder, &p.items);
                             self.grid.set(p.items.clone(), vec![]);
                         } else {
                             self.grid.append(p.items.clone(), vec![]);
@@ -126,7 +132,7 @@ impl BookmarksPage {
                 self.busy = false;
                 if answer.is_ok() {
                     self.folders.retain(|f| f.id != *folder);
-                    self.index = self.index.min(self.folders.len().saturating_sub(1));
+                    self.covers.index = self.covers.index.min(self.folders.len().saturating_sub(1));
                     self.dialog = None;
                 } else {
                     out.push(PageOut::Toast("errorLoading".into()));
@@ -136,6 +142,7 @@ impl BookmarksPage {
                 self.busy = false;
                 if answer.is_ok() {
                     self.grid.remove(*item);
+                    self.covers.set(*folder, &self.grid.items);
                     if let Some(f) = self.folders.iter_mut().find(|f| f.id == *folder) {
                         f.count = f.count.saturating_sub(1);
                     }
@@ -144,6 +151,20 @@ impl BookmarksPage {
             _ => {}
         }
         out
+    }
+
+    /// The posters of the tiles in sight.
+    pub fn want_covers(&mut self) {
+        for folder in self.covers.ask() {
+            self.wanted.push((Call::BookmarkItems { folder, page: 1 }, Ticket::BookmarkItems { folder, page: 1 }));
+        }
+    }
+
+    pub fn tint(&self, images: &Images) -> Option<([u8; 3], f32)> {
+        if self.open.is_some() {
+            return Some((images.tone(self.grid.focused()?.id)?, self.grid.focus_x()));
+        }
+        self.covers.tint(self.folders.get(self.covers.index)?.id, images)
     }
 
     fn open_folder(&mut self, folder: Folder) {
@@ -163,7 +184,7 @@ impl BookmarksPage {
             return self.press_items(b, view, now);
         }
         if self.loading {
-            return if matches!(b, Button::Left | Button::Back) { PageOut::Menu } else { PageOut::None };
+            return crate::pages::leave(b);
         }
         if self.failed {
             return match b {
@@ -171,25 +192,28 @@ impl BookmarksPage {
                     self.opened(now);
                     PageOut::None
                 }
-                Button::Left | Button::Back => PageOut::Menu,
-                _ => PageOut::None,
+                _ => crate::pages::leave(b),
             };
         }
+        let (columns, ..) = covers::layout(view.0);
+        let index = self.covers.index;
         match b {
-            Button::Left | Button::Back => return PageOut::Menu,
-            Button::Up => self.index = self.index.saturating_sub(1),
-            Button::Down => self.index = (self.index + 1).min(self.folders.len()),
-            Button::Ok => match self.folders.get(self.index) {
+            Button::Back => return PageOut::Menu,
+            Button::Ok => match self.folders.get(index) {
                 Some(f) => self.open_folder(f.clone()),
                 None => {
                     let name = tr(self.lang, "newFolderName").to_owned();
                     self.dialog = Some(Dialog::Create { focus: 0, keyboard: None, name });
                 }
             },
-            Button::Red if self.index < self.folders.len() => self.dialog = Some(Dialog::Delete { focus: 1 }),
-            _ => {}
+            Button::Red if index < self.folders.len() => self.dialog = Some(Dialog::Delete { focus: 1 }),
+            _ => match self.covers.press(b, self.folders.len() + 1, columns, now) {
+                Step::LeftEdge => return PageOut::Menu,
+                Step::TopEdge => return PageOut::Tabs,
+                _ => {}
+            },
         }
-        self.follow(view, now);
+        self.covers.follow(self.folders.len() + 1, view, now);
         PageOut::None
     }
 
@@ -233,7 +257,7 @@ impl BookmarksPage {
                 Button::Right => Some(Dialog::Delete { focus: 1 }),
                 Button::Ok if focus == 0 => None,
                 Button::Ok => {
-                    if let Some(f) = self.folders.get(self.index)
+                    if let Some(f) = self.folders.get(self.covers.index)
                         && !self.busy
                     {
                         self.busy = true;
@@ -288,22 +312,8 @@ impl BookmarksPage {
         PageOut::None
     }
 
-    fn follow(&mut self, view: (f32, f32), now: f64) {
-        let view_h = cardgrid::bottom(view.1) - self.top.get() - 40.0;
-        let y = 20.0 + self.index as f32 * (ROW_H + ROW_GAP);
-        let current = self.scroll.target();
-        let target = if y < current {
-            y - 20.0
-        } else if y + ROW_H > current + view_h {
-            y + ROW_H - view_h
-        } else {
-            current
-        };
-        self.scroll.scroll_to(target.max(0.0), now, view_h);
-    }
-
     pub fn moving(&self, now: f64) -> bool {
-        self.scroll.moving(now) || self.grid.scroll.moving(now)
+        self.covers.moving(now) || self.grid.scroll.moving(now)
     }
 
     pub fn pointer(&mut self, x: f32, y: f32, now: f64) -> bool {
@@ -319,179 +329,129 @@ impl BookmarksPage {
                 None => false,
             };
         }
-        let hit = self.rows.borrow().iter().position(|r| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]);
-        if let Some(i) = hit {
-            self.index = i;
+        match self.covers.hit(x, y) {
+            Some(i) => {
+                self.covers.index = i;
+                true
+            }
+            None => false,
         }
-        hit.is_some()
     }
 
     pub fn wheel(&mut self, notches: i32, view: (f32, f32), now: f64) {
-        let view_h = cardgrid::bottom(view.1) - self.top.get();
         if self.open.is_some() {
-            self.grid.wheel(notches, view.0, view_h, now);
+            self.grid.wheel(notches, view.0, cardgrid::bottom(view.1) - self.top.get(), now);
         } else {
-            let total = 40.0 + (self.folders.len() + 1) as f32 * (ROW_H + ROW_GAP);
-            let max = (total - view_h).max(0.0);
-            self.scroll.wheel_to((self.scroll.target() - notches as f32 * 100.0).clamp(0.0, max), now);
+            self.covers.wheel(notches, self.folders.len() + 1, view, now);
         }
     }
 
     pub fn draw(&self, p: &mut Painter, view: (f32, f32), has_focus: bool) {
         let lang = p.lang;
         let now = p.now;
-        let heading = self.open.as_ref().map_or_else(|| tr(lang, "menuBookmarks").to_owned(), |f| f.title.clone());
-        let top = title(p, view.0, &heading);
-        self.top.set(top);
-        let bottom = cardgrid::bottom(view.1);
-        if self.open.is_some() {
+        let has_focus = has_focus && self.dialog.is_none();
+        if let Some(f) = &self.open {
+            let hints = [(1, tr(lang, "takeOutOfFolder"), false)];
+            let hints = if self.grid.is_empty() { &[][..] } else { &hints[..] };
+            let note = if f.count > 0 { i18n::counted(f.count as u64, i18n::Counted::Films, lang) } else { String::new() };
+            let top = heading(p, view.0, &f.title, &note, hints);
+            self.top.set(top);
             if self.grid.failed {
-                centred_note(p, view, top + 120.0, tr(lang, "errorLoading"));
+                empty_note(p, tr(lang, "errorLoading"));
             } else if !self.grid.loading && self.grid.is_empty() {
-                centred_note(p, view, top + 120.0, tr(lang, "errorNoItems"));
+                empty_note(p, tr(lang, "errorNoItems"));
             } else {
-                self.grid.draw(p, view.0, top, bottom, self.grid.scroll.value(now).round(), has_focus, None, now);
+                self.grid.draw(p, view.0, top, view.1, self.grid.scroll.value(now).round(), has_focus, None, now);
             }
         } else if self.loading {
-            spinner(p, view, view.1 / 2.0);
+            spinner(p);
         } else if self.failed {
-            crate::pages::retry_note(p, view, top + 120.0, has_focus);
+            retry_note(p, has_focus);
         } else {
-            self.draw_folders(p, view, top, bottom, has_focus && self.dialog.is_none());
+            let on_folder = self.covers.index < self.folders.len();
+            let hints = [(1, tr(lang, "deleteFolder"), false)];
+            let top = hint_line(p, if on_folder { &hints } else { &[] });
+            let mut tiles: Vec<Tile> = self
+                .folders
+                .iter()
+                .map(|f| Tile { id: f.id, title: &f.title, count: Some(f.count), plus: false })
+                .collect();
+            tiles.push(Tile { id: u64::MAX, title: tr(lang, "createFolder"), count: None, plus: true });
+            self.covers.draw(p, view, top, &tiles, has_focus);
         }
         if let Some(d) = &self.dialog {
             self.draw_dialog(p, view, d);
         }
     }
 
-    fn draw_folders(&self, p: &mut Painter, view: (f32, f32), top: f32, bottom: f32, has_focus: bool) {
-        let lang = p.lang;
-        let left = MENU_W + GRID_PAD_X;
-        let width = view.0 - left - GRID_PAD_X;
-        let scroll = self.scroll.value(p.now).round();
-        let mut rows = Vec::new();
-        p.clip(MENU_W, top, view.0 - MENU_W, bottom - top);
-        for i in 0..=self.folders.len() {
-            let y = top + 20.0 + i as f32 * (ROW_H + ROW_GAP) - scroll;
-            if y + ROW_H < top || y > bottom {
-                continue;
-            }
-            let focused = has_focus && i == self.index;
-            let (x, w) = if focused { (left - width * 0.01, width * 1.02) } else { (left, width) };
-            match self.folders.get(i) {
-                Some(f) => {
-                    p.round_rect(x, y, w, ROW_H, 10.0, if focused { RED } else { Color([255, 255, 255, 13]) });
-                    let count = f.count.to_string();
-                    let cw = p.measure(REGULAR, 18.0, &count) + 24.0;
-                    p.text_box(MEDIUM, 22.0, ROW_H, x + 24.0, y, &f.title, WHITE, w - 72.0 - cw);
-                    let (bg, fg) = if focused {
-                        (Color([255, 255, 255, 51]), WHITE)
-                    } else {
-                        (Color([255, 255, 255, 26]), Color([255, 255, 255, 153]))
-                    };
-                    let (cx, cy) = (x + w - 24.0 - cw, y + (ROW_H - 32.0) / 2.0);
-                    p.round_rect(cx, cy, cw, 32.0, 12.0, bg);
-                    p.text_centred(REGULAR, 18.0, 32.0, cx + cw / 2.0, cy, &count, fg);
-                }
-                None => {
-                    // «+ Create folder»: a dashed box.
-                    if focused {
-                        p.round_rect(x, y, w, ROW_H, 10.0, RED);
-                    }
-                    p.dashed_outline(x, y, w, ROW_H, 10.0, 2.0, Color([255, 255, 255, 77]));
-                    let label = format!("+ {}", tr(lang, "createFolder"));
-                    p.text_box(MEDIUM, 22.0, ROW_H, x + 24.0, y, &label, WHITE, w - 48.0);
-                }
-            }
-            rows.push([x, y, w, ROW_H]);
-        }
-        // «Delete folder: Red» under the list (.bookmarks-hint).
-        if !self.folders.is_empty() {
-            let y = top + 20.0 + (self.folders.len() + 1) as f32 * (ROW_H + ROW_GAP) + 20.0 + 8.0 - scroll;
-            let hint = format!("{}: Red", tr(lang, "deleteFolder"));
-            p.text_box(REGULAR, 14.0, 16.5, left, y, &hint, Color([255, 255, 255, 102]), width);
-        }
-        p.unclip();
-        *self.rows.borrow_mut() = rows;
-    }
-
     fn draw_dialog(&self, p: &mut Painter, view: (f32, f32), d: &Dialog) {
         let lang = p.lang;
-        p.rect(0.0, 0.0, view.0, view.1, Color([0, 0, 0, 204]));
-        let w = 560.0f32;
-        let button = |p: &mut Painter, x: f32, y: f32, label: &str, focused: bool, bg: Color| -> f32 {
-            let bw = p.measure(MEDIUM, 18.0, label) + 48.0;
-            if focused {
-                p.outline(x - 5.0, y - 5.0, bw + 10.0, 54.0, 10.0, 3.0, WHITE);
-            }
-            p.round_rect(x, y, bw, 44.0, 8.0, bg);
-            p.text_centred(MEDIUM, 18.0, 44.0, x + bw / 2.0, y, label, WHITE);
-            bw
-        };
-        let plain = Color([255, 255, 255, 26]);
-        match d {
-            Dialog::Create { focus, keyboard, name } => {
-                let h = 32.0 + 40.0 + 24.0 + 60.0 + 24.0 + 44.0 + 32.0;
-                let kb = keyboard.as_ref().map(|_| Keyboard::size());
-                let total_h = h + kb.map_or(0.0, |(_, kh)| kh + 24.0);
-                let (x, y) = ((view.0 - w.max(kb.map_or(0.0, |(kw, _)| kw + 64.0))) / 2.0, (view.1 - total_h) / 2.0);
-                let w = w.max(kb.map_or(0.0, |(kw, _)| kw + 64.0));
-                p.round_rect(x, y, w, total_h, 12.0, theme::SURFACE);
-                p.text_box(BOLD, 24.0, 40.0, x + 32.0, y + 32.0, tr(lang, "createFolder"), WHITE, w - 64.0);
-                let (fx, fy) = (x + 32.0, y + 32.0 + 40.0 + 24.0);
-                let field_focus = *focus == 0;
-                p.bordered(
-                    fx,
-                    fy,
-                    w - 64.0,
-                    60.0,
-                    8.0,
-                    2.0,
-                    if field_focus { RED } else { Color([255, 255, 255, 51]) },
-                    theme::RAISED,
-                );
-                let shown = if keyboard.is_some() { format!("{name}|") } else { name.clone() };
-                p.text_box(REGULAR, 20.0, 60.0, fx + 16.0, fy, &shown, WHITE, w - 96.0);
-                let by = fy + 60.0 + 24.0;
-                if let Some(k) = keyboard {
-                    k.draw(p, fx, by, true, lang);
-                }
-                let by = by + kb.map_or(0.0, |(_, kh)| kh + 24.0);
-                let ok_w = p.measure(MEDIUM, 18.0, "OK") + 48.0;
-                let cancel = tr(lang, "cancel");
-                let cancel_w = p.measure(MEDIUM, 18.0, cancel) + 48.0;
-                let bx = x + w - 32.0 - ok_w - 12.0 - cancel_w;
-                button(p, bx, by, cancel, keyboard.is_none() && *focus == 1, plain);
-                let label = if self.busy { "…" } else { "OK" };
-                button(p, bx + cancel_w + 12.0, by, label, keyboard.is_none() && *focus == 2, RED);
+        let v = p.motion.from(MotionKey("dialog", 0, 0), 0.0, 1.0, FADE).clamp(0.0, 1.0);
+        p.rect(-600.0, 0.0, view.0 + 700.0, view.1, Color([6, 7, 11, (170.0 * v) as u8]));
+        let rise = 24.0 * (1.0 - v);
+        let pad = 48.0;
+        let (kw, kh) = Keyboard::size();
+        let (title, text, yes, focus, w) = match d {
+            Dialog::Create { focus, .. } => {
+                (tr(lang, "createFolder"), String::new(), "OK", focus.checked_sub(1), kw + 2.0 * pad)
             }
             Dialog::Delete { focus } => {
-                let h = 32.0 + 40.0 + 24.0 + 28.0 + 16.0 + 28.0 + 24.0 + 44.0 + 32.0;
-                let (x, y) = ((view.0 - w) / 2.0, (view.1 - h) / 2.0);
-                p.round_rect(x, y, w, h, 12.0, theme::SURFACE);
-                p.text_box(BOLD, 24.0, 40.0, x + 32.0, y + 32.0, tr(lang, "deleteFolder"), WHITE, w - 64.0);
-                let ty = y + 32.0 + 40.0 + 24.0;
-                p.text_box(
-                    REGULAR,
-                    18.0,
-                    28.0,
-                    x + 32.0,
-                    ty,
-                    tr(lang, "confirmDelete"),
-                    Color([255, 255, 255, 204]),
-                    w - 64.0,
-                );
-                let name = self.folders.get(self.index).map_or("", |f| f.title.as_str());
-                p.text_box(BOLD, 18.0, 28.0, x + 32.0, ty + 44.0, name, WHITE, w - 64.0);
-                let by = ty + 44.0 + 28.0 + 24.0;
-                let cancel = tr(lang, "cancel");
-                let delete = if self.busy { "…" } else { tr(lang, "deleteFolder") };
-                let cancel_w = p.measure(MEDIUM, 18.0, cancel) + 48.0;
-                let delete_w = p.measure(MEDIUM, 18.0, delete) + 48.0;
-                let bx = x + w - 32.0 - delete_w - 12.0 - cancel_w;
-                button(p, bx, by, cancel, *focus == 0, plain);
-                button(p, bx + cancel_w + 12.0, by, delete, *focus == 1, RED);
+                let name = self.folders.get(self.covers.index).map_or("", |f| f.title.as_str());
+                let text = format!("{} {name}", tr(lang, "confirmDelete"));
+                (tr(lang, "deleteFolder"), text, tr(lang, "deleteFolder"), Some(*focus), 860.0)
             }
+        };
+        let lines = p.lines(REGULAR, 28.0, &text, w - 2.0 * pad, 3);
+        let middle = match d {
+            Dialog::Create { keyboard: Some(_), .. } => 84.0 + 22.0 + kh,
+            Dialog::Create { .. } => 84.0,
+            Dialog::Delete { .. } => lines.len() as f32 * 42.0,
+        };
+        let h = pad + 53.0 + 26.0 + middle + 36.0 + 76.0 + pad;
+        let (x, y) = ((view.0 - w) / 2.0, (view.1 - h) / 2.0 + rise);
+        p.round_rect(x, y, w, h, 18.0, Color([24, 26, 33, (255.0 * v) as u8]));
+        let white = alpha(WHITE, v);
+        p.text_box(REGULAR, 44.0, 53.0, x + pad, y + pad, title, white, w - 2.0 * pad);
+        let mut at = y + pad + 53.0 + 26.0;
+        match d {
+            Dialog::Create { focus, keyboard, name } => {
+                let id = look::name_of("folder-name", 0, 0);
+                let on = *focus == 0 && keyboard.is_none();
+                let rect = [x + pad, at, w - 2.0 * pad, 84.0];
+                let held = look::held(p, id, on).clamp(0.0, 1.0);
+                let fill = look::blend(theme::CHIP, theme::RAISED_HI, held);
+                p.round_rect(rect[0], rect[1], rect[2], rect[3], theme::BUTTON_RADIUS, alpha(fill, v));
+                let tw = p.text_box(REGULAR, 36.0, 84.0, rect[0] + 26.0, at, name, white, rect[2] - 60.0);
+                if keyboard.is_some() {
+                    p.rect(rect[0] + 30.0 + tw, at + 20.0, 4.0, 44.0, alpha(theme::ACCENT, v));
+                }
+                if on {
+                    look::focus_button(p, id, rect, theme::BUTTON_RADIUS);
+                }
+                at += 84.0;
+                if let Some(k) = keyboard {
+                    k.draw(p, x + pad, at + 22.0, true, lang);
+                    at += 22.0 + kh;
+                }
+            }
+            Dialog::Delete { .. } => {
+                for line in &lines {
+                    p.text_box(REGULAR, 28.0, 42.0, x + pad, at, line, alpha(theme::TEXT_BODY, v), w);
+                    at += 42.0;
+                }
+            }
+        }
+        at += 36.0;
+        let typing = matches!(d, Dialog::Create { keyboard: Some(_), .. });
+        let mut right = x + w - pad;
+        for (i, text) in [(1, yes), (0, tr(lang, "cancel"))] {
+            let label = Label::new(text).size(28.0);
+            let bw = label.width(p);
+            let on = !typing && focus == Some(i);
+            let id = look::name_of("dialog", i as u64, 0);
+            let kind = if i == 1 { look::Kind::Main } else { look::Kind::Plain };
+            look::button(p, id, [right - bw, at, bw, 76.0], &label, kind, on, self.busy && i == 1, v);
+            right -= bw + 20.0;
         }
     }
 
@@ -510,7 +470,7 @@ impl BookmarksPage {
             self.loading,
             self.failed,
             self.folders.len(),
-            self.index,
+            self.covers.index,
             self.open.is_some(),
             self.grid.tree()
         )
@@ -535,9 +495,9 @@ mod tests {
         b.opened(0.0);
         assert_eq!(b.wanted.drain(..).map(|(_, t)| t).collect::<Vec<_>>(), vec![Ticket::Folders]);
         b.answer(&Ticket::Folders, &folders(2), 0.0);
-        // Down twice: «+ Create folder»; OK opens the dialog on the name.
-        b.press(Button::Down, view, 0.0);
-        b.press(Button::Down, view, 0.0);
+        // Right twice: «New folder»; OK opens the dialog on the name.
+        b.press(Button::Right, view, 0.0);
+        b.press(Button::Right, view, 0.0);
         b.press(Button::Ok, view, 0.0);
         assert!(matches!(&b.dialog, Some(Dialog::Create { focus: 0, keyboard: None, .. })));
         // OK on the name: the keyboard; type a letter; Done; OK makes it.
@@ -554,7 +514,7 @@ mod tests {
         assert_eq!(b.folders.len(), 3);
         assert!(b.dialog.is_none());
         // Red on the first folder asks; OK deletes.
-        b.index = 0;
+        b.covers.index = 0;
         b.press(Button::Red, view, 0.0);
         b.press(Button::Ok, view, 0.0);
         let (call, ticket) = b.wanted.pop().unwrap();

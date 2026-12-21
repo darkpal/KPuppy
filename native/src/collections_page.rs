@@ -1,26 +1,19 @@
-//! Collections (CollectionsScreen.tsx): the collections in two columns,
-//! with the colour keys: red A–Z, green shuffle, yellow a page down, blue
-//! back to the top. A collection's titles in a grid, sorted by year
-//! (yellow) or rating (blue).
+//! Collections (CollectionsScreen.tsx): tiles of three posters, with the
+//! colour keys: red A–Z, green shuffle, yellow a page down, blue back to
+//! the top. A collection's titles in a grid, sorted by year (yellow) or
+//! rating (blue).
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 
-use crate::anim::Tween;
 use crate::api::{Answer, Call, Data, Ticket};
-use crate::browse::{GRID_PAD_X, MENU_W};
-use crate::browse_ui::{Painter, RED, WHITE};
+use crate::browse_ui::Painter;
 use crate::cardgrid::{self, CardGrid, Key};
-use crate::gfx::Color;
-use crate::i18n::tr;
+use crate::covers::{self, Covers, Step, Tile};
+use crate::i18n::{self, tr};
+use crate::images::Images;
 use crate::input::Button;
 use crate::lists::{Collection, Sort, sorted};
-use crate::pages::{PageOut, centred_note, key_hint, sort_hints, spinner, title};
-use crate::text::{BOLD, REGULAR};
-
-const COLUMNS: usize = 2;
-const ITEM_H: f32 = 96.0;
-const GAP: f32 = 16.0;
-const TOOLBAR_H: f32 = 64.0;
+use crate::pages::{PageOut, UNDER_TITLE, empty_note, heading, hint_line, retry_note, sort_hints, spinner};
 
 /// What to do with the whole list once every page has come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,7 +25,7 @@ enum Then {
 #[derive(Default)]
 pub struct CollectionsPage {
     pub items: Vec<Collection>,
-    pub index: usize,
+    pub covers: Covers,
     pub loading: bool,
     pub failed: bool,
     page: u32,
@@ -43,12 +36,9 @@ pub struct CollectionsPage {
     pub open: Option<Collection>,
     pub grid: CardGrid,
     sort: Sort,
-    saved_index: usize,
     pub wanted: Vec<(Call, Ticket)>,
     requested: bool,
-    scroll: Tween,
     top: Cell<f32>,
-    boxes: RefCell<Vec<[f32; 4]>>,
     /// A seed for the shuffle, from the clock.
     seed: u64,
 }
@@ -92,19 +82,41 @@ impl CollectionsPage {
                     self.apply(then);
                 }
             }
-            Ticket::CollectionItems { id } if self.open.as_ref().is_some_and(|c| c.id == *id) => {
+            Ticket::CollectionItems { id } => {
+                let mine = self.open.as_ref().is_some_and(|c| c.id == *id);
                 match answer.as_deref() {
-                    Ok(Data::Items(items)) => self.grid.set(items.clone(), vec![]),
+                    Ok(Data::Items(items)) => {
+                        self.covers.set(*id, items);
+                        if mine {
+                            self.grid.set(items.clone(), vec![]);
+                        }
+                    }
                     _ => {
-                        // As the web app: back to the list.
-                        self.open = None;
-                        self.grid.clear();
-                        self.index = self.saved_index;
+                        self.covers.failed(*id);
+                        if mine {
+                            // As the web app: back to the list.
+                            self.open = None;
+                            self.grid.clear();
+                        }
                     }
                 }
             }
             _ => {}
         }
+    }
+
+    /// The posters of the tiles in sight.
+    pub fn want_covers(&mut self) {
+        for id in self.covers.ask() {
+            self.wanted.push((Call::CollectionItems(id), Ticket::CollectionItems { id }));
+        }
+    }
+
+    pub fn tint(&self, images: &Images) -> Option<([u8; 3], f32)> {
+        if self.open.is_some() {
+            return Some((images.tone(self.grid.focused()?.id)?, self.grid.focus_x()));
+        }
+        self.covers.tint(self.items.get(self.covers.index)?.id, images)
     }
 
     /// Sorts or shuffles the whole list (ensureAllLoaded first).
@@ -136,13 +148,7 @@ impl CollectionsPage {
                 self.seed = x;
             }
         }
-        self.index = 0;
-        self.scroll.snap(0.0);
-    }
-
-    fn view_rows(&self, view: (f32, f32)) -> usize {
-        let h = cardgrid::bottom(view.1) - self.top.get() - TOOLBAR_H;
-        ((h / (ITEM_H + GAP)).floor() as usize).max(1)
+        self.covers.index = 0;
     }
 
     pub fn press(&mut self, b: Button, view: (f32, f32), now: f64) -> PageOut {
@@ -150,7 +156,7 @@ impl CollectionsPage {
             return self.press_items(b, view, now);
         }
         if self.loading {
-            return if matches!(b, Button::Left | Button::Back) { PageOut::Menu } else { PageOut::None };
+            return crate::pages::leave(b);
         }
         if self.failed {
             return match b {
@@ -160,24 +166,21 @@ impl CollectionsPage {
                     PageOut::None
                 }
                 Button::Left | Button::Back => PageOut::Menu,
+                Button::Up => PageOut::Tabs,
                 _ => PageOut::None,
             };
         }
         let count = self.items.len();
         if count == 0 {
-            return if matches!(b, Button::Left | Button::Back) { PageOut::Menu } else { PageOut::None };
+            return crate::pages::leave(b);
         }
-        let page = self.view_rows(view) * COLUMNS;
+        let (columns, ..) = covers::layout(view.0);
+        let page = Covers::page_rows(view) * columns;
+        let index = self.covers.index;
         match b {
-            Button::Left if self.index.is_multiple_of(COLUMNS) => return PageOut::Menu,
             Button::Back => return PageOut::Menu,
-            Button::Left => self.index -= 1,
-            Button::Right => self.index = (self.index + 1).min(count - 1),
-            Button::Up if self.index >= COLUMNS => self.index -= COLUMNS,
-            Button::Down if self.index + COLUMNS < count => self.index += COLUMNS,
             Button::Ok => {
-                let c = self.items[self.index].clone();
-                self.saved_index = self.index;
+                let c = self.items[index].clone();
                 self.grid.clear();
                 self.sort = Sort::Default;
                 self.wanted.push((Call::CollectionItems(c.id), Ticket::CollectionItems { id: c.id }));
@@ -186,18 +189,23 @@ impl CollectionsPage {
             }
             Button::Red => self.want_all(Then::SortAz),
             Button::Green => self.want_all(Then::Shuffle),
-            Button::Yellow | Button::ChannelDown => self.index = (self.index + page).min(count - 1),
-            Button::ChannelUp => self.index = self.index.saturating_sub(page),
-            Button::Blue => self.index = 0,
-            _ => {}
+            Button::Yellow | Button::ChannelDown => self.covers.index = (index + page).min(count - 1),
+            Button::ChannelUp => self.covers.index = index.saturating_sub(page),
+            Button::Blue => self.covers.index = 0,
+            _ => match self.covers.press(b, count, columns, now) {
+                Step::LeftEdge => return PageOut::Menu,
+                Step::TopEdge => return PageOut::Tabs,
+                Step::None => return PageOut::None,
+                Step::Moved => {}
+            },
         }
         // Near the end: the next page (the web app: within a screen).
-        if self.has_more && !self.loading_more && self.index + page >= count {
+        if self.has_more && !self.loading_more && self.covers.index + page >= count {
             self.loading_more = true;
             let next = self.page + 1;
             self.ask(next);
         }
-        self.follow(view, now);
+        self.covers.follow(self.items.len() + if self.has_more { covers::layout(view.0).0 } else { 0 }, view, now);
         PageOut::None
     }
 
@@ -209,7 +217,6 @@ impl CollectionsPage {
             Button::Back => {
                 self.open = None;
                 self.grid.clear();
-                self.index = self.saved_index;
                 return PageOut::None;
             }
             Button::Yellow | Button::Blue => {
@@ -231,22 +238,8 @@ impl CollectionsPage {
         PageOut::None
     }
 
-    fn follow(&mut self, view: (f32, f32), now: f64) {
-        let view_h = cardgrid::bottom(view.1) - self.top.get() - TOOLBAR_H;
-        let y = (self.index / COLUMNS) as f32 * (ITEM_H + GAP);
-        let current = self.scroll.target();
-        let target = if y < current {
-            y
-        } else if y + ITEM_H > current + view_h {
-            y + ITEM_H - view_h
-        } else {
-            current
-        };
-        self.scroll.scroll_to(target.max(0.0), now, view_h);
-    }
-
     pub fn moving(&self, now: f64) -> bool {
-        self.scroll.moving(now) || self.grid.scroll.moving(now)
+        self.covers.moving(now) || self.grid.scroll.moving(now)
     }
 
     pub fn pointer(&mut self, x: f32, y: f32, now: f64) -> bool {
@@ -259,115 +252,67 @@ impl CollectionsPage {
                 None => false,
             };
         }
-        let hit = self.boxes.borrow().iter().position(|r| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]);
-        if let Some(i) = hit {
-            self.index = i;
+        match self.covers.hit(x, y) {
+            Some(i) => {
+                self.covers.index = i;
+                true
+            }
+            None => false,
         }
-        hit.is_some()
     }
 
     pub fn wheel(&mut self, notches: i32, view: (f32, f32), now: f64) {
-        let view_h = cardgrid::bottom(view.1) - self.top.get();
         if self.open.is_some() {
-            self.grid.wheel(notches, view.0, view_h, now);
+            self.grid.wheel(notches, view.0, cardgrid::bottom(view.1) - self.top.get(), now);
         } else {
-            let total = self.items.len().div_ceil(COLUMNS) as f32 * (ITEM_H + GAP);
-            let max = (total - view_h + TOOLBAR_H).max(0.0);
-            self.scroll.wheel_to((self.scroll.target() - notches as f32 * 100.0).clamp(0.0, max), now);
+            self.covers.wheel(notches, self.items.len(), view, now);
         }
     }
 
     pub fn draw(&self, p: &mut Painter, view: (f32, f32), has_focus: bool) {
         let lang = p.lang;
         let now = p.now;
-        let bottom = cardgrid::bottom(view.1);
         if let Some(c) = &self.open {
-            // The sort hints at the title's right (collections-toolbar--inline),
-            // before the clock in the corner.
-            let right = crate::browse_ui::clock_left(p, view.0) - 24.0;
-            let w = if self.grid.is_empty() { 0.0 } else { crate::pages::sort_hints_width(p) };
-            let top = crate::pages::title_to(p, &c.title, right - w - 24.0);
-            if !self.grid.is_empty() {
-                sort_hints(p, right - w, crate::browse::GRID_TITLE_TOP + p.top_inset - 6.0, self.sort);
-            }
+            let hints = if self.grid.is_empty() { &[][..] } else { &sort_hints(lang, self.sort)[..] };
+            let n = if self.grid.is_empty() { c.count as u64 } else { self.grid.len() as u64 };
+            let note = if n > 0 { i18n::counted(n, i18n::Counted::Films, lang) } else { String::new() };
+            let top = heading(p, view.0, &c.title, &note, hints);
             self.top.set(top);
-            if self.grid.loading {
-                spinner(p, view, view.1 / 2.0);
-            } else if self.grid.is_empty() {
-                centred_note(p, view, top + 120.0, tr(lang, "errorNoItems"));
+            if !self.grid.loading && self.grid.is_empty() {
+                empty_note(p, tr(lang, "errorNoItems"));
             } else {
-                self.grid.draw(p, view.0, top, bottom, self.grid.scroll.value(now).round(), has_focus, None, now);
+                self.grid.draw(p, view.0, top, view.1, self.grid.scroll.value(now).round(), has_focus, None, now);
             }
             return;
         }
-        let top = title(p, view.0, tr(lang, "menuCollections"));
-        self.top.set(top);
-        if self.loading {
-            spinner(p, view, view.1 / 2.0);
+        self.top.set(UNDER_TITLE);
+        if self.failed {
+            retry_note(p, has_focus);
             return;
         }
-        if self.failed {
-            crate::pages::retry_note(p, view, top + 120.0, has_focus);
+        if self.loading {
+            spinner(p);
             return;
         }
         if self.items.is_empty() {
-            centred_note(p, view, top + 120.0, tr(lang, "errorNoItems"));
+            empty_note(p, tr(lang, "errorNoItems"));
             return;
         }
-        let left = MENU_W + GRID_PAD_X;
-        let mut x = left;
-        for (dots, key) in
-            [(1, "collectionsSortAz"), (2, "collectionsShuffle"), (3, "collectionsPageDown"), (4, "collectionsJumpTop")]
-        {
-            x += key_hint(p, x, top - 8.0, dots, tr(lang, key), false) + 14.0;
-        }
-        let list_top = top + TOOLBAR_H;
-        let width = view.0 - left - GRID_PAD_X;
-        let item_w = (width - GAP * (COLUMNS - 1) as f32) / COLUMNS as f32;
-        let scroll = self.scroll.value(now).round();
-        let mut boxes = Vec::new();
-        p.clip(MENU_W, list_top, view.0 - MENU_W, bottom - list_top);
-        for (i, c) in self.items.iter().enumerate() {
-            let (col, row) = (i % COLUMNS, i / COLUMNS);
-            let (ix, iy) = (left + col as f32 * (item_w + GAP), list_top + row as f32 * (ITEM_H + GAP) - scroll);
-            if iy + ITEM_H < list_top || iy > bottom {
-                boxes.push([0.0, -1000.0, 0.0, 0.0]);
-                continue;
-            }
-            let focused = has_focus && i == self.index;
-            p.round_rect(ix, iy, item_w, ITEM_H, 8.0, if focused { RED } else { Color([255, 255, 255, 13]) });
-            let mut text_w = item_w - 48.0;
-            if c.count > 0 {
-                let count = c.count.to_string();
-                let cw = p.measure(BOLD, 20.0, &count) + 28.0;
-                let (bg, fg) = if focused {
-                    (Color([255, 255, 255, 64]), WHITE)
-                } else {
-                    (Color([255, 255, 255, 31]), Color([255, 255, 255, 179]))
-                };
-                let (cx, cy) = (ix + item_w - 24.0 - cw, iy + (ITEM_H - 36.0) / 2.0);
-                p.round_rect(cx, cy, cw, 36.0, 14.0, bg);
-                p.text_centred(BOLD, 20.0, 36.0, cx + cw / 2.0, cy, &count, fg);
-                text_w -= cw + 16.0;
-            }
-            let lines = p.lines(BOLD, 26.0, &c.title, text_w, 2);
-            let line_h = 33.8;
-            let ty = iy + (ITEM_H - line_h * lines.len() as f32) / 2.0;
-            for (n, line) in lines.iter().enumerate() {
-                p.text_box(BOLD, 26.0, line_h, ix + 24.0, ty + n as f32 * line_h, line, WHITE, text_w);
-            }
-            boxes.push([ix, iy, item_w, ITEM_H]);
-        }
-        if self.loading_more {
-            let rows = self.items.len().div_ceil(COLUMNS) as f32;
-            let y = list_top + rows * (ITEM_H + GAP) - scroll;
-            if y < bottom {
-                spinner(p, view, y + 24.0);
-            }
-        }
-        p.unclip();
-        *self.boxes.borrow_mut() = boxes;
-        let _ = REGULAR;
+        let top = hint_line(
+            p,
+            &[
+                (1, tr(lang, "byAlphabet"), false),
+                (2, tr(lang, "collectionsShuffle"), false),
+                (3, tr(lang, "collectionsPageDown"), false),
+                (4, tr(lang, "collectionsJumpTop"), false),
+            ],
+        );
+        let tiles: Vec<Tile> = self
+            .items
+            .iter()
+            .map(|c| Tile { id: c.id, title: &c.title, count: (c.count > 0).then_some(c.count), plus: false })
+            .collect();
+        self.covers.draw(p, view, top, &tiles, has_focus);
     }
 
     #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
@@ -377,7 +322,7 @@ impl CollectionsPage {
             self.loading,
             self.failed,
             self.items.len(),
-            self.index,
+            self.covers.index,
             self.has_more,
             self.open.is_some(),
             self.sort,
@@ -414,7 +359,7 @@ mod tests {
         // Blue to the top, a collection, its sort, Back.
         c.press(Button::Down, view, 0.0);
         c.press(Button::Blue, view, 0.0);
-        assert_eq!(c.index, 0);
+        assert_eq!(c.covers.index, 0);
         c.press(Button::Ok, view, 0.0);
         assert!(c.open.is_some());
         let items =

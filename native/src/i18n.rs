@@ -140,6 +140,89 @@ pub fn group_digits(n: u64, lang: Lang) -> String {
     out
 }
 
+/// What is counted, for [`counted`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counted {
+    NewEpisodes,
+    Seasons,
+    Films,
+    Channels,
+    Days,
+}
+
+/// The form of a word after a number: one, a few (Russian and Ukrainian
+/// 2–4), many.
+fn plural(n: u64, lang: Lang) -> usize {
+    match lang {
+        Lang::En | Lang::De => usize::from(n != 1) * 2,
+        Lang::Ru | Lang::Uk => match (n % 10, n % 100) {
+            (1, h) if h != 11 => 0,
+            (2..=4, h) if !(12..=14).contains(&h) => 1,
+            _ => 2,
+        },
+    }
+}
+
+/// "3 new episodes" in the language's grammar.
+pub fn counted(n: u64, what: Counted, lang: Lang) -> String {
+    use Counted::*;
+    let words: [&str; 3] = match (what, lang) {
+        (NewEpisodes, Lang::En) => ["new episode", "", "new episodes"],
+        (NewEpisodes, Lang::Ru) => ["новая серия", "новые серии", "новых серий"],
+        (NewEpisodes, Lang::Uk) => ["нова серія", "нові серії", "нових серій"],
+        (NewEpisodes, Lang::De) => ["neue Folge", "", "neue Folgen"],
+        (Seasons, Lang::En) => ["season", "", "seasons"],
+        (Seasons, Lang::Ru) => ["сезон", "сезона", "сезонов"],
+        (Seasons, Lang::Uk) => ["сезон", "сезони", "сезонів"],
+        (Seasons, Lang::De) => ["Staffel", "", "Staffeln"],
+        (Films, Lang::En) => ["title", "", "titles"],
+        (Films, Lang::Ru) => ["фильм", "фильма", "фильмов"],
+        (Films, Lang::Uk) => ["фільм", "фільми", "фільмів"],
+        (Films, Lang::De) => ["Titel", "", "Titel"],
+        (Channels, Lang::En) => ["channel", "", "channels"],
+        (Channels, Lang::Ru) => ["канал", "канала", "каналов"],
+        (Channels, Lang::Uk) => ["канал", "канали", "каналів"],
+        (Channels, Lang::De) => ["Sender", "", "Sender"],
+        (Days, Lang::En) => ["day", "", "days"],
+        (Days, Lang::Ru) => ["день", "дня", "дней"],
+        (Days, Lang::Uk) => ["день", "дні", "днів"],
+        (Days, Lang::De) => ["Tag", "", "Tage"],
+    };
+    format!("{} {}", group_digits(n, lang), words[plural(n, lang)])
+}
+
+/// "Season 2".
+pub fn season_name(season: u32, lang: Lang) -> String {
+    match lang {
+        Lang::En => format!("Season {season}"),
+        Lang::Ru | Lang::Uk => format!("{season} сезон"),
+        Lang::De => format!("Staffel {season}"),
+    }
+}
+
+/// "Season 2, episode 4".
+pub fn episode_place(season: u32, episode: u32, lang: Lang) -> String {
+    match lang {
+        Lang::En => format!("Season {season}, episode {episode}"),
+        Lang::Ru => format!("{season} сезон, {episode} серия"),
+        Lang::Uk => format!("{season} сезон, {episode} серія"),
+        Lang::De => format!("Staffel {season}, Folge {episode}"),
+    }
+}
+
+/// The line under a title of the lists: "3 {new}" is a number of new
+/// episodes, "S2E5" an episode; anything else stays.
+pub fn note(badge: &str, lang: Lang) -> String {
+    if let Some(n) = badge.strip_suffix(" {new}").and_then(|n| n.parse().ok()) {
+        return counted(n, Counted::NewEpisodes, lang);
+    }
+    let place = badge.strip_prefix('S').and_then(|r| r.split_once('E'));
+    match place.and_then(|(s, e)| Some((s.parse().ok()?, e.parse().ok()?))) {
+        Some((s, e)) => episode_place(s, e, lang),
+        None => badge.to_owned(),
+    }
+}
+
 /// "Local / Original" as the card shows it in `lang`.
 pub fn card_title(title: &str, lang: Lang) -> &str {
     match title.split_once('/') {
@@ -243,6 +326,20 @@ pub const USED_KEYS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_and_notes_read_naturally() {
+        use Counted::*;
+        assert_eq!(counted(1, NewEpisodes, Lang::Ru), "1 новая серия");
+        assert_eq!(counted(3, NewEpisodes, Lang::Ru), "3 новые серии");
+        assert_eq!(counted(11, NewEpisodes, Lang::Ru), "11 новых серий");
+        assert_eq!(counted(22, Films, Lang::Uk), "22 фільми");
+        assert_eq!(counted(1, Seasons, Lang::En), "1 season");
+        assert_eq!(counted(2, Seasons, Lang::De), "2 Staffeln");
+        assert_eq!(note("8 {new}", Lang::Ru), "8 новых серий");
+        assert_eq!(note("S2E4", Lang::Ru), "2 сезон, 4 серия");
+        assert_eq!(note("Summer", Lang::Ru), "Summer");
+    }
 
     #[test]
     fn reads_all_four_languages() {

@@ -42,138 +42,239 @@ use crate::icons::Icon;
 use crate::input::Button;
 use crate::kinopub::{Item, User};
 use crate::pages::{PageOut, Pages};
+use crate::theme;
 
-// Side menu (src/styles/sidemenu.css), with items 56 units high instead of
-// the web app's 64, so all fourteen fit on the screen without scrolling (the
-// owner's request, 21 December; the web app's list scrolls).
-pub const MENU_W: f32 = 80.0;
-pub const MENU_W_OPEN: f32 = 260.0;
-pub const MENU_PAD: f32 = 20.0;
-pub const MENU_LIST_TOP: f32 = 84.0;
-pub const MENU_ITEM_H: f32 = 56.0;
-pub const MENU_ITEM_GAP: f32 = 4.0;
-pub const MENU_SEPARATOR: f32 = 21.0;
-/// Top of the bottom block (border, padding and the profile item).
-pub const MENU_BOTTOM_H: f32 = 1.0 + 8.0 + 8.0 + MENU_ITEM_H;
+// The side: a rail of signs, one for each section; with the focus it opens
+// into the menu, with names and, beside a section of several pages, their
+// list.
+pub const MENU_W: f32 = theme::RAIL;
+/// The room the menu takes when it is kept open beside the content.
+pub const MENU_W_OPEN: f32 = 460.0;
+pub const MENU_ITEM_H: f32 = 84.0;
+/// Middle of a section's sign, folded and open, by its place in the list.
+pub const RAIL_FIRST: f32 = 297.0;
+pub const RAIL_STEP: f32 = 86.0;
+pub const MENU_FIRST: f32 = 278.0;
+pub const MENU_STEP: f32 = 98.0;
+/// Middle of the profile's sign, at the bottom.
+pub const PROFILE_MID: f32 = 984.0;
+/// The list of a section's pages beside the open menu.
+pub const SUB_X: f32 = 540.0;
+pub const SUB_STEP: f32 = 72.0;
+pub const SUB_H: f32 = 64.0;
+pub const SUB_W: f32 = 420.0;
 
-// Home rows (src/styles/main.css; measured on the web app's screenshots).
-pub const ROW_LEFT: f32 = MENU_W + 48.0;
-/// The shelf's own scroll box starts 10 px left of the first card: cards
-/// scrolled past it are cut there, leaving a sliver of the previous card.
-pub const ROW_CLIP_LEFT: f32 = ROW_LEFT - 10.0;
-pub const ROWS_TOP: f32 = 16.0;
-pub const ROW_TITLE_H: f32 = 26.0;
-pub const ROW_CARDS_Y: f32 = ROW_TITLE_H + 8.0;
-pub const ROW_PITCH: f32 = 455.0;
-pub const ROW_H: f32 = ROW_PITCH - 12.0;
-pub const CARD_STEP: f32 = 262.0;
-pub const FOCUS_SLOT: f32 = 84.0;
-/// Where the focused card of a row sits once the row has scrolled.
-pub const SLOT_X: f32 = ROW_CLIP_LEFT + FOCUS_SLOT;
+// Home: the focused title's picture and story above, rows below it. The
+// focused row always stands in the same place.
+pub const ROW_LEFT: f32 = theme::LEFT;
+pub const ROWS_TOP: f32 = 416.0;
+pub const ROW_TITLE_H: f32 = 40.0;
+pub const ROW_CARDS_Y: f32 = ROW_TITLE_H + 18.0;
+pub const ROW_PITCH: f32 = 568.0;
+pub const CARD_STEP: f32 = 272.0;
+/// The focus runs over the first cards; from this one on the row moves.
+pub const SLOT_COL: usize = 3;
+pub const SLOT_X: f32 = ROW_LEFT + SLOT_COL as f32 * CARD_STEP;
+/// Rows above the focused one fade out below this height.
+pub const ROWS_VISIBLE_TOP: f32 = 330.0;
 /// A card the pointer left right of the slot moves without scrolling as
 /// long as it stays this far from the right edge.
-pub const ROW_RIGHT_MARGIN: f32 = 48.0;
+pub const ROW_RIGHT_MARGIN: f32 = theme::RIGHT;
 /// Rows CH+ and CH− move on the home screen.
 pub const HOME_PAGE_ROWS: usize = 3;
 
-// Category grid (src/styles/category.css, src/hooks/useGridLayout.ts).
-pub const GRID_PAD_X: f32 = 24.0;
-pub const GRID_TITLE_TOP: f32 = 30.0;
-/// Top of the filters, below the title.
-pub const FILTERS_TOP: f32 = 92.0;
+// Pages with a grid of posters.
+/// Tabs, or the page's title, at the top.
+pub const TABS_TOP: f32 = 56.0;
+pub const TABS_H: f32 = 52.0;
+/// Filters or the keys' hints below them.
+pub const FILTERS_TOP: f32 = 135.0;
 /// Top of the cards with one row of filters; more rows push it down.
-pub const GRID_TOP: f32 = 167.0;
-pub const GRID_BOTTOM_PAD: f32 = 30.0;
+pub const GRID_TOP: f32 = 222.0;
+/// Between columns.
 pub const GRID_GAP: f32 = 32.0;
-pub const GRID_CELL_MARGIN: f32 = 16.0;
-pub const GRID_FOCUS_PAD: f32 = 24.0;
-pub const GRID_MIN_CARD: f32 = 240.0;
-/// Filter chips (category.css): height and gaps.
-pub const CHIP_H: f32 = 51.0;
-pub const CHIP_GAP: f32 = 12.0;
-/// The filter list (category-filter-dropdown).
-pub const DROPDOWN_MIN_W: f32 = 240.0;
-pub const DROPDOWN_MAX_H: f32 = 360.0;
-pub const OPTION_H: f32 = 50.0;
+/// Between rows, from a card's last line to the next poster.
+pub const GRID_ROW_GAP: f32 = 37.0;
+/// Below the last row, when the content ends on the screen.
+pub const GRID_END: f32 = 44.0;
+/// What scrolls dissolves this far above the first row, and is whole again
+/// a little above it.
+pub const EDGE: (f32, f32) = (36.0, 12.0);
+/// Seconds the focus rests on a title before its text is asked for.
+const STORY_AFTER: f64 = 0.25;
+pub const GRID_CARD: f32 = 254.0;
+/// Filter chips: height and gaps.
+pub const CHIP_H: f32 = 56.0;
+pub const CHIP_GAP: f32 = 14.0;
+/// The panel with a filter's list, at the right.
+pub const PANEL_W: f32 = 620.0;
+pub const PANEL_TOP: f32 = 139.0;
+pub const OPTION_H: f32 = 78.0;
 
 /// Base units the pointer must travel after a key press before it takes the
 /// focus again: more than the tremor of a hand pressing a button on the
 /// Magic Remote, less than the way to the next card.
 pub const POINTER_WAKE: f32 = 36.0;
+/// At its end a list gives way at this speed and comes back.
+pub const EDGE_PUSH: f32 = 420.0;
 /// How long a toast stays, seconds.
 pub const TOAST_SECONDS: f64 = 2.5;
 /// Seconds between attempts to load what failed for lack of network.
 pub const AUTO_RETRY: f64 = 10.0;
 
-/// Size and type of a card: shelves and grids differ (src/styles/main.css,
-/// src/styles/movie-card.css, src/styles/category.css).
+/// Size and type of a card: rows and grids differ.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CardStyle {
-    /// Outer width, 2 px borders included.
-    pub width: f32,
     pub poster_w: f32,
     pub poster_h: f32,
     pub title_px: f32,
     pub title_line: f32,
-    pub badge_px: f32,
-    pub badge_pad_v: f32,
-    pub badge_pad_h: f32,
-    pub ratings_px: f32,
-    pub rating_icon: f32,
-    pub rating_gap: f32,
+    pub rating_px: f32,
+    /// A 16:9 frame without the strip of ratings (the history).
+    pub wide: bool,
 }
 
 impl CardStyle {
-    pub const BORDER: f32 = 2.0;
+    pub fn wide(width: f32) -> CardStyle {
+        let poster_h = (width * 9.0 / 16.0).round();
+        CardStyle { poster_w: width, poster_h, title_px: 28.0, title_line: 36.0, rating_px: 0.0, wide: true }
+    }
 
-    /// Two title lines are always reserved: cards in a row stretch to the
-    /// tallest one, and most rows have a two-line title.
+    /// The poster, the strip under it, the title and the line below.
     pub fn height(&self) -> f32 {
-        Self::BORDER * 2.0 + self.poster_h + self.title_line * 2.0
+        self.body() + 14.0 + self.title_line + 28.0
+    }
+
+    /// The poster with its strip: what the frame goes around.
+    pub fn body(&self) -> f32 {
+        self.poster_h + if self.wide { 0.0 } else { crate::look::SEAM + crate::look::STRIP }
     }
 }
 
-pub const ROW_CARD: CardStyle = CardStyle {
-    width: 240.0,
-    poster_w: 236.0,
-    poster_h: 360.0,
-    title_px: 18.0,
-    title_line: 22.5,
-    badge_px: 12.0,
-    badge_pad_v: 2.0,
-    badge_pad_h: 6.0,
-    ratings_px: 15.0,
-    rating_icon: 20.0,
-    rating_gap: 7.0,
-};
+pub const ROW_CARD: CardStyle =
+    CardStyle { poster_w: 240.0, poster_h: 360.0, title_px: 24.0, title_line: 30.0, rating_px: 23.0, wide: false };
 
 /// A grid card for a given width (the grid divides its width into columns).
 pub fn grid_card(width: f32) -> CardStyle {
-    let poster_w = width - 2.0 * CardStyle::BORDER;
     CardStyle {
-        width,
-        poster_w,
-        poster_h: (poster_w * 1.5).round(),
-        title_px: 20.0,
-        title_line: 25.0,
-        badge_px: 13.0,
-        badge_pad_v: 3.0,
-        badge_pad_h: 7.0,
-        ratings_px: 13.0,
-        rating_icon: 14.0,
-        rating_gap: 8.0,
+        poster_w: width,
+        poster_h: (width * 1.5).round(),
+        title_px: 26.0,
+        title_line: 32.0,
+        rating_px: 24.0,
+        wide: false,
     }
 }
 
-/// Columns and card width of the grid for a content `width` (computeLayout
-/// in useGridLayout.ts).
+/// How far a page is scrolled for its part at `at` (from the content's top)
+/// to stand first in a window `room` high. A content `whole` high does not
+/// go past its end.
+pub fn scroll_for(at: f32, whole: f32, room: f32) -> f32 {
+    at.min(whole - room).max(0.0)
+}
+
+/// Columns and card width of the grid for a content `width`.
 pub fn grid_layout(view_w: f32) -> (usize, f32) {
-    let container = view_w - MENU_W - 2.0 * GRID_PAD_X;
-    let content = (container - GRID_PAD_X - 8.0).max(0.0);
-    let cell = GRID_MIN_CARD + 4.0 + GRID_GAP;
-    let columns = ((content / cell).floor() as usize).max(1);
-    let card = (content / columns as f32).floor() - GRID_GAP - 4.0 - 4.0;
-    (columns, card)
+    let room = view_w - theme::LEFT - theme::RIGHT + GRID_GAP;
+    let columns = ((room / (GRID_CARD + GRID_GAP)).round() as usize).max(1);
+    (columns, (room / columns as f32).floor() - GRID_GAP)
+}
+
+/// The sections of the menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Group {
+    Home,
+    Search,
+    Catalog,
+    Mine,
+    Live,
+    Settings,
+    Profile,
+}
+
+impl Group {
+    /// In the menu's order; the profile sits at the bottom.
+    pub const ALL: [Group; 7] =
+        [Group::Home, Group::Search, Group::Catalog, Group::Mine, Group::Live, Group::Settings, Group::Profile];
+
+    pub fn pages(self) -> &'static [MenuId] {
+        match self {
+            Group::Home => &[MenuId::Home],
+            Group::Search => &[MenuId::Search],
+            Group::Catalog => &[
+                MenuId::Movies,
+                MenuId::Series,
+                MenuId::Docs,
+                MenuId::TvShows,
+                MenuId::Concerts,
+                MenuId::ThreeD,
+                MenuId::Collections,
+            ],
+            Group::Mine => &[MenuId::Watching, MenuId::History, MenuId::Bookmarks],
+            Group::Live => &[MenuId::LiveTv],
+            Group::Settings => &[MenuId::Settings],
+            Group::Profile => &[MenuId::Profile],
+        }
+    }
+
+    /// Its pages are tabs at the top of each other.
+    /// For the control channel's trees.
+    #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
+    pub fn name(self) -> &'static str {
+        match self {
+            Group::Home => "home",
+            Group::Search => "search",
+            Group::Catalog => "catalog",
+            Group::Mine => "mine",
+            Group::Live => "live",
+            Group::Settings => "settings",
+            Group::Profile => "profile",
+        }
+    }
+
+    pub fn tabbed(self) -> bool {
+        self.pages().len() > 1
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Group::Catalog => "menuCatalog",
+            Group::Mine => "menuMine",
+            one => one.pages()[0].label_key(),
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            Group::Home => Icon::Home,
+            Group::Search => Icon::Search,
+            Group::Catalog => Icon::Catalog,
+            Group::Mine => Icon::Bookmark,
+            Group::Live => Icon::Live,
+            Group::Settings => Icon::Settings,
+            Group::Profile => Icon::User,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Group::ALL.iter().position(|&g| g == self).unwrap_or(0)
+    }
+
+    /// Middle of its sign: `open` 0 on the rail, 1 in the open menu.
+    pub fn mid(self, open: f32) -> f32 {
+        if self == Group::Profile {
+            return PROFILE_MID;
+        }
+        let i = self.index() as f32;
+        crate::motion::mix(RAIL_FIRST + i * RAIL_STEP, MENU_FIRST + i * MENU_STEP, open)
+    }
+
+    /// Top of its list of pages: it stands beside the section and goes down
+    /// from it, or up where there is no room.
+    pub fn sub_top(self, view_h: f32) -> f32 {
+        let h = self.pages().len() as f32 * SUB_STEP;
+        (self.mid(1.0) - SUB_STEP / 2.0).min(view_h - 60.0 - h)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -240,24 +341,9 @@ impl MenuId {
         tr(lang, self.label_key())
     }
 
-    pub fn icon(self) -> Icon {
-        match self {
-            MenuId::Home => Icon::Home,
-            MenuId::Search => Icon::Search,
-            MenuId::History => Icon::History,
-            MenuId::Movies => Icon::Film,
-            MenuId::Series => Icon::Tv,
-            MenuId::Concerts => Icon::Concerts,
-            MenuId::ThreeD => Icon::Glasses,
-            MenuId::Docs => Icon::Docs,
-            MenuId::TvShows => Icon::TvShows,
-            MenuId::LiveTv => Icon::Live,
-            MenuId::Collections => Icon::Collections,
-            MenuId::Bookmarks => Icon::Bookmark,
-            MenuId::Watching => Icon::Bell,
-            MenuId::Settings => Icon::Settings,
-            MenuId::Profile => Icon::User,
-        }
+    /// The section of the menu it belongs to.
+    pub fn group(self) -> Group {
+        Group::ALL.into_iter().find(|g| g.pages().contains(&self)).unwrap_or(Group::Home)
     }
 
     /// The grid section a menu item opens, if it opens one.
@@ -273,22 +359,9 @@ impl MenuId {
         }
     }
 
-    /// Visual group breaks after History and Live TV.
-    pub fn separator_after(self) -> bool {
-        matches!(self, MenuId::History | MenuId::LiveTv)
-    }
-
+    #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
     pub fn index(self) -> usize {
         MenuId::ALL.iter().position(|&m| m == self).unwrap_or(0)
-    }
-
-    /// The stage that brings the screen (native/SPEC.md, section 10).
-    pub fn stage(self) -> u8 {
-        match self {
-            MenuId::Home | MenuId::Movies | MenuId::Series | MenuId::Concerts => 2,
-            MenuId::ThreeD | MenuId::Docs | MenuId::TvShows | MenuId::Profile => 2,
-            _ => 5,
-        }
     }
 
     pub fn name(self) -> &'static str {
@@ -312,34 +385,12 @@ impl MenuId {
     }
 }
 
-/// Items in the scrolling list (all but the profile).
-pub const MENU_LIST_LEN: usize = MenuId::ALL.len() - 1;
-
-/// Top of menu item `i` in the list, before scrolling.
-pub fn menu_item_offset(i: usize) -> f32 {
-    let separators = MenuId::ALL[..i.min(MENU_LIST_LEN)].iter().filter(|m| m.separator_after()).count();
-    i as f32 * (MENU_ITEM_H + MENU_ITEM_GAP) + separators as f32 * MENU_SEPARATOR
-}
-
-pub fn menu_list_height() -> f32 {
-    menu_item_offset(MENU_LIST_LEN - 1) + MENU_ITEM_H
-}
-
-/// Top of the profile item at the bottom of the menu.
-pub fn menu_profile_top(view_h: f32) -> f32 {
-    view_h - MENU_PAD - MENU_ITEM_H
-}
-
-pub fn menu_list_bottom(view_h: f32) -> f32 {
-    view_h - MENU_PAD - MENU_BOTTOM_H
-}
-
-/// Filters of a section's grid, in the web app's order.
+/// Filters of a section's grid; the order of the list comes first.
 pub fn filter_kinds(section: Section) -> Vec<FilterKind> {
     let mut kinds = vec![
+        FilterKind::Sort,
         FilterKind::Genre,
         FilterKind::Country,
-        FilterKind::Sort,
         FilterKind::Year,
         FilterKind::Quality,
         FilterKind::Kinopoisk,
@@ -382,11 +433,27 @@ pub enum Area {
 
 #[derive(Debug)]
 pub struct Menu {
+    /// The page that is open.
     pub selected: MenuId,
-    pub focus: usize,
-    pub scroll: Tween,
-    /// Item under the pointer (hover highlight).
-    pub hover: Option<usize>,
+    /// The section with the focus, and a page of its list if the focus is
+    /// there.
+    pub focus: Group,
+    pub sub: Option<usize>,
+    /// The sign under the pointer.
+    pub hover: Option<Group>,
+}
+
+impl Menu {
+    /// The page OK opens.
+    pub fn target(&self) -> MenuId {
+        let pages = self.focus.pages();
+        match self.sub {
+            Some(i) => pages[i.min(pages.len() - 1)],
+            // The section that is open stays where it was.
+            None if pages.contains(&self.selected) => self.selected,
+            None => pages[0],
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -409,6 +476,9 @@ pub enum GridArea {
     Cards,
     Filters,
 }
+
+/// Where a tab is: its page and its box.
+pub type Tab = (MenuId, [f32; 4]);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dropdown {
@@ -456,7 +526,12 @@ pub enum Outcome {
 /// What the pointer is over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
-    MenuItem(usize),
+    /// A section of the menu, or its sign on the rail.
+    Menu(Group),
+    /// A page in the focused section's list.
+    Sub(usize),
+    /// A tab at the top of the page.
+    Tab(MenuId),
     /// Row (index into feed.rows) and column on the home screen.
     HomeCard(usize, usize),
     GridCard(usize),
@@ -481,6 +556,7 @@ pub enum FocusKey {
 pub struct Drawn {
     /// Chips of the current grid: x, y, width, height.
     pub chips: Vec<[f32; 4]>,
+    pub tabs: Vec<Tab>,
     pub grid_top: f32,
     /// The open list: its box.
     pub dropdown: Option<[f32; 4]>,
@@ -490,13 +566,16 @@ pub struct Drawn {
 
 impl Default for Drawn {
     fn default() -> Self {
-        Drawn { chips: Vec::new(), grid_top: GRID_TOP, dropdown: None, logout: None, retry: None }
+        let chips = Vec::new();
+        Drawn { chips, tabs: Vec::new(), grid_top: GRID_TOP, dropdown: None, logout: None, retry: None }
     }
 }
 
 #[derive(Debug)]
 pub struct Browse {
     pub area: Area,
+    /// The focus is on the tabs at the top of the page.
+    pub on_tabs: bool,
     pub menu: Menu,
     pub home: Home,
     pub grids: Vec<GridView>,
@@ -515,18 +594,11 @@ pub struct Browse {
     pub view: (f32, f32),
     pub toast: Option<(String, f64)>,
     pub drawn: RefCell<Drawn>,
-    /// Animations kept by the drawing: the section shown and since when
-    /// (its content fades in), the menu open or not and since when (it
-    /// widens and narrows).
-    pub fade: std::cell::Cell<(MenuId, f64)>,
-    pub menu_anim: std::cell::Cell<(bool, f64)>,
     /// Focus moves and their causes, for the journal of test builds (no
     /// titles: positions only).
     pub focus_events: Vec<String>,
     pub focus: FocusKey,
     pub focus_since: f64,
-    /// The card that had the focus before, and since when it has not.
-    pub focus_prev: (FocusKey, f64),
     /// Something failed for lack of network: tried again at this time.
     retry_at: f64,
     /// The profile page wants the user's details.
@@ -540,6 +612,12 @@ pub struct Browse {
     pub pinned: bool,
     /// A section was chosen (in the menu or from a card's genre).
     pub chosen: bool,
+    /// For the drawing: the way the focus just went, and a key that led
+    /// nowhere (its direction); taken when drawn.
+    pub went: std::cell::Cell<(f32, f32)>,
+    pub stuck: std::cell::Cell<(f32, f32)>,
+    /// The tab under the pointer.
+    pub tab_hover: Option<MenuId>,
 }
 
 impl Browse {
@@ -548,7 +626,8 @@ impl Browse {
         let n = feed.rows.len();
         Browse {
             area: Area::Content,
-            menu: Menu { selected: MenuId::Home, focus: 0, scroll: Tween::new(0.0), hover: None },
+            on_tabs: false,
+            menu: Menu { selected: MenuId::Home, focus: Group::Home, sub: None, hover: None },
             home: Home {
                 pending_right: false,
                 row: 0,
@@ -578,18 +657,18 @@ impl Browse {
             view: (1920.0, 1080.0),
             toast: None,
             drawn: RefCell::new(Drawn::default()),
-            fade: std::cell::Cell::new((MenuId::Home, f64::NEG_INFINITY)),
-            menu_anim: std::cell::Cell::new((false, f64::NEG_INFINITY)),
             focus_events: Vec::new(),
             focus: FocusKey::Home(0, 0),
             focus_since: 0.0,
-            focus_prev: (FocusKey::None, 0.0),
             retry_at: f64::INFINITY,
             wants_user: false,
             last_shown: Vec::new(),
             pages: Pages::default(),
             pinned: false,
             chosen: false,
+            went: std::cell::Cell::default(),
+            stuck: std::cell::Cell::default(),
+            tab_hover: None,
         }
     }
 
@@ -652,7 +731,16 @@ impl Browse {
     /// failed for lack of network.
     pub fn update(&mut self, now: f64) {
         match self.menu.selected {
-            MenuId::Home => self.feed.want_home(),
+            MenuId::Home => {
+                self.feed.want_home();
+                // The text beside the picture, once the focus has come to
+                // rest on a title that has none yet.
+                if now - self.focus_since > STORY_AFTER
+                    && let Some(id) = self.focused_item().map(|i| i.id)
+                {
+                    self.feed.want_story(id);
+                }
+            }
             MenuId::Profile => {
                 if !self.profile.requested {
                     self.profile.requested = true;
@@ -751,7 +839,7 @@ impl Browse {
     // ---------- Focus bookkeeping ----------
 
     fn focus_key(&self) -> FocusKey {
-        if self.area != Area::Content {
+        if self.area != Area::Content || self.on_tabs {
             return FocusKey::None;
         }
         match self.menu.selected {
@@ -766,7 +854,6 @@ impl Browse {
     fn note_focus(&mut self, now: f64) {
         let key = self.focus_key();
         if key != self.focus {
-            self.focus_prev = (self.focus, now);
             self.focus = key;
             self.focus_since = now;
         }
@@ -775,7 +862,13 @@ impl Browse {
     /// Where the focus is, for the journal: positions on screen, no titles.
     pub fn focus_text(&self) -> String {
         if self.area == Area::Menu {
-            return format!("menu {}", MenuId::ALL[self.menu.focus].name());
+            return match self.menu.sub {
+                Some(i) => format!("menu {:?} page {i}", self.menu.focus).to_lowercase(),
+                None => format!("menu {:?}", self.menu.focus).to_lowercase(),
+            };
+        }
+        if self.on_tabs {
+            return format!("tab {}", self.menu.selected.name());
         }
         match self.menu.selected {
             MenuId::Home => {
@@ -830,35 +923,30 @@ impl Browse {
         self.feed.rows.get(row).map_or(0, |r| r.card_count())
     }
 
-    /// Client width of a shelf: from its scroll box to the right edge.
+    /// The width a row scrolls by at most in one glide.
     pub fn shelf_width(&self) -> f32 {
-        self.view.0 - ROW_CLIP_LEFT
+        self.view.0 - ROW_LEFT
     }
 
+    /// The last card ends at the right margin.
     pub fn row_max_scroll(&self, row: usize) -> f32 {
-        let n = self.row_len(row) as f32;
-        if n * CARD_STEP > self.shelf_width() {
-            (n * CARD_STEP - (CARD_STEP + FOCUS_SLOT - 10.0)).max(0.0)
-        } else {
-            0.0
-        }
+        let width = self.row_len(row) as f32 * CARD_STEP - (CARD_STEP - ROW_CARD.poster_w);
+        (width - (self.view.0 - ROW_LEFT - ROW_RIGHT_MARGIN)).max(0.0)
     }
 
-    /// Scroll offset that puts card `col` of `row` into the focus slot.
+    /// Scroll offset with the focus on card `col` of `row`: the focus runs
+    /// over the first cards, then the row runs under it.
     pub fn row_scroll_for(&self, row: usize, col: usize) -> f32 {
-        (10.0 + col as f32 * CARD_STEP - FOCUS_SLOT).clamp(0.0, self.row_max_scroll(row))
+        ((col as f32 - SLOT_COL as f32) * CARD_STEP).clamp(0.0, self.row_max_scroll(row))
     }
 
     pub fn rows_max_scroll(&self) -> f32 {
-        let n = self.shown_rows().len() as f32;
-        let total = ROWS_TOP + n * ROW_PITCH - 12.0 + ROWS_TOP;
-        (total - self.view.1).max(0.0)
+        self.shown_rows().len().saturating_sub(1) as f32 * ROW_PITCH
     }
 
-    /// Scroll that centres `row` vertically (useScrollToFocused, center).
+    /// The focused row stands right below the story.
     pub fn rows_scroll_for(&self, row: usize) -> f32 {
-        let top = ROWS_TOP + self.row_slot(row) as f32 * ROW_PITCH;
-        (top - (self.view.1 - ROW_H) / 2.0).clamp(0.0, self.rows_max_scroll())
+        (self.row_slot(row) as f32 * ROW_PITCH).min(self.rows_max_scroll())
     }
 
     /// Left edge of a card at the current scroll.
@@ -890,12 +978,12 @@ impl Browse {
     }
 
     pub fn grid_view_h(&self) -> f32 {
-        self.view.1 - GRID_BOTTOM_PAD - self.grid_top()
+        self.view.1 - self.grid_top()
     }
 
     pub fn grid_pitch(&self) -> (f32, f32) {
         let (_, card) = self.grid_layout();
-        (card.width + GRID_GAP, card.height() + GRID_GAP)
+        (card.poster_w + GRID_GAP, card.height() + GRID_ROW_GAP)
     }
 
     /// Cards in the grid: the items, or two rows of empty cards while the
@@ -906,35 +994,31 @@ impl Browse {
     }
 
     pub fn grid_max_scroll(&self, section: Section) -> f32 {
-        let (columns, _) = self.grid_layout();
-        let rows = self.grid_cards(section).div_ceil(columns) as f32;
-        (rows * self.grid_pitch().1 - self.grid_view_h()).max(0.0)
+        self.grid_scroll_at(section, usize::MAX >> 20)
     }
 
-    /// Scroll that keeps the focused cell visible with 24 px to spare
-    /// (VirtualGrid.tsx).
-    pub fn grid_scroll_for(&self, section: Section, current: f32) -> f32 {
-        let (columns, card) = self.grid_layout();
-        let row = (self.grids[section.index()].index / columns) as f32;
-        let top = GRID_CELL_MARGIN + row * self.grid_pitch().1;
-        let bottom = top + card.height();
-        let view = self.grid_view_h();
-        let target = if top < current + GRID_FOCUS_PAD {
-            (top - GRID_FOCUS_PAD).max(0.0)
-        } else if bottom > current + view - GRID_FOCUS_PAD {
-            bottom - view + GRID_FOCUS_PAD
-        } else {
-            current
-        };
-        target.clamp(0.0, self.grid_max_scroll(section).max(target.min(current)))
+    /// The focused row stands below the filters; the last one, once all are
+    /// there, ends at the bottom of the screen.
+    pub fn grid_scroll_for(&self, section: Section) -> f32 {
+        self.grid_scroll_at(section, self.grids[section.index()].index / self.grid_layout().0)
+    }
+
+    fn grid_scroll_at(&self, section: Section, row: usize) -> f32 {
+        let (columns, _) = self.grid_layout();
+        let pitch = self.grid_pitch().1;
+        let rows = self.grid_cards(section).div_ceil(columns);
+        let more = self.feed.grids[section.index()].has_more;
+        let at = row.min(rows.saturating_sub(1)) as f32 * pitch;
+        let whole = rows as f32 * pitch - GRID_ROW_GAP + GRID_END + if more { pitch } else { 0.0 };
+        scroll_for(at, whole, self.view.1 - self.grid_top())
     }
 
     /// Top left of grid cell `i` on screen.
     pub fn grid_cell(&self, view: &GridView, i: usize, now: f64) -> (f32, f32) {
         let (columns, _) = self.grid_layout();
         let (px, py) = self.grid_pitch();
-        let x = MENU_W + GRID_PAD_X + GRID_CELL_MARGIN + (i % columns) as f32 * px;
-        let y = self.grid_top() + GRID_CELL_MARGIN + (i / columns) as f32 * py - view.scroll_y.value(now).round();
+        let x = theme::LEFT + (i % columns) as f32 * px;
+        let y = self.grid_top() + (i / columns) as f32 * py - view.scroll_y.value(now).round();
         (x, y)
     }
 
@@ -1012,7 +1096,7 @@ impl Browse {
     }
 
     /// Option of the current value (openDropdown's initial focus).
-    fn current_option(&self, section: Section, kind: FilterKind) -> usize {
+    pub fn current_option(&self, section: Section, kind: FilterKind) -> usize {
         let f = &self.feed.grids[section.index()].filters;
         let pos_rating = |v: Option<u8>| v.and_then(|v| RATINGS.iter().position(|&r| r == v)).map_or(0, |p| p + 1);
         match kind {
@@ -1091,7 +1175,7 @@ impl Browse {
 
     /// Visible options of the open list.
     pub fn dropdown_rows(&self) -> usize {
-        (DROPDOWN_MAX_H / OPTION_H).floor() as usize
+        ((self.view.1 - PANEL_TOP) / OPTION_H).floor() as usize
     }
 
     // ---------- Keys ----------
@@ -1107,9 +1191,11 @@ impl Browse {
         self.pointer_active = false;
         self.pointer_anchor = self.pointer_pos;
         self.menu.hover = None;
+        self.tab_hover = None;
         let before = self.focus_text();
         let outcome = match self.area {
             Area::Menu => self.press_menu(b, now),
+            Area::Content if self.on_tabs => self.press_tabs(b, now),
             Area::Content => match self.menu.selected {
                 MenuId::Home => self.press_home(b, now),
                 MenuId::Profile => self.press_profile(b, now),
@@ -1127,6 +1213,18 @@ impl Browse {
                 },
             },
         };
+        let way = match b {
+            Button::Left => (-1.0, 0.0),
+            Button::Right => (1.0, 0.0),
+            Button::Up => (0.0, -1.0),
+            Button::Down => (0.0, 1.0),
+            _ => (0.0, 0.0),
+        };
+        // Pages of their own answer their keys themselves.
+        let own = Pages::handles(self.menu.selected) && self.area == Area::Content && !self.on_tabs;
+        if way != (0.0, 0.0) && !own {
+            if self.focus_text() == before { self.stuck.set(way) } else { self.went.set(way) }
+        }
         self.note_move(&before, &format!("key {}", b.label()), now);
         outcome
     }
@@ -1140,6 +1238,10 @@ impl Browse {
                 self.open_menu(now);
                 Outcome::None
             }
+            PageOut::Tabs => {
+                self.to_tabs(now);
+                Outcome::None
+            }
             PageOut::Toast(text) => {
                 self.show_toast(&text, now);
                 Outcome::None
@@ -1148,31 +1250,66 @@ impl Browse {
         }
     }
 
-    /// Moves the focus to the menu, on the current section.
+    /// Moves the focus to the menu, on the section that is open.
     pub fn open_menu(&mut self, now: f64) {
         self.area = Area::Menu;
-        self.menu.focus = self.menu.selected.index();
-        self.scroll_menu_to_focus(now);
+        self.menu.focus = self.menu.selected.group();
+        self.menu.sub = None;
         self.note_focus(now);
     }
 
     fn press_menu(&mut self, b: Button, now: f64) -> Outcome {
-        let last = MenuId::ALL.len() - 1;
-        match b {
-            Button::Up => {
-                self.menu.focus = self.menu.focus.saturating_sub(1);
-                self.scroll_menu_to_focus(now);
+        let at = self.menu.focus.index();
+        let pages = self.menu.focus.pages().len();
+        match (b, self.menu.sub) {
+            (Button::Up, Some(i)) => self.menu.sub = Some(i.saturating_sub(1)),
+            (Button::Down, Some(i)) => self.menu.sub = Some((i + 1).min(pages - 1)),
+            (Button::Left | Button::Back, Some(_)) => self.menu.sub = None,
+            (Button::Up, None) => self.menu.focus = Group::ALL[at.saturating_sub(1)],
+            (Button::Down, None) => self.menu.focus = Group::ALL[(at + 1).min(Group::ALL.len() - 1)],
+            (Button::Right, None) if pages > 1 => {
+                // The list opens on the page shown, else on its first.
+                let selected = self.menu.selected;
+                self.menu.sub = Some(self.menu.focus.pages().iter().position(|&m| m == selected).unwrap_or(0));
             }
-            Button::Down => {
-                self.menu.focus = (self.menu.focus + 1).min(last);
-                self.scroll_menu_to_focus(now);
-            }
-            Button::Right => self.area = Area::Content,
-            Button::Ok => self.select(MenuId::ALL[self.menu.focus], now),
-            Button::Back => return Outcome::BackFromMenu,
+            (Button::Right, None) => self.area = Area::Content,
+            (Button::Ok, _) => self.select(self.menu.target(), now),
+            (Button::Back, None) => return Outcome::BackFromMenu,
             _ => {}
         }
         Outcome::None
+    }
+
+    /// The focus goes to the tabs, on the page that is open.
+    fn to_tabs(&mut self, now: f64) {
+        if self.menu.selected.group().tabbed() {
+            self.on_tabs = true;
+            self.note_focus(now);
+        }
+    }
+
+    /// The tabs: a step to a neighbour opens its page at once.
+    fn press_tabs(&mut self, b: Button, now: f64) -> Outcome {
+        let pages = self.menu.selected.group().pages();
+        let at = pages.iter().position(|&m| m == self.menu.selected).unwrap_or(0);
+        match b {
+            Button::Left if at == 0 => self.open_menu(now),
+            Button::Left => self.show_tab(pages[at - 1], now),
+            Button::Right if at + 1 < pages.len() => self.show_tab(pages[at + 1], now),
+            Button::Down | Button::Ok => {
+                self.on_tabs = false;
+                self.note_focus(now);
+            }
+            Button::Back => self.open_menu(now),
+            _ => {}
+        }
+        Outcome::None
+    }
+
+    fn show_tab(&mut self, page: MenuId, now: f64) {
+        self.select(page, now);
+        self.on_tabs = true;
+        self.note_focus(now);
     }
 
     /// Opens a section from the menu: the focus goes to its content. The
@@ -1183,8 +1320,10 @@ impl Browse {
         let fresh = self.menu.selected != id;
         self.chosen = true;
         self.menu.selected = id;
-        self.menu.focus = id.index();
+        self.menu.focus = id.group();
+        self.menu.sub = None;
         self.area = Area::Content;
+        self.on_tabs = false;
         if id == MenuId::Profile && self.profile.user.is_none() && !self.profile.failed {
             self.profile.requested = false;
         }
@@ -1192,25 +1331,6 @@ impl Browse {
             self.pages.opened(id, fresh, self.lang, now);
         }
         self.note_focus(now);
-    }
-
-    fn scroll_menu_to_focus(&mut self, now: f64) {
-        if self.menu.focus >= MENU_LIST_LEN {
-            return;
-        }
-        let visible = menu_list_bottom(self.view.1) - MENU_LIST_TOP;
-        let max = (menu_list_height() - visible).max(0.0);
-        let top = menu_item_offset(self.menu.focus);
-        let bottom = top + MENU_ITEM_H;
-        let current = self.menu.scroll.target();
-        let target = if top < current {
-            top
-        } else if bottom > current + visible {
-            bottom - visible
-        } else {
-            current
-        };
-        self.menu.scroll.scroll_to(target.clamp(0.0, max), now, visible);
     }
 
     fn press_home(&mut self, b: Button, now: f64) -> Outcome {
@@ -1237,6 +1357,8 @@ impl Browse {
                     self.step_home(self.home.row, self.home.col + 1, now);
                 } else if self.feed.rows[self.home.row].loading_more {
                     self.home.pending_right = true;
+                } else {
+                    self.home.scroll_x[self.home.row].bump(EDGE_PUSH, now);
                 }
             }
             Button::Up | Button::Down | Button::ChannelUp | Button::ChannelDown => {
@@ -1250,6 +1372,9 @@ impl Browse {
                 };
                 if let Some(&row) = target.and_then(|t| shown.get(t)).filter(|&&r| r != self.home.row) {
                     self.change_row(row, now);
+                } else {
+                    let down = matches!(b, Button::Down | Button::ChannelDown);
+                    self.home.scroll_y.bump(if down { EDGE_PUSH } else { -EDGE_PUSH }, now);
                 }
             }
             Button::Ok => {
@@ -1277,8 +1402,8 @@ impl Browse {
             })
             .unwrap_or(0);
         let cx = self.card_x_target(row, col);
-        let right_limit = self.view.0 - ROW_RIGHT_MARGIN - ROW_CARD.width;
-        if cx < ROW_CLIP_LEFT {
+        let right_limit = self.view.0 - ROW_RIGHT_MARGIN - ROW_CARD.poster_w;
+        if cx < ROW_LEFT {
             self.set_home_focus(row, col, Some(self.row_scroll_for(row, col)), now);
         } else if cx > right_limit {
             // A card the right edge cuts (the pointer left the focus out
@@ -1305,7 +1430,7 @@ impl Browse {
             return;
         }
         let x = self.card_x_target(row, col);
-        let right_limit = self.view.0 - ROW_RIGHT_MARGIN - ROW_CARD.width;
+        let right_limit = self.view.0 - ROW_RIGHT_MARGIN - ROW_CARD.poster_w;
         let scroll = self.home.scroll_x[row].target();
         let target = if x < SLOT_X {
             self.row_scroll_for(row, col)
@@ -1380,6 +1505,7 @@ impl Browse {
             match b {
                 Button::Up => self.grids[s].area = GridArea::Filters,
                 Button::Left | Button::Back => self.open_menu(now),
+                // (nothing to go to)
                 Button::Ok if data.failed.is_some() => self.feed.retry(Some(section)),
                 _ => {}
             }
@@ -1401,6 +1527,12 @@ impl Browse {
             Button::Down if index + columns < count => index + columns,
             Button::Down if data.loading_more => {
                 self.grids[s].pending_down = true;
+                return Outcome::None;
+            }
+            // The last row is shorter: Down goes to its last card.
+            Button::Down if index / columns < (count - 1) / columns => count - 1,
+            Button::Down => {
+                self.grids[s].scroll_y.bump(EDGE_PUSH, now);
                 return Outcome::None;
             }
             // The channel rocker's down arrow (CH−) pages down, its up
@@ -1437,6 +1569,7 @@ impl Browse {
             Button::Left => self.grids[s].filter_focus = focus - 1,
             Button::Right => self.grids[s].filter_focus = (focus + 1).min(chips - 1),
             Button::Down => self.grids[s].area = GridArea::Cards,
+            Button::Up => self.to_tabs(now),
             Button::Back => self.open_menu(now),
             Button::Ok => match kinds.get(focus) {
                 Some(&kind) => self.open_dropdown(section, kind),
@@ -1452,10 +1585,8 @@ impl Browse {
 
     fn open_dropdown(&mut self, section: Section, kind: FilterKind) {
         let focus = self.current_option(section, kind);
-        let rows = self.dropdown_rows();
-        let first = focus.saturating_sub(rows / 2);
         let count = self.options(section, kind).len();
-        let first = first.min(count.saturating_sub(rows));
+        let first = crate::browse_ui::panel_first(self.view.1, focus, count, focus.saturating_sub(4));
         self.grids[section.index()].dropdown = Some(Dropdown { kind, focus, first });
     }
 
@@ -1470,7 +1601,7 @@ impl Browse {
             Button::Down => d.focus = (d.focus + 1).min(count.saturating_sub(1)),
             Button::ChannelDown => d.focus = (d.focus + rows).min(count.saturating_sub(1)),
             Button::ChannelUp => d.focus = d.focus.saturating_sub(rows),
-            Button::Back => {
+            Button::Back | Button::Left => {
                 self.grids[s].dropdown = None;
                 return;
             }
@@ -1482,11 +1613,7 @@ impl Browse {
             }
             _ => {}
         }
-        if d.focus < d.first {
-            d.first = d.focus;
-        } else if d.focus >= d.first + rows {
-            d.first = d.focus + 1 - rows;
-        }
+        d.first = crate::browse_ui::panel_first(self.view.1, d.focus, count, d.first);
         self.grids[s].dropdown = Some(d);
     }
 
@@ -1496,8 +1623,7 @@ impl Browse {
         self.grids[i].index = index;
         self.grids[i].area = GridArea::Cards;
         if scroll {
-            let current = self.grids[i].scroll_y.target();
-            let target = self.grid_scroll_for(section, current);
+            let target = self.grid_scroll_for(section);
             let view = self.grid_view_h();
             self.grids[i].scroll_y.scroll_to(target, now, view);
         }
@@ -1508,21 +1634,21 @@ impl Browse {
 
     /// What is under a point (base units) at the current scroll positions.
     pub fn hit(&self, x: f32, y: f32, now: f64) -> Option<Target> {
-        let menu_w = self.menu_width();
-        if x < menu_w {
-            if y >= menu_profile_top(self.view.1) && y < menu_profile_top(self.view.1) + MENU_ITEM_H {
-                return Some(Target::MenuItem(MenuId::ALL.len() - 1));
+        let open = self.menu_open() || self.pinned;
+        if x < self.menu_width() {
+            if self.menu_open() && x >= SUB_X - 24.0 - self.menu_shift() {
+                let top = self.menu.focus.sub_top(self.view.1);
+                let i = ((y - top) / SUB_STEP).floor();
+                let pages = self.menu.focus.pages().len();
+                return (pages > 1 && i >= 0.0 && i < pages as f32 && x < SUB_X + SUB_W - self.menu_shift())
+                    .then_some(Target::Sub(i as usize));
             }
-            if y < MENU_LIST_TOP || y >= menu_list_bottom(self.view.1) {
-                return None;
-            }
-            let list_y = y - MENU_LIST_TOP + self.menu.scroll.value(now);
-            return (0..MENU_LIST_LEN)
-                .find(|&i| {
-                    let top = menu_item_offset(i);
-                    list_y >= top && list_y < top + MENU_ITEM_H
-                })
-                .map(Target::MenuItem);
+            let (spread, half) = if open { (1.0, MENU_ITEM_H / 2.0) } else { (0.0, RAIL_STEP / 2.0) };
+            return Group::ALL.into_iter().find(|g| (y - g.mid(spread)).abs() < half).map(Target::Menu);
+        }
+        if self.menu_open() {
+            // The page beside the open menu waits; a click there closes it.
+            return None;
         }
         let inside = |r: &[f32; 4]| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
         {
@@ -1531,15 +1657,15 @@ impl Browse {
                 let _ = r;
                 return Some(Target::Retry);
             }
+            if let Some((page, _)) = drawn.tabs.iter().find(|(_, r)| inside(r)) {
+                return Some(Target::Tab(*page));
+            }
         }
         match self.menu.selected {
             MenuId::Home => {
-                if x < ROW_CLIP_LEFT {
-                    return None;
-                }
                 let row = self.shown_rows().into_iter().find(|&r| {
                     let top = self.row_y(r, now) + ROW_CARDS_Y;
-                    y >= top && y < top + ROW_CARD.height()
+                    top >= ROWS_VISIBLE_TOP && y >= top && y < top + ROW_CARD.height()
                 })?;
                 let sx = self.home.scroll_x[row].value(now).round();
                 let offset = x - ROW_LEFT + sx;
@@ -1547,7 +1673,7 @@ impl Browse {
                     return None;
                 }
                 let col = (offset / CARD_STEP) as usize;
-                (offset - col as f32 * CARD_STEP < ROW_CARD.width && col < self.row_len(row))
+                (offset - col as f32 * CARD_STEP < ROW_CARD.poster_w && col < self.row_len(row))
                     .then_some(Target::HomeCard(row, col))
             }
             MenuId::Profile => {
@@ -1557,29 +1683,29 @@ impl Browse {
             m if m.section().is_some() => {
                 let view = self.grid()?;
                 let drawn = self.drawn.borrow();
-                if let (Some(d), Some(r)) = (&view.dropdown, drawn.dropdown)
-                    && inside(&r)
-                {
-                    let i = d.first + ((y - r[1]) / OPTION_H) as usize;
-                    return Some(Target::DropdownOption(i));
+                if let (Some(d), Some(r)) = (&view.dropdown, drawn.dropdown) {
+                    // The panel is over the page: nothing else answers.
+                    let i = d.first + ((y - r[1]).max(0.0) / OPTION_H) as usize;
+                    let count = m.section().map_or(0, |s| self.options(s, d.kind).len());
+                    return (inside(&r) && i < count).then_some(Target::DropdownOption(i));
                 }
                 if let Some(i) = drawn.chips.iter().position(inside) {
                     return Some(Target::Chip(i));
                 }
                 drop(drawn);
                 let top = self.grid_top();
-                if y < top || y >= self.view.1 - GRID_BOTTOM_PAD {
+                if y < top - 10.0 {
                     return None;
                 }
                 let (columns, card) = self.grid_layout();
                 let (px, py) = self.grid_pitch();
-                let gx = x - (MENU_W + GRID_PAD_X + GRID_CELL_MARGIN);
-                let gy = y - (top + GRID_CELL_MARGIN) + view.scroll_y.value(now).round();
+                let gx = x - theme::LEFT;
+                let gy = y - top + view.scroll_y.value(now).round();
                 if gx < 0.0 || gy < 0.0 {
                     return None;
                 }
                 let (col, row) = ((gx / px) as usize, (gy / py) as usize);
-                let inside = gx - col as f32 * px < card.width && gy - row as f32 * py < card.height();
+                let inside = gx - (col as f32) * px < card.poster_w && gy - (row as f32) * py < card.height();
                 let i = row * columns + col;
                 let count = self.grid_data().map_or(0, |d| d.items.len());
                 (inside && col < columns && i < count).then_some(Target::GridCard(i))
@@ -1617,9 +1743,12 @@ impl Browse {
         let before = self.focus_text();
         let target = self.hit(x, y, now);
         let page = self.menu.selected;
-        if target.is_none() && Pages::handles(page) && x >= self.menu_width() && self.pages.pointer(page, x, y, now) {
+        let beside = target.is_none() && x >= self.menu_width() && !self.menu_open();
+        if beside && Pages::handles(page) && self.pages.pointer(page, x, y, now) {
             self.menu.hover = None;
+            self.tab_hover = None;
             self.area = Area::Content;
+            self.on_tabs = false;
             let after = self.focus_text();
             if after != before {
                 self.focus_events.push(format!("{after} ← pointer"));
@@ -1627,10 +1756,23 @@ impl Browse {
             return;
         }
         self.menu.hover = match target {
-            Some(Target::MenuItem(i)) => Some(i),
+            Some(Target::Menu(g)) => Some(g),
             _ => None,
         };
+        self.tab_hover = match target {
+            Some(Target::Tab(page)) => Some(page),
+            _ => None,
+        };
+        if matches!(target, Some(Target::HomeCard(..) | Target::GridCard(_) | Target::Chip(_))) {
+            self.on_tabs = false;
+        }
         match target {
+            // In the open menu the focus goes with the pointer.
+            Some(Target::Menu(g)) if self.menu_open() && (g != self.menu.focus || self.menu.sub.is_some()) => {
+                self.menu.focus = g;
+                self.menu.sub = None;
+            }
+            Some(Target::Sub(i)) => self.menu.sub = Some(i),
             Some(Target::HomeCard(row, col))
                 if (row, col) != (self.home.row, self.home.col) || self.area != Area::Content =>
             {
@@ -1638,13 +1780,10 @@ impl Browse {
                 self.focus_home(row, col, now, false);
             }
             Some(Target::GridCard(i))
-                if self.grid().is_some_and(|g| g.index != i || g.area != GridArea::Cards || g.dropdown.is_some())
+                if self.grid().is_some_and(|g| g.index != i || g.area != GridArea::Cards)
                     || self.area != Area::Content =>
             {
                 self.area = Area::Content;
-                if let Some(s) = self.menu.selected.section() {
-                    self.grids[s.index()].dropdown = None;
-                }
                 self.focus_grid(i, now, false);
             }
             Some(Target::Chip(i)) => {
@@ -1684,9 +1823,21 @@ impl Browse {
         let before = self.focus_text();
         let page = self.menu.selected;
         let target = self.hit(x, y, now);
-        if target.is_none() && Pages::handles(page) && x >= self.menu_width() {
-            let outcome = if self.pages.pointer(page, x, y, now) {
+        if target.is_none() && self.menu_open() {
+            if x >= self.menu_width() {
                 self.area = Area::Content;
+            }
+            self.note_move(&before, "click beside the menu", now);
+            return Outcome::None;
+        }
+        if target.is_none() && Pages::handles(page) && x >= self.menu_width() {
+            let outcome = if let Some(key) = self.pages.key_at(x, y) {
+                // A colour key's hint: the click presses the key.
+                let out = self.pages.press(page, key, self.view, self.lang, now);
+                self.page_outcome(out, now)
+            } else if self.pages.pointer(page, x, y, now) {
+                self.area = Area::Content;
+                self.on_tabs = false;
                 let out = self.pages.press(page, Button::Ok, self.view, self.lang, now);
                 self.page_outcome(out, now)
             } else {
@@ -1696,8 +1847,19 @@ impl Browse {
             return outcome;
         }
         let outcome = match target {
-            Some(Target::MenuItem(i)) => {
-                self.select(MenuId::ALL[i], now);
+            Some(Target::Menu(g)) => {
+                self.menu.focus = g;
+                self.menu.sub = None;
+                self.select(self.menu.target(), now);
+                Outcome::None
+            }
+            Some(Target::Sub(i)) => {
+                self.menu.sub = Some(i);
+                self.select(self.menu.target(), now);
+                Outcome::None
+            }
+            Some(Target::Tab(page)) => {
+                self.select(page, now);
                 Outcome::None
             }
             Some(Target::HomeCard(row, col)) => {
@@ -1765,12 +1927,7 @@ impl Browse {
     pub fn wheel(&mut self, x: f32, notches: i32, now: f64) {
         const STEP: f32 = 100.0;
         let delta = -(notches as f32) * STEP;
-        let menu_w = self.menu_width();
-        if x < menu_w {
-            let visible = menu_list_bottom(self.view.1) - MENU_LIST_TOP;
-            let max = (menu_list_height() - visible).max(0.0);
-            let to = (self.menu.scroll.target() + delta).clamp(0.0, max);
-            self.menu.scroll.wheel_to(to, now);
+        if x < self.menu_width() || self.menu_open() {
             return;
         }
         match self.menu.selected {
@@ -1785,7 +1942,8 @@ impl Browse {
                 if let Some(d) = self.grids[s].dropdown.clone() {
                     let count = self.options(section, d.kind).len();
                     let rows = self.dropdown_rows();
-                    let first = (d.first as i64 - notches as i64).clamp(0, count.saturating_sub(rows) as i64) as usize;
+                    let last = (count + 1).saturating_sub(rows) as i64;
+                    let first = (d.first as i64 - notches as i64).clamp(0, last) as usize;
                     if let Some(d) = &mut self.grids[s].dropdown {
                         d.first = first;
                     }
@@ -1808,7 +1966,6 @@ impl Browse {
         self.home.scroll_y.moving(now)
             || self.home.scroll_x.iter().any(|t| t.moving(now))
             || self.grids.iter().any(|g| g.scroll_y.moving(now))
-            || self.menu.scroll.moving(now)
             || self.toast.as_ref().is_some_and(|(_, t)| now - t < TOAST_SECONDS)
             || self.pages.moving(self.menu.selected, now)
     }
@@ -1828,7 +1985,16 @@ impl Browse {
     /// The side menu's width now, in the content's units (kept open, it is
     /// beside the content, which starts at MENU_W in its own units).
     pub fn menu_width(&self) -> f32 {
-        if self.menu_open() && !self.pinned { MENU_W_OPEN } else { MENU_W }
+        match self.menu_open() {
+            true if self.menu.focus.tabbed() => SUB_X + SUB_W - self.menu_shift(),
+            true => MENU_W_OPEN - self.menu_shift(),
+            false => MENU_W,
+        }
+    }
+
+    /// How far right the content stands because the menu is kept open.
+    fn menu_shift(&self) -> f32 {
+        if self.pinned { MENU_W_OPEN - MENU_W } else { 0.0 }
     }
 
     pub fn show_toast(&mut self, text: &str, now: f64) {

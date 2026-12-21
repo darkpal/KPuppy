@@ -26,6 +26,12 @@ enum Look {
         radius: f32,
         border: f32,
     },
+    /// A part of a rounded box, given as [x, y, width, height]: corners of
+    /// the box that lie in the part are round, its other edges straight.
+    Within {
+        whole: [f32; 4],
+        radius: f32,
+    },
     /// Dissolves over these shares of its width and height.
     Soft {
         left: f32,
@@ -110,6 +116,9 @@ precision highp float;
 precision mediump float;
 #endif
 uniform sampler2D u_tex;
+// Where everything dissolves: towards the top (x - y * height) and towards
+// the left edge (x * width - y) of its room.
+uniform vec4 u_edge;
 varying vec2 v_uv;
 varying vec4 v_color;
 varying vec4 v_shape;
@@ -126,17 +135,22 @@ void main() {
         color.a *= coverage;
     } else if (v_params.x < -2.5) {
         // A wide dark gradient: a little noise against bands on the OLED.
-        float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-        color += (n - 0.5) * v_params.y;
+        vec3 q = fract(vec3(gl_FragCoord.xyx) * 0.1031);
+        q += dot(q, q.yzx + 33.33);
+        color += (fract((q.x + q.y) * q.z) - 0.5) * v_params.y;
     } else if (v_params.x < -1.5) {
         // A picture dissolving at its left and bottom edges.
         vec2 e = clamp(v_shape.xy / v_shape.zw, 0.0, 1.0);
         e = e * e * (3.0 - 2.0 * e);
         color.a *= e.x * e.y;
     }
+    color.a *= clamp(u_edge.x - gl_FragCoord.y * u_edge.y, 0.0, 1.0) * clamp(gl_FragCoord.x * u_edge.w - u_edge.z, 0.0, 1.0);
     gl_FragColor = color;
 }
 "#;
+
+/// The edge nothing dissolves at.
+const NO_EDGE: [f32; 4] = [1.0, 0.0, -1.0, 0.0];
 
 pub struct Gfx {
     pub gl: glow::Context,
@@ -145,6 +159,8 @@ pub struct Gfx {
     ibo: glow::Buffer,
     atlas: glow::Texture,
     u_screen: Option<glow::UniformLocation>,
+    u_edge: Option<glow::UniformLocation>,
+    edge: [f32; 4],
     vertices: Vec<Vertex>,
     screen: (f32, f32),
     white_uv: (f32, f32),
@@ -163,10 +179,10 @@ pub struct Gfx {
     pub quads: u32,
     /// Bytes in image textures that exist now.
     pub image_bytes: usize,
-    /// The card's text scrim (see [`Gfx::summary_scrim`]), made on first use.
-    scrim: Option<ImageTexture>,
     /// The corner soft boxes are drawn from, made on first use.
     soft: Option<ImageTexture>,
+    /// The round glow, made on first use.
+    round_glow: Option<ImageTexture>,
     /// Image textures uploaded during the current frame, and their bytes.
     pub uploads: u32,
     pub upload_bytes: usize,
@@ -178,6 +194,9 @@ pub struct Gfx {
     /// information).
     pub shift_y: f32,
     pub alpha: f32,
+    /// Everything drawn is this many times as large, around a point in
+    /// pixels (see [`Gfx::zoom`]).
+    zoom: Option<(f32, f32, f32)>,
 }
 
 impl Gfx {
@@ -185,6 +204,7 @@ impl Gfx {
         unsafe {
             let program = link_program(&gl)?;
             let u_screen = gl.get_uniform_location(program, "u_screen");
+            let u_edge = gl.get_uniform_location(program, "u_edge");
             gl.use_program(Some(program));
             if let Some(loc) = gl.get_uniform_location(program, "u_tex") {
                 gl.uniform_1_i32(Some(&loc), 0);
@@ -243,6 +263,8 @@ impl Gfx {
                 ibo,
                 atlas,
                 u_screen,
+                u_edge,
+                edge: NO_EDGE,
                 vertices: Vec::with_capacity(MAX_QUADS * 4),
                 screen: (1.0, 1.0),
                 white_uv: (half(ATLAS_W), half(ATLAS_H)),
@@ -254,10 +276,11 @@ impl Gfx {
                 shift_x: 0.0,
                 shift_y: 0.0,
                 alpha: 1.0,
+                zoom: None,
                 quads: 0,
                 image_bytes: 0,
-                scrim: None,
                 soft: None,
+                round_glow: None,
                 uploads: 0,
                 upload_bytes: 0,
             })
@@ -296,6 +319,7 @@ impl Gfx {
         self.uploads = 0;
         self.upload_bytes = 0;
         self.clip = None;
+        self.zoom(None);
         self.vertices.clear();
         let gl = &self.gl;
         unsafe {
@@ -312,6 +336,8 @@ impl Gfx {
             }
             gl.use_program(Some(self.program));
             gl.uniform_2_f32(self.u_screen.as_ref(), self.screen.0, self.screen.1);
+            self.edge = NO_EDGE;
+            gl.uniform_4_f32_slice(self.u_edge.as_ref(), &self.edge);
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
             self.bound = self.atlas;
@@ -328,6 +354,44 @@ impl Gfx {
             gl.vertex_attrib_pointer_f32(4, 2, glow::FLOAT, false, stride, 36);
         }
         self.cleared = false;
+    }
+
+    /// Draws what follows `zoom.0` times as large around the point
+    /// (`zoom.1`, `zoom.2`), in pixels; `None` ends it. Letters are smoothed
+    /// then, so this is for things on their way, not for text to be read.
+    pub fn zoom(&mut self, zoom: Option<(f32, f32, f32)>) {
+        let zoom = zoom.filter(|z| (z.0 - 1.0).abs() > 1e-3);
+        if zoom.is_some() != self.zoom.is_some() {
+            self.flush();
+            let filter = if zoom.is_some() { glow::LINEAR } else { glow::NEAREST } as i32;
+            unsafe {
+                self.gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
+                self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, filter);
+                self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, filter);
+            }
+            self.bound = self.atlas;
+        }
+        self.zoom = zoom;
+    }
+
+    /// What follows dissolves towards the top of the screen and towards its
+    /// left edge: from nothing at the first number to whole at the second
+    /// (pixels). `None`: it does not.
+    pub fn dissolve(&mut self, top: Option<(f32, f32)>, left: Option<(f32, f32)>) {
+        let mut edge = NO_EDGE;
+        if let Some((from, to)) = top {
+            let k = 1.0 / (to - from).max(1.0);
+            (edge[0], edge[1]) = ((self.screen.1 - from) * k, k);
+        }
+        if let Some((from, to)) = left {
+            let k = 1.0 / (to - from).max(1.0);
+            (edge[2], edge[3]) = (from * k, k);
+        }
+        if edge != self.edge {
+            self.flush();
+            self.edge = edge;
+            unsafe { self.gl.uniform_4_f32_slice(self.u_edge.as_ref(), &edge) };
+        }
     }
 
     /// Makes later quads sample `texture`, drawing what was queued first.
@@ -460,6 +524,43 @@ impl Gfx {
         self.quad(x, y, w, h, uv, [Color([255, 255, 255, alpha]); 4], look);
     }
 
+    /// The part `uv` of an image, cut by the corners of the rounded box
+    /// `whole` = [x, y, width, height] it is a part of.
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_within(
+        &mut self,
+        image: &ImageTexture,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        uv: [f32; 4],
+        whole: [f32; 4],
+        radius: f32,
+        alpha: u8,
+    ) {
+        if w <= 0.0 || h <= 0.0 || alpha == 0 {
+            return;
+        }
+        self.bind(image.texture);
+        self.quad(x, y, w, h, uv, [Color([255, 255, 255, alpha]); 4], Look::Within { whole, radius });
+    }
+
+    /// The part of a rounded box between `y` and `y + h`, in one colour.
+    pub fn box_within(&mut self, x: f32, y: f32, w: f32, h: f32, whole: [f32; 4], radius: f32, color: Color) {
+        if w <= 0.0 || h <= 0.0 || color.0[3] == 0 {
+            return;
+        }
+        self.bind(self.atlas);
+        let (u, v) = self.white_uv;
+        self.quad(x, y, w, h, [u, v, u, v], [color; 4], Look::Within { whole, radius });
+    }
+
+    /// The screen, pixels.
+    pub fn size(&self) -> (f32, f32) {
+        self.screen
+    }
+
     /// An image that dissolves over the shares `left` and `bottom` of its
     /// width and height (the wide frame on the home screen).
     #[allow(clippy::too_many_arguments)]
@@ -490,6 +591,30 @@ impl Gfx {
         }
         self.bind(image.texture);
         self.quad(x, y, w, h, [0.0, 0.0, 1.0, 1.0], [Color([255, 255, 255, alpha]); 4], Look::Noise(NOISE));
+    }
+
+    /// A round glow over a box: full colour in the middle, nothing at the
+    /// edge.
+    pub fn glow(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color) {
+        if w <= 0.0 || h <= 0.0 || color.0[3] == 0 {
+            return;
+        }
+        if self.round_glow.is_none() {
+            const N: usize = 96;
+            let mut rgba = Vec::with_capacity(N * N * 4);
+            for j in 0..N {
+                for i in 0..N {
+                    let at = |v: usize| (v as f32 + 0.5) / N as f32 * 2.0 - 1.0;
+                    let t = (1.0 - at(i).hypot(at(j))).clamp(0.0, 1.0);
+                    rgba.extend_from_slice(&[255, 255, 255, (t * t * (3.0 - 2.0 * t) * 255.0).round() as u8]);
+                }
+            }
+            self.round_glow = self.create_image(N as u32, N as u32, &rgba);
+        }
+        if let Some(t) = self.round_glow {
+            self.bind(t.texture);
+            self.quad(x, y, w, h, [0.0, 0.0, 1.0, 1.0], [color; 4], Look::Noise(NOISE));
+        }
     }
 
     /// Limits drawing to a rectangle in pixels from the top left; `None`
@@ -655,40 +780,6 @@ impl Gfx {
         self.shape(x, y, w, h, r, t.max(0.5), color);
     }
 
-    /// The dark glow behind the card's text, `.item-summary::before` of the
-    /// web app: `radial-gradient(ellipse 125% 90% at 0% 100%, …)` over the
-    /// box, from a small texture made once and stretched.
-    pub fn summary_scrim(&mut self, x: f32, y: f32, w: f32, h: f32) {
-        if self.scrim.is_none() {
-            const N: usize = 128;
-            const STOPS: [(f32, f32); 5] = [(0.0, 0.72), (0.42, 0.64), (0.62, 0.42), (0.78, 0.18), (0.94, 0.0)];
-            let alpha = |d: f32| {
-                let i = STOPS.iter().position(|s| s.0 > d).unwrap_or(STOPS.len());
-                match i {
-                    0 => STOPS[0].1,
-                    i if i == STOPS.len() => STOPS[i - 1].1,
-                    i => {
-                        let ((d0, a0), (d1, a1)) = (STOPS[i - 1], STOPS[i]);
-                        a0 + (a1 - a0) * (d - d0) / (d1 - d0)
-                    }
-                }
-            };
-            let mut rgba = Vec::with_capacity(N * N * 4);
-            for j in 0..N {
-                for i in 0..N {
-                    let u = (i as f32 + 0.5) / N as f32;
-                    let v = 1.0 - (j as f32 + 0.5) / N as f32;
-                    let d = ((u / 1.25).powi(2) + (v / 0.9).powi(2)).sqrt();
-                    rgba.extend_from_slice(&[3, 7, 5, (alpha(d) * 255.0).round() as u8]);
-                }
-            }
-            self.scrim = self.create_image(N as u32, N as u32, &rgba);
-        }
-        if let Some(t) = self.scrim {
-            self.image(&t, x, y, w, h, 0.0, 255);
-        }
-    }
-
     /// Rectangle outline of thickness `t`, drawn inside the bounds.
     pub fn frame(&mut self, x: f32, y: f32, w: f32, h: f32, t: f32, color: Color) {
         self.rect(x, y, w, t, color);
@@ -711,8 +802,15 @@ impl Gfx {
         if self.vertices.len() + 4 > MAX_QUADS * 4 {
             self.flush();
         }
-        let x = x + self.shift_x;
-        let y = y + self.shift_y;
+        let (mut x, mut y, mut w, mut h) = (x + self.shift_x, y + self.shift_y, w, h);
+        let mut look = look;
+        if let Some((k, px, py)) = self.zoom {
+            (x, y, w, h) = (px + (x - px) * k, py + (y - py) * k, w * k, h * k);
+            look = match look {
+                Look::Rounded { radius, border } => Look::Rounded { radius: radius * k, border: border * k },
+                other => other,
+            };
+        }
         let [u0, v0, u1, v1] = uv;
         let mut c = colors.map(|c| c.0);
         if self.alpha < 1.0 {
@@ -725,6 +823,20 @@ impl Gfx {
         // Rounded shapes: the place relative to the centre; soft pictures:
         // the share of the way from the left and from the bottom edge.
         let mut corners = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)];
+        // A shape between two pixels needs the pixels its edge only
+        // touches: a moving frame would tremble without them.
+        let (mut x, mut y, mut w, mut h) = (x, y, w, h);
+        let [mut u0, mut v0, mut u1, mut v1] = [u0, v0, u1, v1];
+        if matches!(look, Look::Rounded { .. })
+            && [x, y, w, h].iter().any(|v| (v - v.round()).abs() > 0.01)
+            && w > 0.0
+            && h > 0.0
+        {
+            let (du, dv) = ((u1 - u0) / w, (v1 - v0) / h);
+            (x, y, w, h) = (x - 1.0, y - 1.0, w + 2.0, h + 2.0);
+            (u0, v0, u1, v1) = (u0 - du, v0 - dv, u1 + du, v1 + dv);
+            corners = corners.map(|(cx, cy): (f32, f32)| (cx + cx.signum(), cy + cy.signum()));
+        }
         let (radius, border) = match look {
             Look::Plain => (-1.0, 0.0),
             Look::Rounded { radius, border } => (radius, border),
@@ -735,6 +847,12 @@ impl Gfx {
                 (-2.0, 0.0)
             }
             Look::Noise(amount) => (-3.0, amount),
+            Look::Within { whole: [bx, by, bw, bh], radius } => {
+                let (cx, cy) = (bx + self.shift_x + bw / 2.0, by + self.shift_y + bh / 2.0);
+                corners = [(x - cx, y - cy), (x + w - cx, y - cy), (x + w - cx, y + h - cy), (x - cx, y + h - cy)];
+                (hw, hh) = (bw / 2.0, bh / 2.0);
+                (radius.min(hw).min(hh), 0.0)
+            }
         };
         let vertex = |x: f32, y: f32, u: f32, v: f32, rgba: [u8; 4], lx: f32, ly: f32| Vertex {
             x,

@@ -157,7 +157,7 @@ pub struct Timing {
 struct Decoded {
     key: ImageKey,
     rgba: Result<Vec<u8>, String>,
-    /// A poster's dark tone.
+    /// A poster's dark tone, or a wide frame's darkest one.
     tone: Option<[u8; 3]>,
     timing: Timing,
     /// Failed for lack of network: worth another try later.
@@ -583,11 +583,13 @@ fn worker(shared: &Shared, results: &mpsc::Sender<Decoded>, fetcher: Option<&Fet
                 Ok((data, read_ms)) => {
                     let mut timing = Timing { read_ms, ..Timing::default() };
                     let rgba = decode(&data, job.key.width, job.key.height, &mut timing);
-                    if let Ok(rgba) = &rgba
-                        && job.key.height > job.key.width
-                    {
+                    if let Ok(rgba) = &rgba {
                         let (w, h) = (job.key.width as usize, job.key.height as usize);
-                        tone = Some(crate::light::poster_tone(rgba, w, h));
+                        tone = Some(if h > w {
+                            crate::light::poster_tone(rgba, w, h)
+                        } else {
+                            crate::light::frame_ground(rgba, w, h)
+                        });
                     }
                     (rgba, timing, false)
                 }

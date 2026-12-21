@@ -852,6 +852,13 @@ fn is_forced(sub: &Subtitle) -> bool {
     sub.forced || sub.lang.to_lowercase().ends_with("-forced")
 }
 
+/// A language as its speakers call it; an unknown one by its code.
+pub fn language_name(lang: &str) -> String {
+    let code = lang_code(lang);
+    let known = LANG_NAMES.iter().find(|(codes, _)| codes.contains(&code.as_str()));
+    known.map_or_else(|| code.to_uppercase(), |(_, name)| (*name).to_owned())
+}
+
 /// A subtitle track's language as people read it (subtitleLanguageLabel).
 pub fn subtitle_label(lang: &str, forced: bool) -> String {
     let code = lang_code(lang);
@@ -894,19 +901,6 @@ pub fn sort_subtitles(subs: &[Subtitle]) -> Vec<Subtitle> {
             .then_with(|| ia.cmp(ib))
     });
     indexed.into_iter().map(|(_, s)| s.clone()).collect()
-}
-
-/// "Русский ×3 · English ×2" for the card's details (summarizeSubtitleTracks).
-pub fn summarize_subtitles(subs: &[Subtitle]) -> String {
-    let mut counts: Vec<(String, usize)> = Vec::new();
-    for sub in sort_subtitles(subs) {
-        let label = subtitle_name(&sub);
-        match counts.iter_mut().find(|(l, _)| *l == label) {
-            Some((_, n)) => *n += 1,
-            None => counts.push((label, 1)),
-        }
-    }
-    counts.into_iter().map(|(l, n)| if n > 1 { format!("{l} ×{n}") } else { l }).collect::<Vec<_>>().join(" · ")
 }
 
 /// The subtitle tracks the player offers: those with an address, sorted.
@@ -1079,8 +1073,7 @@ pub mod tests {
         assert_eq!(subtitle_label("en_US-forced", false), "English Forced");
         assert_eq!(subtitle_label("xx", false), "XX");
         assert_eq!(subtitle_label("", false), "SUB");
-        let summary = summarize_subtitles(&[sub("rus", false), sub("rus", false), sub("eng", false)]);
-        assert_eq!(summary, "Русский ×2 · English");
+        assert_eq!((language_name("en_US-forced"), language_name("xx")), ("English".into(), "XX".into()));
         let mut no_url = sub("deu", false);
         no_url.url.clear();
         assert_eq!(selectable_subtitles(&[no_url, sub("deu", false)]).len(), 1);

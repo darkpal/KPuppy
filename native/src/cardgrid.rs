@@ -1,15 +1,17 @@
-//! A grid of title cards for stage 5's pages (search, history, bookmarks,
-//! collections, «I'm watching»): the catalog grid's columns, cards, focus
-//! growth and scrolling (VirtualGrid.tsx, createGridNavigationHandlers),
-//! with its own focus and data, so each page can hold one or more.
+//! A grid of title cards for the pages beside the catalog (search, history,
+//! bookmarks, collections, «I'm watching»): the catalog grid's columns,
+//! cards and scrolling, with its own focus and data, so each page can hold
+//! one or more.
 
 use std::cell::RefCell;
 
 use crate::anim::Tween;
-use crate::browse::{CardStyle, GRID_BOTTOM_PAD, GRID_CELL_MARGIN, GRID_FOCUS_PAD, GRID_GAP, GRID_PAD_X, MENU_W};
-use crate::browse_ui::{CardDraw, FOCUS_GROW, FOCUS_SCALE, Painter, draw_cards, draw_spinner, ease};
+use crate::browse::{self, CardStyle, EDGE_PUSH, GRID_END, GRID_GAP, GRID_ROW_GAP};
+use crate::browse_ui::Painter;
 use crate::input::Button;
 use crate::kinopub::Item;
+use crate::look::{self, CardDraw};
+use crate::theme;
 
 /// What a key did in the grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,10 +29,9 @@ pub enum Key {
 
 pub struct CardGrid {
     pub items: Vec<Item>,
-    /// Badges by item index (see CardDraw::badge).
+    /// Lines under the titles by item index (see [`CardDraw::note`]).
     pub badges: Vec<Option<String>>,
-    /// The badges tell what is new («3 new»): amber; else plain (the
-    /// history's «S2E5»).
+    /// They tell what is new («3 new episodes»): amber.
     pub badges_new: bool,
     /// The order shown: indices into `items` (a sort).
     pub order: Vec<usize>,
@@ -39,13 +40,15 @@ pub struct CardGrid {
     pub scroll: Tween,
     /// 16:9 cards (the history's series, with the episode's frame).
     pub landscape: bool,
-    pub hide_year: bool,
     pub loading: bool,
     pub loading_more: bool,
     pub has_more: bool,
     pub failed: bool,
     focus_since: f64,
-    prev: (usize, f64),
+    /// Sets its cards apart from another grid's in the motion.
+    pub name: u64,
+    /// The way the focus just went, for the card's lean.
+    went: std::cell::Cell<(f32, f32)>,
     /// Where the cards were drawn last: (box, position).
     pub hits: RefCell<Vec<([f32; 4], usize)>>,
 }
@@ -60,27 +63,27 @@ impl Default for CardGrid {
             index: 0,
             scroll: Tween::new(0.0),
             landscape: false,
-            hide_year: false,
             loading: true,
             loading_more: false,
             has_more: false,
             failed: false,
             focus_since: 0.0,
-            prev: (usize::MAX, 0.0),
+            name: 0,
+            went: std::cell::Cell::default(),
             hits: RefCell::new(Vec::new()),
         }
     }
 }
 
-/// Columns and card of a grid as wide as the content area (useGridLayout).
+/// Columns and card of a grid as wide as the content area.
 pub fn layout(view_w: f32, landscape: bool) -> (usize, CardStyle) {
-    let (columns, width) = crate::browse::grid_layout(view_w);
-    let mut style = crate::browse::grid_card(width);
-    if landscape {
-        // .history-series-grid: the poster box is 16:9.
-        style.poster_h = (style.poster_w * 9.0 / 16.0).round();
+    if !landscape {
+        let (columns, width) = crate::browse::grid_layout(view_w);
+        return (columns, crate::browse::grid_card(width));
     }
-    (columns, style)
+    let room = view_w - theme::LEFT - theme::RIGHT + GRID_GAP;
+    let columns = ((room / 432.0).round() as usize).max(1);
+    (columns, CardStyle::wide((room / columns as f32).floor() - GRID_GAP))
 }
 
 impl CardGrid {
@@ -90,7 +93,7 @@ impl CardGrid {
     }
 
     pub fn landscape() -> CardGrid {
-        CardGrid { landscape: true, hide_year: true, ..CardGrid::default() }
+        CardGrid { landscape: true, ..CardGrid::default() }
     }
 
     /// New contents: the order is the server's, the focus clamped.
@@ -156,6 +159,12 @@ impl CardGrid {
         self.order.get(self.index).and_then(|&i| self.items.get(i))
     }
 
+    /// Middle of the focused card, as last drawn.
+    pub fn focus_x(&self) -> f32 {
+        let hits = self.hits.borrow();
+        hits.iter().find(|(_, pos)| *pos == self.index).map_or(400.0, |(r, _)| r[0] + r[2] / 2.0)
+    }
+
     /// Shows the items in this order (indices into `items`); the focus goes
     /// to the first card.
     pub fn reorder(&mut self, order: Vec<usize>, now: f64) {
@@ -166,7 +175,6 @@ impl CardGrid {
     pub fn focus(&mut self, index: usize, now: f64) {
         let index = index.min(self.order.len().saturating_sub(1));
         if index != self.index {
-            self.prev = (self.index, now);
             self.index = index;
             self.focus_since = now;
         }
@@ -199,13 +207,22 @@ impl CardGrid {
             Button::Down if index + columns < count => index + columns,
             // The last row may be short: Down goes to its last card.
             Button::Down if index / columns < (count - 1) / columns => count - 1,
-            Button::Down => return Key::BottomEdge,
+            Button::Down => {
+                self.scroll.bump(EDGE_PUSH, now);
+                return Key::BottomEdge;
+            }
             Button::ChannelDown => (index + page_rows * columns).min(count - 1),
             Button::ChannelUp => index.saturating_sub(page_rows * columns).max(index % columns),
             Button::Ok => return Key::Open(self.order[index]),
             _ => return Key::None,
         };
         self.focus(next, now);
+        self.went.set(match b {
+            Button::Left => (-1.0, 0.0),
+            Button::Right => (1.0, 0.0),
+            Button::Up | Button::ChannelUp => (0.0, -1.0),
+            _ => (0.0, 1.0),
+        });
         Key::Moved
     }
 
@@ -214,41 +231,36 @@ impl CardGrid {
         self.order.len().div_ceil(columns.max(1))
     }
 
-    /// Height of all the cards.
-    pub fn content_h(&self, view_w: f32) -> f32 {
-        let (columns, style) = layout(view_w, self.landscape);
-        let rows = self.rows(columns).max(if self.loading { 2 } else { 0 }) as f32;
-        GRID_CELL_MARGIN + rows * (style.height() + GRID_GAP)
+    fn pitch(&self, view_w: f32) -> f32 {
+        layout(view_w, self.landscape).1.height() + GRID_ROW_GAP
     }
 
     /// Top of row `row` from the grid's top, unscrolled.
     pub fn row_top(&self, row: usize, view_w: f32) -> f32 {
-        let (_, style) = layout(view_w, self.landscape);
-        GRID_CELL_MARGIN + row as f32 * (style.height() + GRID_GAP)
+        row as f32 * self.pitch(view_w)
     }
 
-    /// Scrolls so the focused card shows `view_h` high, with room to spare.
+    /// The scroll with the focus in `row`, in a window `view_h` high: the
+    /// row stands at its top; the last ones, once all are there, at its
+    /// bottom.
+    fn scroll_for(&self, row: usize, view_w: f32, view_h: f32) -> f32 {
+        let rows = self.rows(layout(view_w, self.landscape).0);
+        let more = if self.has_more { self.pitch(view_w) } else { 0.0 };
+        let whole = self.row_top(rows, view_w) - GRID_ROW_GAP + GRID_END + more;
+        browse::scroll_for(self.row_top(row, view_w), whole, view_h)
+    }
+
+    /// Scrolls to the focused card.
     pub fn follow(&mut self, view_w: f32, view_h: f32, now: f64) {
-        let (columns, style) = layout(view_w, self.landscape);
-        let row = self.index / columns.max(1);
-        let top = self.row_top(row, view_w);
-        let bottom = top + style.height();
-        let current = self.scroll.target();
-        let target = if top < current + GRID_FOCUS_PAD {
-            (top - GRID_FOCUS_PAD).max(0.0)
-        } else if bottom > current + view_h - GRID_FOCUS_PAD {
-            bottom - view_h + GRID_FOCUS_PAD
-        } else {
-            current
-        };
-        let max = (self.content_h(view_w) - view_h).max(0.0);
-        self.scroll.scroll_to(target.clamp(0.0, max.max(target.min(current))), now, view_h);
+        let (columns, _) = layout(view_w, self.landscape);
+        let to = self.scroll_for(self.index / columns.max(1), view_w, view_h);
+        self.scroll.scroll_to(to, now, view_h);
     }
 
     /// Wheel notches: about a third of a card per notch.
     pub fn wheel(&mut self, notches: i32, view_w: f32, view_h: f32, now: f64) {
-        let (_, style) = layout(view_w, self.landscape);
-        let max = (self.content_h(view_w) - view_h).max(0.0);
+        let (columns, style) = layout(view_w, self.landscape);
+        let max = self.scroll_for(self.rows(columns).saturating_sub(1), view_w, view_h);
         let to = (self.scroll.target() - notches as f32 * style.height() / 3.0).clamp(0.0, max);
         self.scroll.wheel_to(to, now);
     }
@@ -260,20 +272,10 @@ impl CardGrid {
         self.has_more && !self.loading_more && self.index / columns + 2 >= self.rows(columns).saturating_sub(1)
     }
 
-    fn scale(&self, pos: usize, focused: bool, now: f64) -> f32 {
-        if focused {
-            1.0 + FOCUS_SCALE * ease(((now - self.focus_since) / FOCUS_GROW) as f32)
-        } else if pos == self.prev.0 {
-            1.0 + FOCUS_SCALE * (1.0 - ease(((now - self.prev.1) / FOCUS_GROW) as f32))
-        } else {
-            1.0
-        }
-    }
-
     /// Draws the cards between `top` and `bottom` (base units), the first
-    /// row `GRID_CELL_MARGIN` below `top` minus `scroll`; `has_focus` when
-    /// the grid holds the page's focus. `max_rows` shows only the first
-    /// rows (the history's previews).
+    /// row at `top` minus `scroll`; `has_focus` when the grid holds the
+    /// page's focus. `max_rows` shows only the first rows (the history's
+    /// previews). Rows that leave at the top dissolve under the header.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
@@ -287,35 +289,32 @@ impl CardGrid {
         now: f64,
     ) {
         let (columns, style) = layout(view_w, self.landscape);
-        let left = MENU_W + GRID_PAD_X + GRID_CELL_MARGIN;
-        let (pitch_x, pitch_y) = (style.width + GRID_GAP, style.height() + GRID_GAP);
+        let (pitch_x, pitch_y) = (style.poster_w + GRID_GAP, self.pitch(view_w));
         let count = match (self.loading && self.order.is_empty(), max_rows) {
             (true, _) => columns * 2,
             (false, Some(rows)) => self.order.len().min(rows * columns),
             (false, None) => self.order.len(),
         };
+        // Empty places after the last card while the next page loads.
+        let shown = count + if self.loading_more { columns - count % columns } else { 0 };
         let mut hits = self.hits.borrow_mut();
         hits.clear();
-        // Badge texts in the app's language («3 {new}» → «3 новых»).
-        let word = crate::i18n::tr(p.lang, "newEpisodesCount");
-        let badges: Vec<Option<String>> = (0..count)
+        // The notes in the app's language («3 {new}» → «3 new episodes»).
+        let lang = p.lang;
+        let notes: Vec<Option<String>> = (0..count)
             .map(|pos| {
-                self.order
-                    .get(pos)
-                    .and_then(|&i| self.badges.get(i))
-                    .and_then(|b| b.as_deref())
-                    .map(|b| b.replace("{new}", word))
+                let badge = self.order.get(pos).and_then(|&i| self.badges.get(i)).and_then(|b| b.as_deref());
+                badge.map(|b| crate::i18n::note(b, lang))
             })
             .collect();
         let mut cards = Vec::new();
         let focus_row = self.index / columns;
-        for (pos, badge) in badges.iter().enumerate() {
+        for pos in 0..shown {
             let row = pos / columns;
-            let (x, y) =
-                (left + (pos % columns) as f32 * pitch_x, top + GRID_CELL_MARGIN + row as f32 * pitch_y - scroll);
-            let item = self.order.get(pos).and_then(|&i| self.items.get(i));
+            let (x, y) = (theme::LEFT + (pos % columns) as f32 * pitch_x, top + row as f32 * pitch_y - scroll);
+            let item = self.order.get(pos).filter(|_| pos < count).and_then(|&i| self.items.get(i));
             let priority = (row as i32 - focus_row as i32).abs() * 20 + (pos as i32 - self.index as i32).abs();
-            if y + style.height() < top || y > bottom {
+            if y + style.height() < top - browse::EDGE.0 || y > bottom {
                 if let Some(item) = item {
                     p.prefetch(item, &style, 10_000 + priority);
                 }
@@ -323,33 +322,32 @@ impl CardGrid {
             }
             let focused = has_focus && pos == self.index && item.is_some();
             let poster = item.and_then(|item| p.poster(item, &style, priority));
-            let badge = badge.as_deref();
-            hits.push(([x, y, style.width, style.height()], pos));
+            if item.is_some() {
+                hits.push(([x, y, style.poster_w, style.height()], pos));
+            }
+            let id = look::name_of("grid", self.name, item.map_or(pos as u64, |i| i.id));
+            if focused {
+                let (dx, dy) = self.went.take();
+                look::lean(p, id, dx, dy);
+            }
             cards.push(CardDraw {
                 x,
                 y,
+                id,
                 item,
                 style,
                 focused,
-                scale: self.scale(pos, focused, now),
                 poster,
+                alpha: 1.0,
                 focus_age: now - self.focus_since,
-                badge,
-                badge_new: self.badges_new,
-                hide_year: self.hide_year,
+                note: notes.get(pos).and_then(|n| n.as_deref()),
+                note_new: self.badges_new,
             });
         }
         drop(hits);
-        p.clip(MENU_W, top, view_w - MENU_W, bottom - top);
-        draw_cards(p, &cards);
-        if self.loading_more {
-            let rows = self.rows(columns) as f32;
-            let y = top + GRID_CELL_MARGIN + rows * pitch_y - scroll;
-            if y < bottom {
-                draw_spinner(p, MENU_W + (view_w - MENU_W) / 2.0, y + 16.0, 12.0);
-            }
-        }
-        p.unclip();
+        p.under(top);
+        look::draw_cards(p, &cards);
+        p.whole();
     }
 
     /// The card under a point, as last drawn.
@@ -386,7 +384,7 @@ impl CardGrid {
 
 /// Base-unit bottom of a page's content.
 pub fn bottom(view_h: f32) -> f32 {
-    view_h - GRID_BOTTOM_PAD
+    view_h
 }
 
 #[cfg(test)]

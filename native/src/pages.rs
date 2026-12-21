@@ -5,13 +5,13 @@
 //! screen hands them keys, the pointer and the answers.
 
 use crate::api::{Answer, Call, Ticket};
-use crate::browse::{GRID_PAD_X, GRID_TITLE_TOP, MENU_W, MenuId};
-use crate::browse_ui::{FILTER_FOCUS_BG, GREY, Painter, RED, WHITE, draw_spinner};
-use crate::gfx::Color;
+use crate::browse::MenuId;
+use crate::browse_ui::{Painter, WHITE, draw_spinner};
 use crate::i18n::tr;
 use crate::input::Button;
 use crate::kinopub::Item;
-use crate::text::{BOLD, MEDIUM, REGULAR};
+use crate::look;
+use crate::text::REGULAR;
 use crate::theme;
 
 pub use crate::bookmarks_page::BookmarksPage;
@@ -28,6 +28,8 @@ pub enum PageOut {
     None,
     /// The focus goes to the side menu.
     Menu,
+    /// The focus goes to the tabs at the top (Up from a page's first row).
+    Tabs,
     /// Leaves a page stacked over a card (a person's search).
     Back,
     /// Opens a title's card, with what the page knows of it.
@@ -43,115 +45,111 @@ pub enum PageOut {
     Settings,
 }
 
-/// The page's title, as the catalog's (`.category-title`); returns where
-/// the content starts below it.
-pub fn title(p: &mut Painter, view_w: f32, text: &str) -> f32 {
-    let right = crate::browse_ui::clock_left(p, view_w) - 24.0;
-    title_to(p, text, right)
+/// Top of a page's content below its title, and below tabs with a line of
+/// hints.
+pub const UNDER_TITLE: f32 = 150.0;
+pub const UNDER_TABS: f32 = 222.0;
+/// Middle of the line of hints below the tabs.
+const HINTS_MID: f32 = 164.0;
+
+/// A colour key of the remote and what it does: its number of dots, the
+/// text, and whether its choice is on.
+pub type Hint<'a> = (usize, &'a str, bool);
+
+/// A page's title with a note beside it (how many titles) and the keys'
+/// hints at the right; returns where the content starts below it.
+pub fn heading(p: &mut Painter, view_w: f32, title: &str, note: &str, hints: &[Hint]) -> f32 {
+    let right = view_w - theme::RIGHT;
+    let widths: Vec<f32> = hints.iter().map(|h| look::hint_width(p, h.1, h.2) + 40.0).collect();
+    let mut x = right - widths.iter().sum::<f32>() + if hints.is_empty() { 0.0 } else { 40.0 };
+    let room = x - theme::LEFT - 60.0;
+    for (h, w) in hints.iter().zip(widths) {
+        hint_at(p, x, 86.0, h);
+        x += w;
+    }
+    let nw = if note.is_empty() { 0.0 } else { p.measure(REGULAR, 28.0, note) + 24.0 };
+    let w = p.text_box(REGULAR, 48.0, 58.0, theme::LEFT, 54.0, title, WHITE, room - nw);
+    if !note.is_empty() {
+        // On the title's baseline.
+        p.text_box(REGULAR, 28.0, 58.0, theme::LEFT + w + 24.0, 60.0, note, theme::TEXT_2, nw + 2.0);
+    }
+    UNDER_TITLE
 }
 
-/// The title, cut before `right` (a toolbar beside it).
-pub fn title_to(p: &mut Painter, text: &str, right: f32) -> f32 {
-    let left = MENU_W + GRID_PAD_X;
-    p.text_box(BOLD, 32.0, 37.5, left, GRID_TITLE_TOP + p.top_inset, text, WHITE, right - left);
-    GRID_TITLE_TOP + p.top_inset + 37.5 + 18.0
+/// The keys' hints in a line below the tabs; returns where the content
+/// starts.
+pub fn hint_line(p: &mut Painter, hints: &[Hint]) -> f32 {
+    let mut x = theme::LEFT;
+    for h in hints {
+        x += hint_at(p, x, HINTS_MID, h) + 40.0;
+    }
+    UNDER_TABS
 }
 
-/// A message in the middle of the content (empty lists, errors).
-pub fn centred_note(p: &mut Painter, view: (f32, f32), y: f32, text: &str) {
-    let cx = MENU_W + (view.0 - MENU_W) / 2.0;
-    p.text_centred(REGULAR, 18.0, 24.0, cx, y, text, GREY);
+/// Hints that end at the right margin.
+pub fn hints_at_right(p: &mut Painter, view_w: f32, mid: f32, hints: &[Hint]) {
+    let mut x = view_w - theme::RIGHT;
+    for h in hints.iter().rev() {
+        x -= look::hint_width(p, h.1, h.2);
+        hint_at(p, x, mid, h);
+        x -= 36.0;
+    }
+}
+
+/// A hint, which a click presses too.
+fn hint_at(p: &mut Painter, x: f32, mid: f32, h: &Hint) -> f32 {
+    let w = look::hint(p, x, mid, h.0, h.1, h.2, 1.0);
+    let at = [x - 14.0, mid - 32.0, w + 28.0, 64.0];
+    HINTS_AT.with(|c| c.borrow_mut().push((at, h.0)));
+    w
+}
+
+/// The two orders of a list of titles, on the yellow and the blue key.
+pub fn sort_hints(lang: crate::i18n::Lang, sort: crate::lists::Sort) -> [Hint<'static>; 2] {
+    use crate::lists::Sort;
+    [(3, tr(lang, "byYear"), sort == Sort::Year), (4, tr(lang, "byRating"), sort == Sort::Rating)]
 }
 
 thread_local! {
     /// The «Retry» button of the page drawn last, for the pointer.
     static RETRY_AT: std::cell::Cell<Option<[f32; 4]>> = const { std::cell::Cell::new(None) };
+    /// The colour keys' hints drawn last, with their numbers of dots.
+    static HINTS_AT: std::cell::RefCell<Vec<([f32; 4], usize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// «Loading error» and a «Retry» button under it: OK or a click retries
-/// (the page's OK retries while it failed).
-pub fn retry_note(p: &mut Painter, view: (f32, f32), y: f32, focused: bool) {
+/// A list with nothing in it.
+pub fn empty_note(p: &mut Painter, text: &str) {
+    crate::browse_ui::draw_empty(p, text);
+}
+
+/// Something did not load: what to do and a «Retry» button; OK or a click
+/// retries (the page's OK retries while it failed).
+pub fn retry_note(p: &mut Painter, focused: bool) {
     let lang = p.lang;
-    centred_note(p, view, y, tr(lang, "errorLoading"));
-    let label = tr(lang, "retry");
-    let w = p.measure(MEDIUM, 18.0, label) + 48.0;
-    let (x, by, h) = (MENU_W + (view.0 - MENU_W - w) / 2.0, y + 40.0, 48.0);
-    if focused {
-        p.bordered(x, by, w, h, 6.0, 2.0, RED, FILTER_FOCUS_BG);
-    } else {
-        p.round_rect(x, by, w, h, 6.0, theme::RAISED);
+    let rect = crate::browse_ui::draw_failure(p, tr(lang, "errorLoading"), tr(lang, "loadingFailedHint"), focused);
+    RETRY_AT.with(|c| c.set(Some(rect)));
+}
+
+/// Keys while a page has nothing to focus: out of it.
+pub fn leave(b: Button) -> PageOut {
+    match b {
+        Button::Left | Button::Back => PageOut::Menu,
+        Button::Up => PageOut::Tabs,
+        _ => PageOut::None,
     }
-    p.text_centred(MEDIUM, 18.0, h, x + w / 2.0, by, label, WHITE);
-    RETRY_AT.with(|c| c.set(Some([x, by, w, h])));
+}
+
+fn over(r: &[f32; 4], x: f32, y: f32) -> bool {
+    x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]
 }
 
 fn over_retry(x: f32, y: f32) -> bool {
-    RETRY_AT.with(|c| c.get()).is_some_and(|r| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3])
+    RETRY_AT.with(|c| c.get()).is_some_and(|r| over(&r, x, y))
 }
 
-pub fn spinner(p: &mut Painter, view: (f32, f32), y: f32) {
-    draw_spinner(p, MENU_W + (view.0 - MENU_W) / 2.0, y, 20.0);
-}
-
-/// Background, text colour and dots of the remote's colour keys
-/// (.collections-hint-sort, -shuffle, -page, -top).
-pub fn key_colours(dots: usize) -> (Color, Color) {
-    match dots {
-        1 => (theme::KEY_RED, WHITE),
-        2 => (theme::KEY_GREEN, WHITE),
-        3 => (theme::KEY_YELLOW, Color::rgb(0x1a1a1a)),
-        _ => (theme::KEY_BLUE, WHITE),
-    }
-}
-
-/// A colour key's hint (.collections-hint): its dots and what it does;
-/// a white inner border when its choice is on. Returns its width.
-pub fn key_hint(p: &mut Painter, x: f32, y: f32, dots: usize, label: &str, selected: bool) -> f32 {
-    let (bg, fg) = key_colours(dots);
-    let w = p.measure(BOLD, 22.0, label) + 18.0 + 28.0 + 10.0 + 18.0;
-    let h = 48.0;
-    if selected {
-        p.bordered(x, y, w, h, 10.0, 3.0, Color([255, 255, 255, 235]), bg);
-    } else {
-        p.round_rect(x, y, w, h, 10.0, bg);
-    }
-    crate::player_ui::remote_dots(p, x + 18.0, y + 13.0, dots, fg);
-    p.text_box(BOLD, 22.0, h, x + 18.0 + 28.0 + 10.0, y, label, fg, w);
-    w
-}
-
-/// The width of a colour key's hint.
-pub fn key_hint_width(p: &mut Painter, label: &str) -> f32 {
-    p.measure(BOLD, 22.0, label) + 18.0 + 28.0 + 10.0 + 18.0
-}
-
-/// The width of the sort hints.
-pub fn sort_hints_width(p: &mut Painter) -> f32 {
-    let lang = p.lang;
-    p.measure(MEDIUM, 20.0, tr(lang, "sort"))
-        + 12.0
-        + key_hint_width(p, tr(lang, "sortYear"))
-        + 14.0
-        + key_hint_width(p, tr(lang, "sortRating"))
-}
-
-/// «Sort: [Year] [Rating]» with the yellow and blue keys (search and
-/// collections); returns its width.
-pub fn sort_hints(p: &mut Painter, x: f32, y: f32, sort: crate::lists::Sort) -> f32 {
-    let [_, rating] = sort_hints_boxes(p, x, y, sort);
-    rating[0] + rating[2] - x
-}
-
-/// The same, returning the two hints' boxes (year, rating) for the pointer.
-pub fn sort_hints_boxes(p: &mut Painter, x: f32, y: f32, sort: crate::lists::Sort) -> [[f32; 4]; 2] {
-    use crate::lists::Sort;
-    let lang = p.lang;
-    let lw = p.text_box(MEDIUM, 20.0, 48.0, x, y, tr(lang, "sort"), theme::TEXT_2, 200.0);
-    let yx = x + lw + 12.0;
-    let yw = key_hint(p, yx, y, 3, tr(lang, "sortYear"), sort == Sort::Year);
-    let rx = yx + yw + 14.0;
-    let rw = key_hint(p, rx, y, 4, tr(lang, "sortRating"), sort == Sort::Rating);
-    [[yx, y, yw, 48.0], [rx, y, rw, 48.0]]
+/// The ring that turns while a page loads, where its content will be.
+pub fn spinner(p: &mut Painter) {
+    draw_spinner(p, theme::LEFT + 40.0, 330.0, 26.0);
 }
 
 /// The pages and their data.
@@ -218,8 +216,8 @@ impl Pages {
             }
             MenuId::Collections => self.collections = CollectionsPage::default(),
             MenuId::Search => {
-                let lang = self.search.lang;
-                self.search = SearchPage::default();
+                let (lang, recent) = (self.search.lang, self.search.recent.clone());
+                self.search = SearchPage::default().with_recent(recent);
                 self.search.lang = lang;
             }
             MenuId::Settings => {
@@ -249,9 +247,26 @@ impl Pages {
         }
     }
 
-    /// A key that was held: only arrows repeat on pages.
+    /// The page shows something opened from it (a collection, a folder):
+    /// its title stands in the tabs' place.
+    pub fn inside(&self, id: MenuId) -> bool {
+        match id {
+            MenuId::Collections => self.collections.open.is_some(),
+            MenuId::Bookmarks => self.bookmarks.open.is_some(),
+            MenuId::History => self.history.inside(),
+            _ => false,
+        }
+    }
+
+    /// The colour key whose hint is under the pointer.
+    pub fn key_at(&self, x: f32, y: f32) -> Option<Button> {
+        let dots = HINTS_AT.with(|c| c.borrow().iter().find(|(r, _)| over(r, x, y)).map(|h| h.1))?;
+        Some([Button::Red, Button::Green, Button::Yellow, Button::Blue][dots.clamp(1, 4) - 1])
+    }
+
     pub fn draw(&self, id: MenuId, p: &mut Painter, view: (f32, f32), has_focus: bool) {
         RETRY_AT.with(|c| c.set(None));
+        HINTS_AT.with(|c| c.borrow_mut().clear());
         match id {
             MenuId::Watching => self.watching.draw(p, view, has_focus),
             MenuId::History => self.history.draw(p, view, has_focus),
@@ -291,6 +306,7 @@ impl Pages {
             MenuId::Collections => self.collections.wheel(notches, view, now),
             MenuId::Search => self.search.wheel(notches, view, now),
             MenuId::LiveTv => self.livetv.wheel(notches, view, now),
+            MenuId::Settings => self.settings.wheel(notches, view, self.search.lang, now),
             _ => {}
         }
     }
@@ -298,6 +314,8 @@ impl Pages {
     /// Requests the pages want sent.
     pub fn wanted(&mut self) -> Vec<(Call, Ticket)> {
         let mut out = Vec::new();
+        self.collections.want_covers();
+        self.bookmarks.want_covers();
         out.append(&mut self.watching.wanted);
         out.append(&mut self.history.wanted);
         out.append(&mut self.bookmarks.wanted);
@@ -359,8 +377,23 @@ impl Pages {
             MenuId::Collections => self.collections.moving(now),
             MenuId::Search => self.search.moving(now),
             MenuId::LiveTv => self.livetv.scroll.moving(now),
+            MenuId::Settings => self.settings.moving(now),
             _ => false,
         }
+    }
+
+    /// The tone of the poster in focus and where it stands, for the light
+    /// of the page.
+    pub fn tint(&self, id: MenuId, images: &crate::images::Images) -> Option<([u8; 3], f32)> {
+        let grid = match id {
+            MenuId::Watching => &self.watching.grid,
+            MenuId::History => self.history.focused_grid()?,
+            MenuId::Bookmarks => return self.bookmarks.tint(images),
+            MenuId::Collections => return self.collections.tint(images),
+            MenuId::Search => &self.search.grid,
+            _ => return None,
+        };
+        Some((images.tone(grid.focused()?.id)?, grid.focus_x()))
     }
 
     pub fn find_item(&self, id: u64) -> Option<&Item> {

@@ -52,17 +52,6 @@ impl Section {
         }
     }
 
-    pub fn title_key(self) -> &'static str {
-        match self {
-            Section::Movies => "categoryMovies",
-            Section::Series => "categorySeries",
-            Section::Concerts => "categoryConcerts",
-            Section::ThreeD => "category3D",
-            Section::Docs => "categoryDocs",
-            Section::TvShows => "categoryTvShows",
-        }
-    }
-
     /// Genres offered in the filter: their `type` (genreTypeMap).
     pub fn genre_kind(self) -> &'static str {
         match self {
@@ -201,7 +190,7 @@ impl FilterKind {
             FilterKind::Country => "country",
             FilterKind::Sort => "sort",
             FilterKind::Year => "year",
-            FilterKind::Quality => "quality",
+            FilterKind::Quality => "qualityShort",
             FilterKind::Kinopoisk => "filterKp",
             FilterKind::Imdb => "filterImdb",
             FilterKind::Finished => "filterFinished",

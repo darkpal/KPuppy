@@ -1,23 +1,28 @@
 //! Search (SearchScreen.tsx): words typed on the on-screen keyboard, the
 //! content type and where to look (anywhere, title, actor, director), 48
 //! results sorted by year (yellow) or rating (blue). Two letters start a
-//! search half a second after the last key, as in the web app. A search
-//! for an actor or director opens over their title's card, and Back
-//! returns to it.
+//! search half a second after the last key, as in the web app. With the
+//! focus on the results the keyboard goes away and they take the page. A
+//! search for an actor or director opens over their title's card, and Back
+//! returns to it. What was searched for lately stands beside the keyboard;
+//! it is kept on the TV only (the owner's yes, 21 December).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
 
 use crate::api::{Answer, Call, Data, Ticket};
-use crate::browse::{GRID_PAD_X, GRID_TITLE_TOP, MENU_W};
-use crate::browse_ui::{FILTER_FOCUS_BG, FILTER_LABEL, FILTER_LABEL_FOCUSED, Painter, RED, SOFT, WHITE, draw_spinner};
+use crate::browse::{FILTERS_TOP, OPTION_H, PANEL_TOP};
+use crate::browse_ui::{Painter, PanelRow, WHITE, chip, chip_width, panel, panel_first};
 use crate::cardgrid::{self, CardGrid, Key};
-use crate::gfx::Color;
-use crate::i18n::{Lang, tr};
+use crate::i18n::{self, Lang, tr, tr_with};
 use crate::icons::Icon;
 use crate::input::Button;
 use crate::keyboard::{KeyOut, Keyboard};
 use crate::lists::{ContentType, Sort, sorted};
-use crate::pages::{PageOut, centred_note};
+use crate::look::{self, alpha};
+use crate::motion::{Key as MotionKey, LAYER, mix};
+use crate::pages::{PageOut, UNDER_TABS, heading, hints_at_right, sort_hints};
 use crate::text::{MEDIUM, REGULAR};
 use crate::theme;
 
@@ -33,17 +38,61 @@ const FIELDS: [(Option<&str>, &str); 4] = [
     (Some("actor"), "searchFieldActor"),
     (Some("director"), "searchFieldDirector"),
 ];
-const HEADER_TOP: f32 = GRID_TITLE_TOP;
-const HEADER_H: f32 = 64.0;
-/// .search-filter-label.
-const FILTER_LABEL_PX: f32 = 19.0;
+/// The field for the words, the keyboard under it and the results below.
+const FIELD: [f32; 4] = [theme::LEFT, 56.0, 1024.0, 84.0];
+const KEYBOARD_TOP: f32 = 172.0;
+const FOUND_TOP: f32 = 584.0;
+const RESULTS_TOP: f32 = FOUND_TOP + 58.0;
+/// The list of recent searches at the keyboard's right.
+const RECENT_X: f32 = 1248.0;
+const RECENT_TOP: f32 = 176.0;
+const RECENT_STEP: f32 = 64.0;
+/// Searches kept.
+const RECENT_MAX: usize = 5;
 
-/// A filter button's width: its label and value, as .search-filter-button
-/// (content-sized, at least 180 px).
-fn filter_width(p: &mut Painter, label: &str, value: &str) -> f32 {
-    let lw = p.measure(REGULAR, FILTER_LABEL_PX, &format!("{label}:"));
-    let vw = p.measure(MEDIUM, 21.0, value);
-    (18.0 + lw + 8.0 + vw + 12.0 + 16.0 + 18.0).ceil().max(180.0)
+/// What was searched for lately, newest first, in the app's folder on this
+/// TV. It is never sent or logged.
+#[derive(Debug, Default)]
+pub struct Recent {
+    pub words: Vec<String>,
+    dir: Option<PathBuf>,
+}
+
+impl Recent {
+    const FILE: &'static str = "searches.json";
+
+    pub fn load(dir: Option<PathBuf>) -> Recent {
+        let text = dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(Self::FILE)).ok());
+        let mut words: Vec<String> = text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        words.truncate(RECENT_MAX);
+        Recent { words, dir }
+    }
+
+    pub fn add(&mut self, word: &str) {
+        let word = word.trim();
+        if word.chars().count() < 2 {
+            return;
+        }
+        self.words.retain(|w| w.to_lowercase() != word.to_lowercase());
+        self.words.insert(0, word.to_owned());
+        self.words.truncate(RECENT_MAX);
+        self.save();
+    }
+
+    pub fn clear(&mut self) {
+        self.words.clear();
+        self.save();
+    }
+
+    fn save(&self) {
+        let Some(dir) = &self.dir else { return };
+        let path = dir.join(Self::FILE);
+        let _ = if self.words.is_empty() {
+            std::fs::remove_file(path)
+        } else {
+            std::fs::write(path, serde_json::to_string(&self.words).unwrap_or_default())
+        };
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,8 +101,12 @@ pub enum Area {
     Query,
     Type,
     Field,
+    /// «New search», beside the filters while the results have the page.
+    Again,
     Results,
     Retry,
+    /// A recent search; after the last one, «Clear the list».
+    Recent(usize),
 }
 
 pub struct SearchPage {
@@ -67,6 +120,9 @@ pub struct SearchPage {
     pub dropdown: Option<usize>,
     pub grid: CardGrid,
     pub sort: Sort,
+    /// The results have the whole page, the keyboard is away.
+    pub wide: bool,
+    pub recent: Rc<RefCell<Recent>>,
     pub searching: bool,
     pub failed: bool,
     pub searched: bool,
@@ -80,16 +136,17 @@ pub struct SearchPage {
     pub lang: Lang,
     pub wanted: Vec<(Call, Ticket)>,
     types_requested: bool,
-    /// Layout as last drawn: results top, filter buttons, keyboard origin.
+    /// Layout as last drawn: results top, the filters and «New search»,
+    /// recent searches, «Retry».
     results_top: Cell<f32>,
-    buttons: Cell<[[f32; 4]; 2]>,
-    /// The sort hints (year, rating), for the pointer.
-    hints: Cell<[[f32; 4]; 2]>,
-    /// A click on a sort hint, done by the OK that follows it.
-    clicked_sort: Option<Sort>,
-    keyboard_at: Cell<(f32, f32)>,
-    /// The open list's options as drawn.
-    options: std::cell::RefCell<Vec<[f32; 4]>>,
+    buttons: Cell<[[f32; 4]; 3]>,
+    recents: RefCell<Vec<[f32; 4]>>,
+    retry: Cell<Option<[f32; 4]>>,
+    /// The first line shown of the open list, and its box.
+    first: usize,
+    options: Cell<Option<[f32; 4]>>,
+    /// The list shown last (of types, else of fields), while it goes out.
+    closing: Cell<Option<(bool, usize)>>,
 }
 
 impl Default for SearchPage {
@@ -104,6 +161,8 @@ impl Default for SearchPage {
             dropdown: None,
             grid: CardGrid::idle(),
             sort: Sort::Default,
+            wide: false,
+            recent: Rc::default(),
             searching: false,
             failed: false,
             searched: false,
@@ -114,12 +173,13 @@ impl Default for SearchPage {
             lang: Lang::default(),
             wanted: Vec::new(),
             types_requested: false,
-            results_top: Cell::new(300.0),
-            buttons: Cell::new([[0.0; 4]; 2]),
-            hints: Cell::new([[0.0; 4]; 2]),
-            clicked_sort: None,
-            keyboard_at: Cell::new((0.0, 0.0)),
-            options: std::cell::RefCell::new(Vec::new()),
+            results_top: Cell::new(RESULTS_TOP),
+            buttons: Cell::new([[0.0; 4]; 3]),
+            recents: RefCell::default(),
+            retry: Cell::new(None),
+            first: 0,
+            options: Cell::new(None),
+            closing: Cell::new(None),
         }
     }
 }
@@ -132,9 +192,16 @@ impl SearchPage {
         s.query = name.to_owned();
         s.field = Some(field);
         s.area = Area::Results;
+        s.wide = true;
         s.due = Some(0.0);
         s.opened(0.0);
         s
+    }
+
+    /// The page with the recent searches kept for it.
+    pub fn with_recent(mut self, recent: std::rc::Rc<std::cell::RefCell<Recent>>) -> SearchPage {
+        self.recent = recent;
+        self
     }
 
     pub fn opened(&mut self, _now: f64) {
@@ -206,7 +273,8 @@ impl SearchPage {
                         self.grid.focus(keep.min(self.grid.len().saturating_sub(1)), now);
                         self.searched = true;
                         if self.area == Area::Retry {
-                            self.area = if self.grid.is_empty() { Area::Query } else { Area::Results };
+                            let back = if self.wide { Area::Again } else { Area::Query };
+                            self.area = if self.grid.is_empty() { back } else { Area::Results };
                         }
                     }
                     _ => self.failed = true,
@@ -236,23 +304,51 @@ impl SearchPage {
         if self.over_card { PageOut::Back } else { PageOut::Menu }
     }
 
-    pub fn press(&mut self, b: Button, view: (f32, f32), now: f64) -> PageOut {
-        if b == Button::Ok
-            && let Some(sort) = self.clicked_sort.take()
-        {
-            self.set_sort(sort, now);
-            return PageOut::None;
+    /// The focus goes to the results, which take the page.
+    fn to_results(&mut self, now: f64) {
+        self.area = Area::Results;
+        self.wide = true;
+        self.grid.focus(0, now);
+        self.grid.touch(now);
+        self.grid.scroll.snap(0.0);
+        if !self.over_card && !self.grid.is_empty() {
+            self.recent.borrow_mut().add(&self.query);
         }
+    }
+
+    /// Back to the keyboard.
+    fn to_query(&mut self) {
+        self.area = Area::Query;
+        self.wide = false;
+        self.grid.scroll.snap(0.0);
+    }
+
+    /// Searches again for a recent search's words.
+    fn repeat(&mut self, words: String, now: f64) {
+        self.keyboard.text = words.clone();
+        self.query = words.clone();
+        self.recent.borrow_mut().add(&words);
+        self.grid.set(Vec::new(), Vec::new());
+        self.changed(now, false);
+        self.area = Area::Results;
+        self.wide = true;
+        self.searching = true;
+    }
+
+    pub fn press(&mut self, b: Button, view: (f32, f32), now: f64) -> PageOut {
         if matches!(b, Button::Yellow | Button::Blue) && self.dropdown.is_none() && self.area != Area::Retry {
             self.set_sort(if b == Button::Yellow { Sort::Year } else { Sort::Rating }, now);
             return PageOut::None;
         }
         if let Some(focus) = self.dropdown {
             let count = if self.area == Area::Type { self.type_options().len() } else { FIELDS.len() };
-            match b {
-                Button::Up => self.dropdown = Some(focus.saturating_sub(1)),
-                Button::Down => self.dropdown = Some((focus + 1).min(count - 1)),
-                Button::Back => self.dropdown = None,
+            let to = match b {
+                Button::Up => focus.saturating_sub(1),
+                Button::Down => (focus + 1).min(count - 1),
+                Button::Back | Button::Left => {
+                    self.dropdown = None;
+                    return PageOut::None;
+                }
                 Button::Ok => {
                     if self.area == Area::Type {
                         self.kind = self.type_options().get(focus).and_then(|o| o.0.clone());
@@ -261,9 +357,12 @@ impl SearchPage {
                     }
                     self.dropdown = None;
                     self.changed(now, false);
+                    return PageOut::None;
                 }
-                _ => {}
-            }
+                _ => focus,
+            };
+            self.first = panel_first(view.1, to, count, self.first);
+            self.dropdown = Some(to);
             return PageOut::None;
         }
         match self.area {
@@ -280,43 +379,68 @@ impl SearchPage {
                         if self.failed {
                             self.area = Area::Retry;
                         } else if !self.grid.is_empty() {
-                            self.area = Area::Results;
-                            self.grid.focus(0, now);
-                            self.grid.touch(now);
-                            self.grid.scroll.snap(0.0);
+                            self.to_results(now);
                         }
                     }
                     KeyOut::Up => self.area = Area::Type,
                     KeyOut::Left => return PageOut::Menu,
+                    KeyOut::Right if !self.recent.borrow().words.is_empty() => self.area = Area::Recent(0),
                     KeyOut::System => {
                         // The TV's keyboard ends with Enter, which comes here
                         // as OK: on «Done» it leaves for the results.
                         self.system_keyboard = true;
                         self.keyboard.focus_done();
                     }
-                    KeyOut::None => {}
+                    KeyOut::None | KeyOut::Right => {}
                 }
             }
-            Area::Type | Area::Field => match b {
+            Area::Recent(i) => {
+                let count = self.recent.borrow().words.len();
+                match b {
+                    Button::Back | Button::Left => self.area = Area::Query,
+                    Button::Up if i == 0 => self.area = Area::Field,
+                    Button::Up => self.area = Area::Recent(i - 1),
+                    Button::Down if i < count => self.area = Area::Recent(i + 1),
+                    Button::Down if !self.grid.is_empty() => self.to_results(now),
+                    Button::Ok if i < count => {
+                        let words = self.recent.borrow().words[i].clone();
+                        self.repeat(words, now);
+                    }
+                    Button::Ok => {
+                        self.recent.borrow_mut().clear();
+                        self.area = Area::Query;
+                    }
+                    _ => {}
+                }
+            }
+            Area::Type | Area::Field | Area::Again => match b {
+                Button::Back if self.wide && !self.over_card => self.to_query(),
                 Button::Back => return self.back(),
                 Button::Left if self.area == Area::Type => return PageOut::Menu,
-                Button::Left => self.area = Area::Type,
-                Button::Right => self.area = Area::Field,
-                Button::Down => self.area = Area::Query,
+                Button::Left if self.area == Area::Field => self.area = Area::Type,
+                Button::Left => self.area = Area::Field,
+                Button::Right if self.area == Area::Type => self.area = Area::Field,
+                Button::Right if self.wide => self.area = Area::Again,
+                Button::Down if self.wide && self.failed => self.area = Area::Retry,
+                Button::Down if self.wide && !self.grid.is_empty() => self.area = Area::Results,
+                Button::Down if !self.wide => self.area = Area::Query,
+                Button::Ok if self.area == Area::Again => self.to_query(),
                 Button::Ok => {
-                    let current = if self.area == Area::Type {
-                        self.type_options().iter().position(|o| o.0 == self.kind).unwrap_or(0)
+                    let (current, count) = if self.area == Area::Type {
+                        let options = self.type_options();
+                        (options.iter().position(|o| o.0 == self.kind).unwrap_or(0), options.len())
                     } else {
-                        FIELDS.iter().position(|f| f.0 == self.field).unwrap_or(0)
+                        (FIELDS.iter().position(|f| f.0 == self.field).unwrap_or(0), FIELDS.len())
                     };
+                    self.first = panel_first(view.1, current, count, current.saturating_sub(4));
                     self.dropdown = Some(current);
                 }
                 _ => {}
             },
             Area::Retry => match b {
-                Button::Back => self.area = Area::Query,
-                Button::Up => self.area = Area::Query,
-                Button::Down if !self.grid.is_empty() => self.area = Area::Results,
+                Button::Back | Button::Up if self.wide => self.area = Area::Type,
+                Button::Back | Button::Up => self.area = Area::Query,
+                Button::Down if !self.grid.is_empty() => self.to_results(now),
                 Button::Ok => self.search(),
                 _ => {}
             },
@@ -325,15 +449,15 @@ impl SearchPage {
                     if self.over_card {
                         return PageOut::Back;
                     }
-                    self.area = Area::Query;
+                    self.to_query();
                     return PageOut::None;
                 }
                 let (columns, style) = cardgrid::layout(view.0, false);
-                let view_h = cardgrid::bottom(view.1) - self.results_top.get();
+                let view_h = cardgrid::bottom(view.1) - UNDER_TABS;
                 let rows = (view_h / style.height()).round().max(1.0) as usize;
                 match self.grid.press(b, columns, rows, now) {
                     Key::LeftEdge => return PageOut::Menu,
-                    Key::TopEdge => self.area = if self.failed { Area::Retry } else { Area::Query },
+                    Key::TopEdge => self.area = if self.failed { Area::Retry } else { Area::Type },
                     Key::Open(i) => return PageOut::Open(Box::new(self.grid.items[i].clone())),
                     _ => {}
                 }
@@ -361,193 +485,254 @@ impl SearchPage {
     }
 
     pub fn pointer(&mut self, x: f32, y: f32, now: f64) -> bool {
-        let inside = |r: [f32; 4]| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
+        let inside = |r: &[f32; 4]| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
         if self.dropdown.is_some() {
             // An option of the open list takes the highlight; a click
             // chooses it.
-            let hit = self.options.borrow().iter().position(|r| inside(*r));
-            if let Some(i) = hit {
+            let Some(r) = self.options.get().filter(|r| inside(r)) else { return false };
+            let i = self.first + ((y - r[1]) / OPTION_H) as usize;
+            let hit = i < (r[3] / OPTION_H).round() as usize;
+            if hit {
                 self.dropdown = Some(i);
             }
-            return hit.is_some();
+            return hit;
         }
-        self.clicked_sort = None;
-        let [year, rating] = self.hints.get();
-        if !self.grid.is_empty() && (inside(year) || inside(rating)) {
-            self.clicked_sort = Some(if inside(year) { Sort::Year } else { Sort::Rating });
+        for (r, area) in self.buttons.get().iter().zip([Area::Type, Area::Field, Area::Again]) {
+            if inside(r) {
+                self.area = area;
+                return true;
+            }
+        }
+        if self.retry.get().is_some_and(|r| inside(&r)) {
+            self.area = Area::Retry;
             return true;
         }
-        let [type_box, field_box] = self.buttons.get();
-        if inside(type_box) {
-            self.area = Area::Type;
-            return true;
+        if !self.wide {
+            if self.keyboard.point(x, y, (theme::LEFT, KEYBOARD_TOP)) {
+                self.area = Area::Query;
+                return true;
+            }
+            let hit = self.recents.borrow().iter().position(inside);
+            if let Some(i) = hit {
+                self.area = Area::Recent(i);
+                return true;
+            }
         }
-        if inside(field_box) {
-            self.area = Area::Field;
-            return true;
-        }
-        if self.area == Area::Query && self.keyboard.point(x, y, self.keyboard_at.get()) {
-            return true;
-        }
-        // Cards under the pointer take the focus, but not while typing:
-        // results come in under the pointer (the web app keeps the IME).
-        if self.area != Area::Query
+        // Cards under the pointer take the focus once the results have the
+        // page: while typing they come in under the pointer.
+        if self.wide
             && let Some(pos) = self.grid.hit(x, y)
         {
             self.area = Area::Results;
             self.grid.focus(pos, now);
             return true;
         }
+        // A click on them below the keyboard brings them up.
+        if !self.wide && !self.grid.is_empty() && y >= FOUND_TOP {
+            self.keyboard.focus_done();
+            self.area = Area::Query;
+            return true;
+        }
         false
     }
 
     pub fn wheel(&mut self, notches: i32, view: (f32, f32), now: f64) {
-        let view_h = cardgrid::bottom(view.1) - self.results_top.get();
-        self.grid.wheel(notches, view.0, view_h, now);
+        if self.dropdown.is_none() && self.wide {
+            self.grid.wheel(notches, view.0, cardgrid::bottom(view.1) - UNDER_TABS, now);
+        }
+    }
+
+    /// The names of the type and the place looked in.
+    fn filter_names(&self, lang: Lang) -> [String; 2] {
+        let kind = self.kind.as_ref().and_then(|k| self.types.iter().find(|t| &t.id == k));
+        let kind = kind.map_or_else(|| tr(lang, "allTypes").to_owned(), |t| t.title.clone());
+        let field = FIELDS.iter().find(|f| f.0 == self.field).map_or("searchFieldAny", |f| f.1);
+        [kind, tr(lang, field).to_owned()]
     }
 
     pub fn draw(&self, p: &mut Painter, view: (f32, f32), has_focus: bool) {
         let lang = p.lang;
         let now = p.now;
-        let left = MENU_W + GRID_PAD_X;
-        let y0 = HEADER_TOP + p.top_inset;
-        // The search icon, the query, the type and the field.
-        p.icon(Icon::Search, left, y0 + (HEADER_H - 28.0) / 2.0, 28.0, theme::TEXT_3);
-        let type_name = self
-            .kind
-            .as_ref()
-            .and_then(|k| self.types.iter().find(|t| &t.id == k))
-            .map_or_else(|| tr(lang, "allTypes").to_owned(), |t| t.title.clone());
-        let field_name = tr(lang, FIELDS.iter().find(|f| f.0 == self.field).map_or("searchFieldAny", |f| f.1));
-        let filters =
-            [(tr(lang, "type"), type_name.as_str(), Area::Type), (tr(lang, "searchField"), field_name, Area::Field)];
-        // One row as .search-header: the query takes what the filters, the
-        // sort (with results) and the clock in the corner leave.
-        let widths = filters.map(|(label, value, _)| filter_width(p, label, value));
-        let sort_w = if self.grid.is_empty() { 0.0 } else { 24.0 + crate::pages::sort_hints_width(p) };
-        let qx = left + 28.0 + 20.0;
-        let right = crate::browse_ui::clock_left(p, view.0) - 24.0;
-        let qw = (right - (widths[0] + 20.0 + widths[1]) - sort_w - 24.0 - qx).max(260.0);
-        let query_focus = has_focus && self.area == Area::Query;
-        if query_focus {
-            p.bordered(qx, y0, qw, HEADER_H, 6.0, 2.0, RED, theme::RAISED_HI);
-        } else {
-            p.round_rect(qx, y0, qw, HEADER_H, 6.0, theme::RAISED);
+        // From typing (0) to the results (1): the keyboard goes up and out,
+        // the results come up in its place.
+        let t = p.motion.to(MotionKey("search", 0, 0), if self.wide { 1.0 } else { 0.0 }, LAYER);
+        let v = t.clamp(0.0, 1.0);
+        let base = p.gfx.alpha;
+        let has_focus = has_focus && self.dropdown.is_none();
+        let names = self.filter_names(lang);
+        let mut buttons = [[0.0; 4]; 3];
+        self.retry.set(None);
+        let n = self.grid.len() as u64;
+        let found = if self.searched || n > 0 { i18n::counted(n, i18n::Counted::Films, lang) } else { String::new() };
+        if v > 0.01 {
+            p.gfx.alpha = base * v;
+            let note = match self.field {
+                Some("actor") | Some("director") if !found.is_empty() => format!("{}, {found}", names[1]),
+                _ => found.clone(),
+            };
+            heading(p, view.0, self.query.trim(), &note, &[]);
+            if self.wide {
+                let mut x = theme::LEFT;
+                let again = tr(lang, "newSearch");
+                let chips = [
+                    (Some(Icon::ChevronDown), names[0].as_str(), self.kind.is_some(), Area::Type),
+                    (Some(Icon::ChevronDown), names[1].as_str(), self.field.is_some(), Area::Field),
+                    (Some(Icon::Search), again, false, Area::Again),
+                ];
+                for (i, (icon, text, on, area)) in chips.into_iter().enumerate() {
+                    let id = look::name_of("search-chip", i as u64, 0);
+                    let w = chip(p, id, x, FILTERS_TOP, icon, text, on, has_focus && self.area == area);
+                    buttons[i] = [x, FILTERS_TOP, w, crate::browse::CHIP_H];
+                    x += w + crate::browse::CHIP_GAP;
+                }
+                if !self.grid.is_empty() {
+                    hints_at_right(p, view.0, FILTERS_TOP + crate::browse::CHIP_H / 2.0, &sort_hints(lang, self.sort));
+                }
+            }
         }
-        let mut tx = qx + 24.0;
-        let badge = match self.field {
-            Some("actor") => Some("A"),
-            Some("director") => Some("D"),
-            Some("title") => Some("Aa"),
-            _ => None,
-        };
-        if let Some(b) = badge {
-            tx += p.text_box(REGULAR, 16.0, HEADER_H, tx, y0, b, theme::TEXT_2, 40.0) + 12.0;
+        if v < 0.99 {
+            p.gfx.alpha = base * (1.0 - v * 2.0).clamp(0.0, 1.0);
+            let shift = p.gfx.shift_y;
+            p.gfx.shift_y = shift - p.px(90.0 * t);
+            self.draw_typing(p, view, has_focus && !self.wide, &names, &mut buttons);
+            p.gfx.shift_y = shift;
         }
-        let loading_w = if self.searching && !self.grid.is_empty() {
-            let t = tr(lang, "loading");
-            let w = p.measure(REGULAR, 18.0, t);
-            p.text_box(REGULAR, 18.0, HEADER_H, qx + qw - 20.0 - w, y0, t, SOFT, w + 2.0);
-            w + 24.0
-        } else {
-            0.0
-        };
-        let room = qx + qw - 24.0 - loading_w - tx;
+        p.gfx.alpha = base;
+        self.buttons.set(buttons);
+        let top = mix(RESULTS_TOP, UNDER_TABS, t);
+        self.results_top.set(top);
+        let found_y = mix(FOUND_TOP, UNDER_TABS - 90.0, t);
+        if self.failed {
+            let y = if self.wide { 330.0 } else { FOUND_TOP };
+            p.text_box(REGULAR, 32.0, 76.0, theme::LEFT, y, tr(lang, "errorLoading"), theme::TEXT_BODY, 700.0);
+            let w = p.measure(REGULAR, 32.0, tr(lang, "errorLoading"));
+            let label = look::Label::new(tr(lang, "retry")).size(28.0);
+            let rect = [theme::LEFT + w + 32.0, y, label.width(p), 76.0];
+            let on = has_focus && self.area == Area::Retry;
+            look::button(p, look::name_of("retry", 1, 0), rect, &label, look::Kind::Plain, on, false, 1.0);
+            self.retry.set(Some(rect));
+        } else if self.searching && self.grid.is_empty() {
+            look::waiting(p, theme::LEFT + 26.0, top + 26.0, 22.0, theme::TEXT_2);
+        } else if self.searched && self.grid.is_empty() {
+            p.text_box(REGULAR, 32.0, 44.0, theme::LEFT, top, tr(lang, "searchNoResults"), theme::TEXT_2, 1500.0);
+        } else if !self.grid.is_empty() {
+            if v < 0.99 {
+                let text = tr_with(lang, "foundTitles", &[("n", &n.to_string())]);
+                let c = alpha(theme::TEXT_BODY, (1.0 - v * 2.0).clamp(0.0, 1.0));
+                p.text_box(MEDIUM, 32.0, 40.0, theme::LEFT, found_y, &text, c, 900.0);
+            }
+            let focus = has_focus && self.area == Area::Results;
+            self.grid.draw(p, view.0, top, view.1, self.grid.scroll.value(now).round(), focus, None, now);
+        }
+        self.draw_list(p, view);
+    }
+
+    /// The words, the filters, the keyboard and the recent searches.
+    fn draw_typing(
+        &self,
+        p: &mut Painter,
+        view: (f32, f32),
+        has_focus: bool,
+        names: &[String; 2],
+        buttons: &mut [[f32; 4]; 3],
+    ) {
+        let lang = p.lang;
+        let [x, y, w, h] = FIELD;
+        p.round_rect(x, y, w, h, theme::BUTTON_RADIUS, theme::CHIP);
+        p.icon(Icon::Search, x + 26.0, y + 22.0, 40.0, theme::TEXT_2);
+        let tx = x + 86.0;
+        let room = w - 86.0 - 80.0;
+        let mut caret = tx;
         if self.query.is_empty() {
-            p.text_box(MEDIUM, 28.0, HEADER_H, tx, y0, tr(lang, "searchPlaceholder"), theme::TEXT_3, room);
+            p.text_box(REGULAR, 34.0, h, tx + 10.0, y, tr(lang, "searchPlaceholder"), theme::TEXT_3, room);
         } else {
             // The end of a long query stays in view.
-            let shown = tail_fit(p, &self.query, room - 16.0);
-            let w = p.text_box(MEDIUM, 28.0, HEADER_H, tx, y0, &shown, WHITE, room);
-            if query_focus && (now * 2.0) as i64 % 2 == 0 {
-                p.rect(tx + w + 2.0, y0 + 14.0, 2.0, HEADER_H - 28.0, WHITE);
+            let shown = tail_fit(p, &self.query, room);
+            caret += p.text_box(MEDIUM, 40.0, h, tx, y, &shown, WHITE, room + 20.0) + 6.0;
+        }
+        if self.searching {
+            look::waiting(p, x + w - 44.0, y + h / 2.0, 16.0, theme::TEXT_2);
+        }
+        if has_focus && self.area == Area::Query {
+            // The caret breathes instead of blinking.
+            let a = (p.now * 5.2).sin() as f32 * 0.4 + 0.6;
+            p.rect(caret, y + 19.0, 4.0, 46.0, alpha(theme::ACCENT, a));
+        }
+        if !self.wide {
+            let mut cx = x + w + 32.0;
+            let sets = [self.kind.is_some(), self.field.is_some()];
+            // Under one another where a line is too short for both.
+            let line: f32 = names.iter().zip(sets).map(|(n, on)| chip_width(p, Some(Icon::ChevronDown), n, on)).sum();
+            let stacked = cx + line + 14.0 > view.0 - 40.0;
+            for (i, area) in [Area::Type, Area::Field].into_iter().enumerate() {
+                let cy = if stacked { 44.0 + i as f32 * 64.0 } else { 70.0 };
+                let id = look::name_of("search-chip", i as u64, 0);
+                let on = has_focus && self.area == area;
+                let cw = chip(p, id, cx, cy, Some(Icon::ChevronDown), &names[i], sets[i], on);
+                buttons[i] = [cx, cy, cw, crate::browse::CHIP_H];
+                if !stacked {
+                    cx += cw + crate::browse::CHIP_GAP;
+                }
             }
         }
-        if query_focus && self.query.is_empty() && (now * 2.0) as i64 % 2 == 0 {
-            p.rect(tx, y0 + 14.0, 2.0, HEADER_H - 28.0, WHITE);
-        }
-        let mut bx = qx + qw + 24.0;
-        let mut boxes = [[0.0; 4]; 2];
-        for (i, (label, value, area)) in filters.into_iter().enumerate() {
-            let focused = has_focus && self.area == area;
-            let w = widths[i];
-            if focused {
-                p.bordered(bx, y0, w, HEADER_H, 6.0, 2.0, RED, FILTER_FOCUS_BG);
-            } else {
-                p.round_rect(bx, y0, w, HEADER_H, 6.0, theme::RAISED);
+        self.keyboard.draw(p, x, KEYBOARD_TOP, has_focus && self.area == Area::Query, lang);
+        let recent = self.recent.borrow();
+        let mut boxes = Vec::new();
+        if !recent.words.is_empty() && !self.over_card {
+            let room = view.0 - theme::RIGHT - RECENT_X;
+            p.text_box(MEDIUM, 32.0, 40.0, RECENT_X, RECENT_TOP, tr(lang, "recentSearches"), theme::TEXT_BODY, room);
+            let rows = recent.words.iter().map(String::as_str).chain([tr(lang, "clearRecent")]);
+            for (i, word) in rows.enumerate() {
+                let last = i == recent.words.len();
+                let ry = RECENT_TOP + 52.0 + i as f32 * RECENT_STEP;
+                let on = has_focus && self.area == Area::Recent(i);
+                let id = look::name_of("recent", i as u64, 0);
+                let held = look::held(p, id, on).clamp(0.0, 1.0);
+                let sign = if last { 0.0 } else { 48.0 };
+                let (size, color) = if last { (26.0, theme::TEXT_2) } else { (30.0, WHITE) };
+                let tw = p.measure(REGULAR, size, word).min(room - sign);
+                let rect = [RECENT_X - 18.0, ry + 4.0, tw + sign + 36.0, RECENT_STEP - 8.0];
+                p.round_rect(rect[0], rect[1], rect[2], rect[3], 10.0, alpha(theme::RAISED_HI, held));
+                if !last {
+                    p.icon(Icon::Clock, RECENT_X, ry + (RECENT_STEP - 30.0) / 2.0, 30.0, theme::TEXT_3);
+                }
+                p.text_box(REGULAR, size, RECENT_STEP, RECENT_X + sign, ry, word, color, room - sign);
+                if on {
+                    look::focus_button(p, id, rect, 10.0);
+                }
+                boxes.push([RECENT_X - 18.0, ry, room + 18.0, RECENT_STEP]);
             }
-            let lw = p.text_box(
-                REGULAR,
-                FILTER_LABEL_PX,
-                HEADER_H,
-                bx + 18.0,
-                y0,
-                &format!("{label}:"),
-                if focused { FILTER_LABEL_FOCUSED } else { FILTER_LABEL },
-                160.0,
-            );
-            p.text_box(MEDIUM, 21.0, HEADER_H, bx + 18.0 + lw + 8.0, y0, value, WHITE, w - lw - 70.0);
-            let open = self.dropdown.is_some() && self.area == area;
-            let arrow = if focused { RED } else { theme::TEXT_3 };
-            p.icon(if open { Icon::TriangleUp } else { Icon::TriangleDown }, bx + w - 34.0, y0 + 22.0, 16.0, arrow);
-            boxes[i] = [bx, y0, w, HEADER_H];
-            bx += w + 20.0;
         }
-        self.buttons.set(boxes);
-        // The sort hints end the row when there are results (.search-sort).
-        if !self.grid.is_empty() {
-            let sx = bx - 20.0 + 24.0;
-            let hy = y0 + (HEADER_H - 48.0) / 2.0;
-            self.hints.set(crate::pages::sort_hints_boxes(p, sx, hy, self.sort));
-        } else {
-            self.hints.set([[0.0; 4]; 2]);
-        }
-        let mut y = y0 + HEADER_H + 24.0;
-        if self.failed {
-            let lw = p.text_box(REGULAR, 18.0, 48.0, qx, y, tr(lang, "errorLoading"), SOFT, 400.0);
-            let label = tr(lang, "retry");
-            let rw = p.measure(MEDIUM, 18.0, label) + 36.0;
-            let focused = has_focus && self.area == Area::Retry;
-            if focused {
-                p.bordered(qx + lw + 20.0, y, rw, 48.0, 6.0, 2.0, RED, FILTER_FOCUS_BG);
-            } else {
-                p.round_rect(qx + lw + 20.0, y, rw, 48.0, 6.0, theme::RAISED);
-            }
-            p.text_centred(MEDIUM, 18.0, 48.0, qx + lw + 20.0 + rw / 2.0, y, label, WHITE);
-            y += 48.0 + 16.0;
-        }
-        // The keyboard while the query has the focus.
-        if self.area == Area::Query {
-            self.keyboard_at.set((qx, y));
-            self.keyboard.draw(p, qx, y, has_focus, lang);
-            y += crate::keyboard::Keyboard::size().1 + 24.0;
-        }
-        self.results_top.set(y);
-        let bottom = cardgrid::bottom(view.1);
-        if self.searching && self.grid.is_empty() {
-            draw_spinner(p, MENU_W + (view.0 - MENU_W) / 2.0, (y + bottom) / 2.0, 20.0);
-        } else if !self.searching && !self.failed && self.searched && self.grid.is_empty() {
-            centred_note(p, view, y + 60.0, tr(lang, "searchNoResults"));
-        } else if !self.searched && !self.searching && self.query.trim().chars().count() < 2 && self.area != Area::Query
-        {
-            centred_note(p, view, y + 60.0, tr(lang, "searchHint"));
-        } else if !self.grid.is_empty() && y < bottom {
-            let focus = has_focus && self.area == Area::Results;
-            self.grid.draw(p, view.0, y, bottom, self.grid.scroll.value(now).round(), focus, None, now);
-        }
+        *self.recents.borrow_mut() = boxes;
+    }
+
+    /// The list of types or of places to look in: a panel at the right.
+    fn draw_list(&self, p: &mut Painter, view: (f32, f32)) {
+        let lang = p.lang;
+        let open = self.dropdown.is_some();
         if let Some(focus) = self.dropdown {
-            let options: Vec<String> = if self.area == Area::Type {
-                self.type_options().into_iter().map(|o| o.1).collect()
-            } else {
-                FIELDS.iter().map(|f| tr(lang, f.1).to_owned()).collect()
-            };
-            let selected = if self.area == Area::Type {
-                self.type_options().iter().position(|o| o.0 == self.kind)
-            } else {
-                FIELDS.iter().position(|f| f.0 == self.field)
-            };
-            let b = if self.area == Area::Type { boxes[0] } else { boxes[1] };
-            *self.options.borrow_mut() = draw_list(p, b[0], b[1] + b[3] + 4.0, b[2], &options, focus, selected, view.1);
+            self.closing.set(Some((self.area == Area::Type, focus)));
+        } else {
+            self.options.set(None);
+        }
+        let v = p.motion.to(MotionKey("search", 1, 0), if open { 1.0 } else { 0.0 }, LAYER);
+        let Some((types, focus)) = self.closing.get().filter(|_| v > 0.004) else { return };
+        let (title, options, chosen) = if types {
+            let options = self.type_options();
+            let chosen = options.iter().position(|o| o.0 == self.kind);
+            (tr(lang, "type"), options.into_iter().map(|o| o.1).collect::<Vec<_>>(), chosen)
+        } else {
+            let options = FIELDS.iter().map(|f| tr(lang, f.1).to_owned()).collect();
+            (tr(lang, "searchField"), options, FIELDS.iter().position(|f| f.0 == self.field))
+        };
+        let rows: Vec<PanelRow> = options
+            .iter()
+            .enumerate()
+            .map(|(i, text)| PanelRow { text, right: "", current: chosen == Some(i), icon: None })
+            .collect();
+        let list = panel(p, view, v, title, &rows, focus, self.first, open);
+        if open {
+            self.options.set(Some([list[0], PANEL_TOP, list[2], rows.len() as f32 * OPTION_H]));
         }
     }
 
@@ -559,6 +744,8 @@ impl SearchPage {
             Area::Field => "field",
             Area::Results => "results",
             Area::Retry => "retry",
+            Area::Again => "again",
+            Area::Recent(_) => "recent",
         };
         format!(
             "{{\"role\":\"search\",\"area\":\"{area}\",\"keyboard\":\"{}\",\"layout\":\"{}\",\"query_chars\":{},\"field\":\"{}\",\"type_set\":{},\"types\":{},\"dropdown\":{},\"searching\":{},\"searched\":{},\"failed\":{},\"sort\":\"{:?}\",\"over_card\":{},\"grid\":{}}}",
@@ -581,65 +768,17 @@ impl SearchPage {
 
 /// The end of `text` that fits `max_w` (the caret end of a long query).
 fn tail_fit(p: &mut Painter, text: &str, max_w: f32) -> String {
-    if p.measure(MEDIUM, 28.0, text) <= max_w {
+    if p.measure(MEDIUM, 40.0, text) <= max_w {
         return text.to_owned();
     }
     let chars: Vec<char> = text.chars().collect();
     for start in 1..chars.len() {
         let s: String = std::iter::once('…').chain(chars[start..].iter().copied()).collect();
-        if p.measure(MEDIUM, 28.0, &s) <= max_w {
+        if p.measure(MEDIUM, 40.0, &s) <= max_w {
             return s;
         }
     }
     String::new()
-}
-
-/// A filter's list under its button (.search-filter-dropdown): as wide as
-/// the button, long names on two lines, at most 360 high and scrolled to
-/// the highlighted option; the chosen one in pink.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_list(
-    p: &mut Painter,
-    x: f32,
-    y: f32,
-    w: f32,
-    options: &[String],
-    focus: usize,
-    selected: Option<usize>,
-    view_h: f32,
-) -> Vec<[f32; 4]> {
-    const LINE: f32 = 23.5;
-    let lines: Vec<Vec<String>> = options.iter().map(|o| p.lines(REGULAR, 20.0, o, w - 36.0, 2)).collect();
-    let heights: Vec<f32> = lines.iter().map(|l| 28.0 + l.len().max(1) as f32 * LINE).collect();
-    let total: f32 = heights.iter().sum();
-    let h = total.min(360.0).min(view_h - 20.0 - y);
-    let focus_top: f32 = heights[..focus.min(heights.len())].iter().sum();
-    let focus_h = heights.get(focus).copied().unwrap_or(0.0);
-    let scroll = (focus_top + focus_h - h).max(0.0).min(total - h).max(0.0);
-    p.gfx.shadow(p.px(x), p.px(y + 4.0), p.px(w), p.px(h), p.px(12.0), Color([0, 0, 0, 128]));
-    p.round_rect(x, y, w, h, 6.0, theme::RAISED);
-    p.clip(x, y, w, h);
-    let mut oy = y - scroll;
-    let mut boxes = Vec::new();
-    for (i, option) in lines.iter().enumerate() {
-        let oh = heights[i];
-        // Options out of the box cannot be pointed at.
-        let top = oy.max(y);
-        boxes.push([x, top, w, (oy + oh).min(y + h) - top]);
-        if oy + oh > y && oy < y + h {
-            let focused = i == focus;
-            if focused {
-                p.rect(x, oy, w, oh, RED);
-            }
-            let colour = if selected == Some(i) && !focused { theme::ACCENT_TEXT } else { WHITE };
-            for (n, line) in option.iter().enumerate() {
-                p.text_box(REGULAR, 20.0, LINE, x + 18.0, oy + 14.0 + n as f32 * LINE, line, colour, w - 36.0);
-            }
-        }
-        oy += oh;
-    }
-    p.unclip();
-    boxes
 }
 
 #[cfg(test)]
@@ -679,13 +818,13 @@ mod tests {
             s.press(Button::Down, view, 3.0);
         }
         assert_eq!(s.area, Area::Results);
+        assert!(s.wide, "the results take the page");
+        assert_eq!(s.recent.borrow().words, ["абб"], "a search that found something is remembered");
         s.press(Button::Yellow, view, 3.0);
         assert_eq!(s.grid.focused().map(|i| i.id), Some(5));
-        // The field filter: Up to the query, Up to the type, Right, OK.
+        // The field filter: Up to the type, Right, OK.
         s.press(Button::Up, view, 3.0);
-        assert_eq!(s.area, Area::Query);
-        s.keyboard.row = 0;
-        s.press(Button::Up, view, 3.0);
+        assert_eq!(s.area, Area::Type);
         s.press(Button::Right, view, 3.0);
         s.press(Button::Ok, view, 3.0);
         s.press(Button::Down, view, 3.0);
@@ -694,6 +833,38 @@ mod tests {
         assert_eq!(s.field, Some("actor"));
         s.tick(3.0);
         assert!(matches!(s.wanted.pop(), Some((Call::Search { field: Some("actor"), .. }, _))));
+        // «New search» brings the keyboard back.
+        s.press(Button::Right, view, 3.0);
+        assert_eq!(s.area, Area::Again);
+        s.press(Button::Ok, view, 3.0);
+        assert_eq!((s.area, s.wide), (Area::Query, false));
+    }
+
+    #[test]
+    fn recent_searches_are_kept_newest_first_and_repeat() {
+        let dir = std::env::temp_dir().join(format!("kpuppy-recent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut r = Recent::load(Some(dir.clone()));
+        for w in ["one", "two", "x", " One ", "three", "four", "five", "six"] {
+            r.add(w);
+        }
+        assert_eq!(r.words, ["six", "five", "four", "three", "One"], "no doubles, no single letters, five at most");
+        let view = (1920.0, 1080.0);
+        let recent = Rc::new(RefCell::new(Recent::load(Some(dir.clone()))));
+        let mut s = SearchPage { lang: Lang::En, recent, ..SearchPage::default() };
+        s.keyboard.col = 10;
+        s.press(Button::Right, view, 0.0);
+        assert_eq!(s.area, Area::Recent(0));
+        s.press(Button::Down, view, 0.0);
+        s.press(Button::Ok, view, 0.0);
+        assert_eq!((s.query.as_str(), s.area), ("five", Area::Results));
+        s.tick(0.0);
+        assert!(matches!(s.wanted.pop(), Some((Call::Search { .. }, _))));
+        s.press(Button::Back, view, 1.0);
+        s.area = Area::Recent(5);
+        s.press(Button::Ok, view, 1.0);
+        assert!(s.recent.borrow().words.is_empty() && !dir.join(Recent::FILE).exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -205,7 +205,19 @@ pub struct App {
     text_input_on: bool,
     /// Cards left for a person's search, newest last.
     pub nav: Vec<NavEntry>,
+    pub left: Left,
 }
+
+/// What was closed a moment ago and is still on its way out of the screen,
+/// with the time it was closed.
+#[derive(Default)]
+pub struct Left {
+    pub card: Option<(ItemPage, f64)>,
+    pub seasons: Option<(SeasonsPage, f64)>,
+}
+
+/// A closed page is kept this long.
+const LEFT_FOR: f64 = 0.8;
 
 impl Default for App {
     fn default() -> Self {
@@ -289,6 +301,7 @@ impl App {
             defaults_wanted: false,
             local: Local::default(),
             nav: Vec::new(),
+            left: Left::default(),
             screen_view: (1920.0, 1080.0),
             tv_player: None,
             text_input: None,
@@ -347,6 +360,8 @@ impl App {
         self.browse = Browse::new(crate::probe::unix_now() as i64, self.lang);
         self.nav.clear();
         let dir = self.network.as_ref().and_then(|n| n.dir.clone());
+        let recent = crate::search_page::Recent::load(dir.clone());
+        self.browse.pages.search.recent = std::rc::Rc::new(std::cell::RefCell::new(recent));
         self.browse_settings(dir, now);
     }
 
@@ -570,14 +585,14 @@ impl App {
         for entry in &mut self.nav {
             entry.search.answer(ticket, answer, now);
             for page in &mut entry.items {
-                page.answer(ticket, answer, remembered(&self.store, page.id).as_deref(), now);
+                page.answer(ticket, answer, remembered(&self.store, page.id).as_deref());
             }
             for page in &mut entry.seasons {
                 page.answer(ticket, answer);
             }
         }
         for page in &mut self.items {
-            page.answer(ticket, answer, remembered(&self.store, page.id).as_deref(), now);
+            page.answer(ticket, answer, remembered(&self.store, page.id).as_deref());
         }
         for page in &mut self.seasons {
             page.answer(ticket, answer);
@@ -723,7 +738,7 @@ impl App {
             self.screens.pop();
         }
         let start = p.playback.start;
-        self.tv_player = Some(crate::sysplayer::launch(&p.playback.url, &p.title, &p.poster, start));
+        self.tv_player = Some(crate::sysplayer::launch(&p.playback.url, &p.whole_title(), &p.poster, start));
         p.wanted.clear();
         for line in p.log.drain(..) {
             self.journal.log(ms(now), "play", &line);
@@ -742,8 +757,10 @@ impl App {
     }
 
     fn play_trailer(&mut self, url: String, title: String, now: f64) {
-        let title = format!("{title} - {}", tr(self.lang, "trailer"));
-        self.player = Some(Player::trailer(url, title, now, &self.store));
+        let title = crate::i18n::card_title(&title, self.lang).to_owned();
+        let mut player = Player::trailer(url, title, now, &self.store);
+        player.version = Some(tr(self.lang, "trailer").to_owned());
+        self.player = Some(player);
         self.push(Screen::Player, now);
     }
 
@@ -787,6 +804,10 @@ impl App {
             }
             for page in self.seasons.iter_mut().filter(|page| page.id == id) {
                 page.reload();
+                // The list goes to the episode the player was left at.
+                if let (Some(season), Some(episode)) = (p.request.season, p.request.episode) {
+                    page.show(season, episode);
+                }
             }
             self.browse.feed.refresh_watching();
             self.browse.pages.stale();
@@ -803,6 +824,7 @@ impl App {
             episode: Some(episode),
             quality: old.playback.quality.clone(),
             video: if season.is_none() { Some(episode) } else { None },
+            from: crate::item::From::Ask,
         };
         self.journal.log(ms(now), "play", if season.is_some() { "next episode" } else { "another version" });
         self.finish_player(old, now);
@@ -812,6 +834,8 @@ impl App {
     /// Closes every card, the seasons and the player (back to browsing).
     fn close_pages(&mut self, now: f64) {
         self.close_player(now);
+        self.left.card = self.items.pop().map(|page| (page, now));
+        self.left.seasons = None;
         self.items.clear();
         self.seasons.clear();
         self.menu_over = false;
@@ -864,8 +888,14 @@ impl App {
                 let Some(page) = self.seasons.last() else { return };
                 let id = page.id;
                 let quality = self.items.iter().rev().find(|i| i.id == id).and_then(|i| i.quality.clone());
-                let request =
-                    crate::item::PlayRequest { id, season: Some(season), episode: Some(episode), quality, video: None };
+                let request = crate::item::PlayRequest {
+                    id,
+                    season: Some(season),
+                    episode: Some(episode),
+                    quality,
+                    video: None,
+                    from: crate::item::From::Ask,
+                };
                 self.play(request, now);
             }
         }
@@ -907,7 +937,7 @@ impl App {
     /// point of the folded menu at the same height; beside it, the content's.
     pub fn base_point(&self, x: i32, y: i32) -> (f32, f32) {
         let (bx, by) = (x as f32 * self.pointer_scale.0, y as f32 * self.pointer_scale.1);
-        if self.browse.pinned && matches!(self.top(), Screen::Browse | Screen::Item | Screen::Seasons) {
+        if self.browse.pinned && (*self.top() == Screen::Browse || self.menu_over) {
             use crate::browse::{MENU_W, MENU_W_OPEN};
             return if bx < MENU_W_OPEN { (bx * MENU_W / MENU_W_OPEN, by) } else { (bx - (MENU_W_OPEN - MENU_W), by) };
         }
@@ -948,7 +978,8 @@ impl App {
     /// What a page of the menu asked for.
     fn page_out(&mut self, out: PageOut, now: f64) {
         match out {
-            PageOut::None | PageOut::Menu => {}
+            // The browsing screens take the last two themselves.
+            PageOut::None | PageOut::Menu | PageOut::Tabs => {}
             PageOut::Open(item) => self.open_item(item.id, Some(*item), now),
             PageOut::Live { url, title } => self.play_live(url, title, now),
             PageOut::Toast(text) => self.browse.show_toast(&text, now),
@@ -971,10 +1002,11 @@ impl App {
         self.nav.push(entry);
         self.menu_over = false;
         self.browse.menu.selected = MenuId::Search;
-        self.browse.menu.focus = MenuId::Search.index();
+        self.browse.menu.focus = MenuId::Search.group();
         self.browse.area = Area::Content;
         let field = if director { "director" } else { "actor" };
-        self.browse.pages.search = SearchPage::person(name, field, self.lang);
+        let recent = self.nav.last().map(|n| n.search.recent.clone()).unwrap_or_default();
+        self.browse.pages.search = SearchPage::person(name, field, self.lang).with_recent(recent);
         // The name is not logged: what the user looks for is private.
         self.journal.log(ms(now), "info", &format!("search for an {field} opened from a card"));
     }
@@ -987,7 +1019,7 @@ impl App {
         };
         self.browse.pages.search = entry.search;
         self.browse.menu.selected = entry.menu;
-        self.browse.menu.focus = entry.menu.index();
+        self.browse.menu.focus = entry.menu.group();
         self.browse.area = Area::Content;
         self.items = entry.items;
         self.seasons = entry.seasons;
@@ -1004,12 +1036,8 @@ impl App {
         if self.screens.len() > 1 {
             match self.screens.last() {
                 Some(Screen::Player) => return self.close_player(now),
-                Some(Screen::Item) => {
-                    self.items.pop();
-                }
-                Some(Screen::Seasons) => {
-                    self.seasons.pop();
-                }
+                Some(Screen::Item) => self.left.card = self.items.pop().map(|page| (page, now)),
+                Some(Screen::Seasons) => self.left.seasons = self.seasons.pop().map(|page| (page, now)),
                 _ => {}
             }
             let closed = self.screens.pop().unwrap();
@@ -1172,12 +1200,8 @@ impl App {
                 self.outcome(outcome, now);
                 true
             }
-            Screen::Item | Screen::Seasons if self.menu_over || x < crate::browse::MENU_W => {
-                // The side menu: a click on it opens it, or chooses there.
-                if !self.menu_over {
-                    self.open_menu_over(now);
-                    return true;
-                }
+            // The menu open over a card: a click chooses there.
+            Screen::Item | Screen::Seasons if self.menu_over => {
                 let before = self.browse.menu.selected;
                 let outcome = self.browse.click(x, y, now);
                 if outcome == Outcome::BackFromMenu || self.browse.area == Area::Content {
@@ -1273,11 +1297,6 @@ impl App {
                 }
                 // A click chooses the line, as OK on it.
                 p.press(Button::Ok, false, &mut self.store, opener, now)
-            }
-            Hit::Season(i) => {
-                let n = p.list.get(i).map_or(0, |s| s.entries.len());
-                p.episodes_focus = (i, p.episodes_focus.1.min(n.saturating_sub(1)));
-                crate::player::Outcome::None
             }
             Hit::Resume(i) => {
                 if let Some((at, _)) = p.resume_prompt {
@@ -1578,6 +1597,9 @@ impl App {
         for page in &mut self.items {
             page.update(now);
         }
+        let old = |at: f64| now - at > LEFT_FOR;
+        self.left.card.take_if(|(_, at)| old(*at));
+        self.left.seasons.take_if(|(_, at)| old(*at));
         self.releasing.retain_mut(|s| !s.released());
         // The player: events, timers, and the window once the last stream
         // let go of it.

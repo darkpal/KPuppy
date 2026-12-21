@@ -1,892 +1,930 @@
-//! Drawing of the title's card and of its seasons (src/item.rs,
-//! src/seasons.rs), after src/styles/item.css and seasons.css: the wide
-//! banner under a dark gradient, the summary at the bottom left, the full
-//! information over it, the episode cards. Each frame records where its
-//! focusable parts are, for the pointer.
+//! Drawing of a title's card, of its full information and of its episodes
+//! (src/item.rs, src/seasons.rs). The three are one place: the film's frame
+//! fills the screen, what is written stands in its lower third; «More» and
+//! «All episodes» let the frame go, the title travels to the top and the
+//! rest comes in below it. Each frame records where its focusable parts
+//! are, for the pointer.
 
-use crate::browse::{self, MENU_W};
-use crate::browse_ui::{CardDraw, Painter, draw_cards, draw_spinner, rating_text};
+use crate::browse::{CARD_STEP, ROW_CARD};
+use crate::browse_ui::{self, Backdrop, PanelRow, Painter};
 use crate::details::{self, ContinueAction, Video};
 use crate::gfx::Color;
-use crate::i18n::tr;
+use crate::i18n::{self, Counted, Lang, tr, tr_with};
 use crate::icons::Icon;
-use crate::images::{ImageKey, Source, url_hash};
+use crate::images::{ImageKey, Source};
 use crate::item::{Focus, Hit, ItemPage};
+use crate::light::{Kind as Lamp, POSTER_FRAME};
+use crate::look::{self, CardDraw, Frame, Kind, Label, alpha};
+use crate::motion::{FADE, Key, LAYER, SCROLL, mix};
 use crate::seasons::{self, SeasonsPage};
-use crate::text::{BOLD, MEDIUM, REGULAR};
+use crate::stage::{self, KeptPanel, Place};
+use crate::text::{MEDIUM, REGULAR};
 use crate::theme;
 
-const BG: Color = theme::BG;
+const LEFT: f32 = theme::LEFT;
 const WHITE: Color = theme::TEXT;
-const RED: Color = theme::ACCENT;
-const RED_FOCUS: Color = Color::rgb(0xff0a16);
-const SECONDARY: Color = theme::RAISED;
-const SOFT: Color = theme::TEXT_2;
-const LABEL: Color = theme::TEXT_3;
-const VALUE: Color = theme::TEXT_BODY;
-const PLOT: Color = theme::TEXT_BODY;
-const GREEN: Color = theme::POSITIVE;
-const GREEN_LIGHT: Color = theme::POSITIVE_HI;
-const PANEL: Color = theme::SURFACE;
-const PANEL_BORDER: Color = theme::LINE;
 
-/// Banner textures: keyed by their address, apart from posters.
-const BANNER_KEY: u64 = 1 << 62;
-const THUMB_KEY: u64 = 1 << 61;
+// The card.
+const TITLE: (f32, f32) = (60.0, 72.0);
+const TITLE_Y: f32 = 758.0;
+const FACTS_MID: f32 = 864.0;
+const BUTTONS_Y: f32 = 920.0;
+const BUTTON_H: f32 = 84.0;
+const PLOT: [f32; 3] = [1240.0, 750.0, 590.0];
+/// The dark under the text: from this height down.
+const SHADE_Y: f32 = 600.0;
+const SHADE: [(f32, f32); 6] = [(0.0, 0.0), (0.154, 0.10), (0.30, 0.45), (0.435, 0.80), (0.571, 0.92), (1.0, 0.96)];
+/// The title of the pages that open over the card.
+const TOP_TITLE: (f32, f32) = (48.0, 58.0);
+const TOP_TITLE_Y: f32 = 56.0;
+/// The parts of a card come in one after another, this far apart.
+const FIRST_PART: f64 = 0.06;
+const NEXT_PART: f64 = 0.045;
 
-pub const SUMMARY_LEFT: f32 = MENU_W + 56.0;
+// The full information.
+const PEOPLE_X: f32 = 1284.0;
+const PEOPLE_Y: f32 = 152.0;
+const PERSON: f32 = 52.0;
+const PEOPLE_SHOWN: usize = 8;
+const ROLE_RIGHT: f32 = 1240.0;
+const SIMILAR_Y: f32 = 606.0;
 
-fn shade(a: f32) -> Color {
-    Color([10, 10, 10, (a * 255.0) as u8])
+/// The picture for the whole screen.
+fn frame_of(page: &ItemPage, view: (f32, f32), s: f32) -> Option<stage::Picture> {
+    stage::wide(page.wide(), (view.0 * s).round() as u32, (view.1 * s).round() as u32)
 }
 
-/// The picture behind the card: the wide poster, cover-cropped to the
-/// screen right of the menu.
-/// The banner's texture: the screen right of the menu, in pixels.
-pub fn banner_key(url: &str, view: (f32, f32), scale: f32) -> ImageKey {
-    let px = |v: f32| (v * scale).round();
-    ImageKey { id: url_hash(url) | BANNER_KEY, width: px(view.0 - MENU_W) as u32, height: px(view.1) as u32 }
+/// The key and the source of a card's wide picture, to load it ahead.
+pub fn wide_picture(url: &str, view: (f32, f32), s: f32) -> Option<stage::Picture> {
+    stage::wide(url, (view.0 * s).round() as u32, (view.1 * s).round() as u32)
 }
 
-fn draw_banner(p: &mut Painter, url: &str, view: (f32, f32), alpha: f32) -> bool {
+/// The largest poster known of a title.
+fn poster_of(page: &ItemPage) -> &str {
+    let d = page.details.as_ref();
+    let big = d.map_or("", |d| if d.big.is_empty() { d.medium.as_str() } else { d.big.as_str() });
+    if big.is_empty() { page.item().map_or("", |i| i.poster.as_str()) } else { big }
+}
+
+/// The card has no wide frame: its poster stands at the right instead.
+/// Known for sure once the details are there.
+fn without_frame(page: &ItemPage) -> bool {
+    page.wide().is_empty() && (page.details.is_some() || page.failed.is_some())
+}
+
+/// What stands behind a card; `open`: its episodes or the full information
+/// cover it.
+pub fn backdrop(p: &mut Painter, page: &ItemPage, open: bool, view: (f32, f32)) -> Backdrop {
+    let wide = frame_of(page, view, p.s);
+    let light = match &wide {
+        Some(_) => stage::light_of(page.wide(), Lamp::Deep),
+        None => stage::light_of(poster_of(page), if open { Lamp::Deep } else { Lamp::Poster }),
+    };
+    let place = Place {
+        rect: Some([0.0, 0.0, view.0, view.1]),
+        soft: 0.0,
+        alpha: if wide.is_some() && !open { 1.0 } else { 0.0 },
+    };
+    Backdrop { light, wide, place, ..Backdrop::default() }
+}
+
+/// The parts of the title's line, from how far it is on its way up.
+struct Way {
+    /// 0: the card; 1: the title is at the top, a page is open under it.
+    up: f32,
+    /// How visible the card's own parts still are.
+    rest: f32,
+}
+
+/// Draws a card with what is open over it. `live`: it has the focus.
+pub fn draw(p: &mut Painter, page: &ItemPage, episodes: Option<(&SeasonsPage, bool)>, live: bool, view: (f32, f32)) {
+    let id = page.serial;
+    page.hits.borrow_mut().clear();
+    let on = |v: bool| if v { 1.0 } else { 0.0 };
+    let more = p.motion.to(Key("card", id, 0), on(page.expanded), LAYER);
+    let listed = p.motion.to(Key("card", id, 1), on(episodes.is_some_and(|e| e.1)), LAYER);
+    let up = more.max(listed);
+    let way = Way { up, rest: (1.0 - up * 2.4).clamp(0.0, 1.0) };
+    let Some(item) = page.item().cloned() else {
+        draw_unknown(p, page, view);
+        return;
+    };
+    if live {
+        let stuck = page.stuck.take();
+        p.motion.nudge(stuck.0 * 300.0, stuck.1 * 260.0);
+    }
+    // Its parts come in one after another.
+    let age = p.now - page.opened_at;
+    let part = |p: &mut Painter, i: u64| {
+        let due = age > FIRST_PART + NEXT_PART * i as f64;
+        p.motion.from(Key("card-in", id, i), 0.0, on(due), LAYER)
+    };
+    let come: [f32; 5] = std::array::from_fn(|i| part(p, i as u64));
+    let down = |v: f32| 60.0 * (1.0 - v) - 150.0 * up;
+    let base = p.gfx.alpha;
+
+    if way.rest > 0.0 {
+        if !without_frame(page) && !page.wide().is_empty() {
+            draw_shade(p, page, way.rest * come[0].clamp(0.0, 1.0), view);
+        } else if without_frame(page) {
+            draw_poster(p, page, &item, come[4], &way);
+        }
+    }
+    // Down at the similar titles the whole page has moved up.
+    let scrolled = p.motion.peek(Key("card", id, 3)).unwrap_or(0.0) * more.clamp(0.0, 1.0);
+    draw_title(p, page, &item, more, up, come[0], scrolled, view);
+    if way.rest > 0.0 {
+        let v = |c: f32| way.rest * c.clamp(0.0, 1.0);
+        let facts = card_facts(page, &item, p.lang);
+        let room = if page.wide().is_empty() { 1100.0 } else { PLOT[0] - LEFT - 40.0 };
+        draw_facts(p, &item, &facts, FACTS_MID + down(come[1]), room, v(come[1]));
+        draw_buttons(p, page, BUTTONS_Y + down(come[2]), v(come[2]), live && up < 0.5, view);
+        draw_plot(p, page, &item, PLOT[1] + down(come[3]), v(come[3]));
+    }
+    if more > 0.004 {
+        p.gfx.shift_y = p.px((1.0 - more) * 90.0);
+        p.gfx.alpha = base * (more * 1.5 - 0.5).clamp(0.0, 1.0);
+        draw_details(p, page, &item, more, live && page.expanded, view);
+        p.gfx.shift_y = 0.0;
+        p.gfx.alpha = base;
+    }
+    if listed > 0.004
+        && let Some((list, open)) = episodes
+    {
+        p.gfx.shift_y = p.px((1.0 - listed) * 90.0);
+        p.gfx.alpha = base * (listed * 1.5 - 0.5).clamp(0.0, 1.0);
+        draw_episodes(p, list, live && open, view);
+        p.gfx.shift_y = 0.0;
+        p.gfx.alpha = base;
+    }
+    draw_lists(p, page, live, view);
+}
+
+/// Nothing of the title is known yet: a ring, or why it did not come.
+fn draw_unknown(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
+    let lang = p.lang;
+    match page.failure() {
+        Some(_) => {
+            p.text_box(REGULAR, 56.0, 68.0, LEFT, 380.0, tr(lang, "errorLoading"), WHITE, 1500.0);
+            for (i, line) in p.lines(REGULAR, 28.0, tr(lang, "loadingFailedHint"), 920.0, 3).iter().enumerate() {
+                p.text_box(REGULAR, 28.0, 42.0, LEFT, 466.0 + 42.0 * i as f32, line, theme::TEXT_BODY, 940.0);
+            }
+        }
+        None => look::waiting(p, view.0 / 2.0, view.1 / 2.0, 30.0, theme::TEXT_2),
+    }
+}
+
+/// The dark the text stands on, in the picture's own tone.
+fn draw_shade(p: &mut Painter, page: &ItemPage, a: f32, view: (f32, f32)) {
+    let known = frame_of(page, view, p.s).and_then(|f| p.images.tone(f.key.id)).unwrap_or([7, 8, 11]);
+    let tone: [f32; 3] = std::array::from_fn(|i| p.motion.to(Key("card-shade", page.serial, i as u64), known[i] as f32, FADE));
+    let c = Color([tone[0] as u8, tone[1] as u8, tone[2] as u8, 255]);
+    look::shade(p, [0.0, SHADE_Y, view.0, view.1 - SHADE_Y], c, &SHADE, a);
+}
+
+/// The whole poster of a title that has no wide frame.
+fn draw_poster(p: &mut Painter, page: &ItemPage, item: &crate::kinopub::Item, come: f32, way: &Way) {
+    let url = poster_of(page).to_owned();
     if url.is_empty() {
-        return false;
+        return;
     }
-    let h = view.1;
-    let key = banner_key(url, view, p.s);
-    match p.images.get(key, 0, || Source::Url(url.to_owned())) {
-        Some((t, age)) => {
-            let fade = (age / 0.25).min(1.0) * alpha;
-            let (x0, y0, x1, y1) = (p.px(MENU_W), 0.0, p.px(view.0), p.px(h));
-            p.gfx.image(&t, x0, y0, x1 - x0, y1 - y0, 0.0, (255.0 * fade) as u8);
-            true
-        }
-        None => false,
-    }
+    let [x, y, w, h] = POSTER_FRAME;
+    let y = y + 80.0 * (1.0 - come) - 150.0 * way.up;
+    let key = ImageKey { id: item.id, width: p.px(w) as u32, height: p.px(h) as u32 };
+    let Some((t, age)) = p.images.get(key, 0, || Source::Url(url)) else { return };
+    let a = way.rest * come.clamp(0.0, 1.0) * (age / look::FADE_IN).min(1.0);
+    let s = p.s;
+    p.gfx.shadow(x * s, (y + 20.0) * s, w * s, h * s, 70.0 * s, Color([0, 0, 0, (150.0 * a) as u8]));
+    p.gfx.image(&t, x * s, y * s, w * s, h * s, 12.0 * s, (255.0 * a) as u8);
 }
 
-/// The dark fade from the bottom (.item-banner::after).
-fn draw_shade(p: &mut Painter, view: (f32, f32)) {
-    let (x, w, h) = (MENU_W, view.0 - MENU_W, view.1);
-    let stops = [(0.0, 0.0), (0.28, 0.04), (0.43, 0.16), (0.61, 0.40), (0.80, 0.72), (1.0, 0.92)];
-    for pair in stops.windows(2) {
-        let ((t0, a0), (t1, a1)) = (pair[0], pair[1]);
-        // Bands meet on whole pixels; an overlap would show as a dark line.
-        p.gradient(x, h * t0, w, h * (t1 - t0), shade(a0), shade(a1));
-    }
-}
-
-/// A rating badge: coloured text on its tint.
-fn rating_badge(p: &mut Painter, x: f32, y: f32, text: &str, fg: Color, bg: Color, icon: Option<Icon>) -> f32 {
-    let tw = p.measure(MEDIUM, 19.0, text);
-    let iw = if icon.is_some() { 24.0 } else { 0.0 };
-    let w = tw + 20.0 + iw;
-    p.round_rect(x, y, w, 31.0, 4.0, bg);
-    if let Some(icon) = icon {
-        p.icon(icon, x + 10.0, y + 6.5, 18.0, fg);
-    }
-    p.text_box(MEDIUM, 19.0, 31.0, x + 10.0 + iw, y, text, fg, tw + 2.0);
-    w
-}
-
-fn type_label(lang: crate::i18n::Lang, kind: &str) -> String {
-    let key = match kind {
-        "movie" => "typeMovie",
-        "serial" => "typeSeries",
-        "documovie" => "typeDocumentary",
-        "docuserial" => "typeDocuseries",
-        "tvshow" => "typeTvShow",
-        "concert" => "typeConcert",
-        "3D" => "type3D",
-        _ => return kind.to_owned(),
-    };
-    tr(lang, key).to_owned()
-}
-
-/// "1 ч 50 мин", "45 мин".
-pub fn duration_text(lang: crate::i18n::Lang, minutes: u32) -> String {
-    let (h, m) = (minutes / 60, minutes % 60);
-    let (hs, ms) = (tr(lang, "hourShort"), tr(lang, "minuteShort"));
-    match (h, m) {
-        (0, m) => format!("{m} {ms}"),
-        (h, 0) => format!("{h} {hs}"),
-        (h, m) => format!("{h} {hs} {m} {ms}"),
-    }
-}
-
-/// A button of the card's row: red when focused or primary, grey
-/// otherwise, with a white border when focused.
+/// The title: on the card, at the top of an open page, or on its way.
 #[allow(clippy::too_many_arguments)]
-fn button(
+fn draw_title(
     p: &mut Painter,
-    x: f32,
-    y: f32,
-    icon: Option<Icon>,
-    label: &str,
-    extra: &[(&str, Color, Color)],
-    list: bool,
-    focused: bool,
-    primary: bool,
-) -> f32 {
-    const ICON: f32 = 22.0;
-    const HINT: f32 = 16.0;
-    let lw = p.measure(MEDIUM, 22.0, label);
-    let icw = if icon.is_some() { ICON + 10.0 } else { 0.0 };
-    let ew: f32 = extra.iter().map(|(t, _, _)| p.measure(BOLD, 16.0, t) + 16.0 + 10.0).sum();
-    let hw = if list { HINT + 10.0 } else { 0.0 };
-    let w = 56.0 + icw + lw + ew + hw;
-    let bg = match (focused, primary) {
-        (true, true) => RED_FOCUS,
-        (true, false) | (false, true) => RED,
-        (false, false) => SECONDARY,
-    };
-    if focused {
-        p.bordered(x, y, w, 56.0, 4.0, 2.0, WHITE, bg);
+    page: &ItemPage,
+    item: &crate::kinopub::Item,
+    more: f32,
+    up: f32,
+    come: f32,
+    scrolled: f32,
+    view: (f32, f32),
+) {
+    let lang = p.lang;
+    let title = i18n::card_title(&item.title, lang).to_owned();
+    let room = if page.wide().is_empty() || item_plot(page, item).is_empty() { 1140.0 } else { 1056.0 };
+    let lines = p.lines(REGULAR, TITLE.0, &title, room, 2);
+    let a = come.clamp(0.0, 1.0);
+    let wide = view.0 - LEFT - theme::RIGHT;
+    let top_y = TOP_TITLE_Y + p.top_inset * 0.5 - scrolled;
+    if lines.len() == 1 {
+        // One line travels, growing smaller on the way.
+        let y = mix(TITLE_Y + 60.0 * (1.0 - come), top_y, up);
+        if up > 0.998 {
+            p.text_box(REGULAR, TOP_TITLE.0, TOP_TITLE.1, LEFT, y, &title, WHITE, wide);
+        } else {
+            let k = mix(1.0, TOP_TITLE.0 / TITLE.0, up);
+            let (px, py) = (p.px(LEFT), p.px(y));
+            p.gfx.zoom(Some((k, px, py)));
+            look::text_over(p, REGULAR, TITLE.0, TITLE.1, LEFT, y, &title, alpha(WHITE, a), room + 60.0);
+            p.gfx.zoom(None);
+        }
     } else {
-        p.round_rect(x, y, w, 56.0, 4.0, bg);
-    }
-    let mut cx = x + 28.0;
-    if let Some(icon) = icon {
-        p.icon(icon, cx, y + (56.0 - ICON) / 2.0, ICON, WHITE);
-        cx += icw;
-    }
-    cx += p.text_box(MEDIUM, 22.0, 56.0, cx, y, label, WHITE, lw + 2.0);
-    for (text, fg, bg) in extra {
-        cx += 10.0;
-        let tw = p.measure(BOLD, 16.0, text);
-        if bg.0[3] > 0 {
-            p.round_rect(cx, y + 16.0, tw + 16.0, 24.0, 4.0, *bg);
+        // Two lines cannot become one on the way: one goes, one comes.
+        let below = a * (1.0 - up * 2.4).clamp(0.0, 1.0);
+        let y = TITLE_Y - TITLE.1 + 60.0 * (1.0 - come) - 150.0 * up;
+        for (i, line) in lines.iter().enumerate().filter(|_| below > 0.0) {
+            let y = y + TITLE.1 * i as f32;
+            look::text_over(p, REGULAR, TITLE.0, TITLE.1, LEFT, y, line, alpha(WHITE, below), room + 60.0);
         }
-        p.text_box(BOLD, 16.0, 24.0, cx + 8.0, y + 16.0, text, *fg, tw + 2.0);
-        cx += tw + 16.0;
+        let above = (up * 1.8 - 0.8).clamp(0.0, 1.0);
+        if above > 0.0 {
+            let y = top_y + 60.0 * (1.0 - up);
+            p.text_box(REGULAR, TOP_TITLE.0, TOP_TITLE.1, LEFT, y, &title, alpha(WHITE, above), wide);
+        }
     }
-    if list {
-        // ▲: the button opens a list.
-        p.icon(Icon::TriangleUp, cx + 10.0, y + (56.0 - HINT) / 2.0, HINT, Color([255, 255, 255, 178]));
+    // The title in the other language, beside it.
+    let beside = ((more - 0.7) / 0.3).clamp(0.0, 1.0);
+    if beside > 0.0
+        && let Some(other) = other_title(&item.title, lang)
+    {
+        let w = p.measure(REGULAR, TOP_TITLE.0, &title);
+        let x = LEFT + w + 24.0;
+        if x < view.0 - 500.0 {
+            let c = alpha(theme::TEXT_2, beside);
+            p.text_box(REGULAR, 28.0, 40.0, x, top_y + 14.0, other, c, view.0 - theme::RIGHT - x);
+        }
     }
-    w
 }
 
-/// Wraps chips (genres, people) into lines; returns their boxes.
-#[allow(clippy::too_many_arguments)]
-fn chip_layout(
-    p: &mut Painter,
-    texts: &[String],
-    size: f32,
-    pad_x: f32,
-    h: f32,
-    gap: f32,
-    x0: f32,
-    width: f32,
-) -> Vec<[f32; 4]> {
-    let (mut x, mut y) = (x0, 0.0);
+/// "Local / Original": the one the card does not show, if they differ.
+fn other_title(title: &str, lang: Lang) -> Option<&str> {
+    let (local, original) = title.split_once('/')?;
+    let (local, original) = (local.trim(), original.trim());
+    let shown = i18n::card_title(title, lang);
+    let other = if shown == local { original } else { local };
+    (!other.is_empty() && other != shown).then_some(other)
+}
+
+/// The year, the length or the seasons, what is new, the genres.
+fn card_facts(page: &ItemPage, item: &crate::kinopub::Item, lang: Lang) -> Vec<(String, Color)> {
+    let plain = theme::TEXT_BODY;
     let mut out = Vec::new();
-    for t in texts {
-        let w = (p.measure(REGULAR, size, t) + 2.0 * pad_x).min(width);
-        if x > x0 && x + w > x0 + width {
-            x = x0;
-            y += h + gap;
+    if item.year > 0 {
+        out.push((item.year.to_string(), plain));
+    }
+    let d = page.details.as_ref();
+    if page.has_seasons() {
+        if let Some(n) = d.map(|d| d.seasons.len()).filter(|n| *n > 0) {
+            out.push((i18n::counted(n as u64, Counted::Seasons, lang), plain));
         }
-        out.push([x, y, w, h]);
-        x += w + gap;
+        let seen = page.preview.as_ref().and_then(|i| i.episodes);
+        if let Some(e) = item.episodes.or(seen).filter(|e| e.new > 0) {
+            out.push((i18n::counted(e.new as u64, Counted::NewEpisodes, lang), theme::ATTENTION));
+        }
+    } else {
+        let version = page.versions().iter().find(|v| v.number == page.version);
+        let known = (item.minutes > 0).then_some(item.minutes as u32);
+        if let Some(minutes) = d.and_then(|d| d.duration_minutes(version)).or(known) {
+            out.push((look::duration(minutes, lang), plain));
+        }
+    }
+    let genres = genre_line(page, item, 3);
+    if !genres.is_empty() {
+        out.push((genres, plain));
     }
     out
 }
 
-pub fn draw_item(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
-    let lang = p.lang;
-    page.hits.borrow_mut().clear();
-    p.rect(MENU_W, 0.0, view.0 - MENU_W, view.1, BG);
-    let details = page.details.as_ref();
-    let wide = details.map_or("", |d| d.wide.as_str());
-    let banner = draw_banner(p, wide, view, 1.0);
-    let pending = if wide.is_empty() { details.is_none() && page.failed.is_none() } else { !banner };
-    if pending {
-        draw_spinner(p, MENU_W + (view.0 - MENU_W) / 2.0, view.1 * 0.4, 18.0);
+/// "Ужасы, детектив": as many as given, the first with its capital.
+fn genre_line(page: &ItemPage, item: &crate::kinopub::Item, most: usize) -> String {
+    let names: Vec<String> = match &page.details {
+        Some(d) => d.genres.iter().map(|g| g.title.clone()).collect(),
+        None => item.genres.split(',').map(|g| g.trim().to_owned()).filter(|g| !g.is_empty()).collect(),
+    };
+    let lower = |(i, g): (usize, String)| if i == 0 { g } else { uncapital(&g) };
+    names.into_iter().take(most).enumerate().map(lower).collect::<Vec<_>>().join(", ")
+}
+
+/// The first letter small, unless the word is written in capitals ("3D").
+fn uncapital(word: &str) -> String {
+    let mut letters = word.chars();
+    match (letters.next(), letters.clone().next()) {
+        (Some(first), Some(second)) if second.is_lowercase() => first.to_lowercase().chain(letters).collect(),
+        _ => word.to_owned(),
     }
-    draw_shade(p, view);
-    if page.title().is_empty() {
-        // Nothing to show yet: a spinner, or why it failed.
-        if let Some(why) = page.failure() {
-            let text = format!("{} ({why})", tr(lang, "errorLoading"));
-            let cx = MENU_W + (view.0 - MENU_W) / 2.0;
-            p.text_centred(MEDIUM, 26.0, 40.0, cx, view.1 / 2.0 - 20.0, &text, RED);
-        }
+}
+
+/// The ratings and the facts in one line; what has no room is left out,
+/// from the end.
+fn draw_facts(p: &mut Painter, item: &crate::kinopub::Item, facts: &[(String, Color)], mid: f32, room: f32, a: f32) {
+    if a <= 0.0 {
         return;
     }
-    // The summary fades and rises 48 px while the full information slides
-    // up from the bottom and fades in, and back (.item-summary,
-    // .item-details-page transitions).
-    let v = page.details_anim.value(p.now);
-    let (alpha, shift) = (p.gfx.alpha, p.gfx.shift_y);
-    if v < 1.0 {
-        p.gfx.alpha = alpha * (1.0 - v / 0.7).clamp(0.0, 1.0);
-        p.gfx.shift_y = shift - 48.0 * v;
-        if p.gfx.alpha > 0.0 {
-            draw_summary(p, page, view);
+    let mut facts = facts.to_vec();
+    while !facts.is_empty() && look::facts_width(p, item, 32.0, &facts) > room {
+        // A line of genres first loses its last one.
+        let last = facts.last_mut().unwrap();
+        match last.0.rsplit_once(", ") {
+            Some((head, _)) => last.0 = head.to_owned(),
+            None => {
+                facts.pop();
+            }
         }
     }
-    if v > 0.0 {
-        p.gfx.alpha = alpha * (v / 0.7).clamp(0.0, 1.0);
-        p.gfx.shift_y = shift + (1.0 - v) * view.1;
-        draw_full(p, page, view);
+    look::facts(p, item, LEFT, mid, 32.0, &facts, a);
+}
+
+fn item_plot<'a>(page: &'a ItemPage, item: &'a crate::kinopub::Item) -> &'a str {
+    page.details.as_ref().map_or(item.plot.trim(), |d| d.plot.trim())
+}
+
+fn draw_plot(p: &mut Painter, page: &ItemPage, item: &crate::kinopub::Item, y: f32, a: f32) {
+    if a <= 0.0 {
+        return;
     }
-    p.gfx.alpha = alpha;
-    p.gfx.shift_y = shift;
-    if let Some(f) = &page.folders {
-        draw_folders(p, page, f, view);
+    let [x, _, w] = PLOT;
+    let failed = page.failure().is_some() && page.details.is_none();
+    let text = if failed { tr(p.lang, "loadingFailedHint") } else { item_plot(page, item) }.to_owned();
+    for (i, line) in p.lines(REGULAR, 28.0, &text, w, 4).iter().enumerate() {
+        look::text_over(p, REGULAR, 28.0, 40.0, x, y + 40.0 * i as f32, line, alpha(theme::TEXT_BODY, a), w + 20.0);
     }
 }
 
-fn draw_summary(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
-    let lang = p.lang;
-    let x0 = SUMMARY_LEFT;
-    let width = (view.0 - MENU_W - 112.0).min(1120.0);
-    let d = page.details.as_ref();
-    let preview = page.preview.as_ref();
-    let item = d.map(|d| &d.item).or(preview);
-    let Some(item) = item else { return };
+// ---------- The buttons ----------
 
-    // Measure top-down, then place the block on the bottom edge.
-    let title_lines = p.lines(BOLD, 44.0, &item.title, width, 2);
-    let title_h = title_lines.len() as f32 * 52.8;
-    let genres: Vec<String> = page.genres().iter().map(|g| g.title.clone()).collect();
-    let genre_boxes = chip_layout(p, &genres, 19.0, 10.0, 31.0, 6.0, x0, width);
-    let genres_h = genre_boxes.last().map_or(0.0, |b| b[1] + b[3] + 10.0);
-    let countries = d.map(|d| d.countries.iter().take(3).cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default();
-    let directors: Vec<String> = d.map(|d| d.directors.iter().take(3).cloned().collect()).unwrap_or_default();
-    let cast: Vec<String> = page.cast().to_vec();
-    let topline = !countries.is_empty() || !directors.is_empty();
-    let cast_label = format!("{}:", tr(lang, "cast"));
-    let cast_label_w = p.measure(REGULAR, 20.0, &cast_label) + 6.0;
-    let cast_boxes = chip_layout(p, &cast, 20.0, 6.0, 28.0, 2.0, x0 + cast_label_w, width - cast_label_w);
-    let details_h = if topline { 31.0 } else { 0.0 } + cast_boxes.last().map_or(0.0, |b| b[1] + b[3] + 5.0) + 7.0;
-    let plot = d.map(|d| d.plot.as_str()).unwrap_or("");
-    let plot_lines = if plot.is_empty() { Vec::new() } else { p.lines(REGULAR, 25.0, plot, width, 3) };
-    let plot_h = if plot_lines.is_empty() { 0.0 } else { plot_lines.len() as f32 * 35.0 + 6.0 };
-    let total = title_h + 8.0 + 31.0 + 10.0 + genres_h + details_h + 56.0 + 8.0 + plot_h + 36.0;
-    let mut y = view.1 - 24.0 - total;
-
-    // Contrast behind the text only (.item-summary::before: inset -200px
-    // -90px -24px -32px around the summary).
-    let (sx0, sy0) = (p.px(x0 - 32.0), p.px(y - 200.0));
-    let (sx1, sy1) = (p.px(x0 + width + 90.0), p.px(view.1));
-    p.gfx.summary_scrim(sx0, sy0, sx1 - sx0, sy1 - sy0);
-
-    for line in &title_lines {
-        p.text_box(BOLD, 44.0, 52.8, x0, y, line, WHITE, width);
-        y += 52.8;
-    }
-    y += 8.0;
-    // Year, ratings, length, type.
-    let mut x = x0;
-    if item.year > 0 {
-        x += p.text_box(REGULAR, 23.0, 31.0, x, y, &item.year.to_string(), WHITE, 120.0) + 16.0;
-    }
-    if item.kinopoisk > 0.0 {
-        let text = format!("KP {}", rating_text(item.kinopoisk));
-        x += rating_badge(p, x, y, &text, theme::KINOPOISK, Color([255, 102, 0, 51]), None) + 10.0;
-    }
-    if item.imdb > 0.0 {
-        let text = format!("IMDb {}", rating_text(item.imdb));
-        x += rating_badge(p, x, y, &text, theme::IMDB, Color([245, 197, 24, 51]), None) + 10.0;
-    }
-    if item.percent > 0 {
-        let text = format!("{}%", item.percent);
-        x += rating_badge(p, x, y, &text, GREEN_LIGHT, theme::POSITIVE_SOFT, Some(Icon::ThumbUp)) + 10.0;
-    }
-    let version = page.versions().iter().find(|v| v.number == page.version);
-    if let Some(minutes) = d.and_then(|d| d.duration_minutes(version)) {
-        x += p.text_box(REGULAR, 21.0, 31.0, x, y, &duration_text(lang, minutes), SOFT, 300.0) + 12.0;
-    }
-    let kind = type_label(lang, &item.kind).to_uppercase();
-    if !kind.is_empty() {
-        let tw = p.measure(REGULAR, 17.0, &kind);
-        p.bordered(x, y + 1.0, tw + 16.0, 29.0, 4.0, 1.0, SOFT, Color([10, 10, 10, 0]));
-        p.text_box(REGULAR, 17.0, 29.0, x + 8.0, y + 1.0, &kind, SOFT, tw + 2.0);
-    }
-    y += 31.0 + 10.0;
-    // Genres.
-    for (i, (g, b)) in genres.iter().zip(&genre_boxes).enumerate() {
-        let focused = page.focus == Focus::Genres && page.meta_focus == i;
-        let (bx, by) = (b[0], y + b[1]);
-        if focused {
-            p.round_rect(bx, by, b[2], b[3], 8.0, GREEN);
-            p.text_box(REGULAR, 19.0, b[3], bx + 10.0, by, g, Color::rgb(0x07120b), b[2]);
-        } else {
-            p.bordered(bx, by, b[2], b[3], 8.0, 2.0, Color([255, 255, 255, 89]), Color([0, 0, 0, 0]));
-            p.text_box(REGULAR, 19.0, b[3], bx + 10.0, by, g, theme::TEXT_BODY, b[2]);
-        }
-        page.hits.borrow_mut().push(([bx, by, b[2], b[3]], Hit::Genre(i)));
-    }
-    y += genres_h;
-    // Country | director, then the cast.
-    if topline {
-        let mut x = x0;
-        if !countries.is_empty() {
-            let label = format!("{}:", tr(lang, "country"));
-            x += p.text_box(REGULAR, 20.0, 26.0, x, y, &label, LABEL, 200.0) + 6.0;
-            x += p.text_box(REGULAR, 20.0, 26.0, x, y, &countries, VALUE, width / 2.0) + 22.0;
-            if !directors.is_empty() {
-                p.rect(x, y + 2.0, 1.0, 22.0, Color([255, 255, 255, 46]));
-                x += 23.0;
-            }
-        }
-        if !directors.is_empty() {
-            let label = format!("{}:", tr(lang, "director"));
-            x += p.text_box(REGULAR, 20.0, 26.0, x, y, &label, LABEL, 200.0) + 6.0;
-            for (i, name) in directors.iter().enumerate() {
-                let w = p.text_box(REGULAR, 20.0, 26.0, x + 6.0, y, name, GREEN, x0 + width - x);
-                page.hits.borrow_mut().push(([x, y, w + 12.0, 26.0], Hit::Director(i)));
-                x += w + 18.0;
-            }
-        }
-        y += 31.0;
-    }
-    if !cast.is_empty() {
-        p.text_box(REGULAR, 20.0, 28.0, x0, y, &cast_label, LABEL, cast_label_w);
-        for (i, (name, b)) in cast.iter().zip(&cast_boxes).enumerate() {
-            let (bx, by) = (b[0], y + b[1]);
-            let focused = page.focus == Focus::Cast && page.meta_focus == i;
-            if focused {
-                p.round_rect(bx, by, b[2], b[3], 8.0, theme::POSITIVE_SOFT);
-                p.rect(bx + 4.0, by + b[3] - 2.0, b[2] - 8.0, 2.0, GREEN);
-            }
-            let color = if focused { GREEN_LIGHT } else { GREEN };
-            p.text_box(REGULAR, 20.0, b[3], bx + 6.0, by, name, color, b[2]);
-            page.hits.borrow_mut().push(([bx, by, b[2], b[3]], Hit::Cast(i)));
-        }
-        y += cast_boxes.last().map_or(0.0, |b| b[1] + b[3] + 5.0);
-    }
-    y += 7.0;
-    draw_actions(p, page, x0, y, view);
-    y += 56.0 + 8.0;
-    for line in &plot_lines {
-        p.text_box(REGULAR, 25.0, 35.0, x0, y, line, PLOT, width);
-        y += 35.0;
-    }
-    if !plot_lines.is_empty() {
-        y += 6.0;
-    }
-    // "Full information".
-    if d.is_some() {
-        let text = tr(lang, "fullInfo");
-        let tw = p.measure(REGULAR, 18.0, text);
-        let (w, h) = (tw + 28.0 + 22.0, 34.0);
-        p.round_rect(x0, y, w, h, h / 2.0, theme::POSITIVE_LINE);
-        p.round_rect(x0 + 1.0, y + 1.0, w - 2.0, h - 2.0, h / 2.0 - 1.0, theme::POSITIVE_DARK);
-        p.icon(Icon::ChevronDown, x0 + 11.0, y + h / 2.0 - 9.0, 18.0, GREEN);
-        p.text_box(REGULAR, 18.0, h, x0 + 36.0, y, text, Color([255, 255, 255, 235]), tw + 2.0);
-        page.hits.borrow_mut().push(([x0, y, w, h], Hit::OpenDetails));
-    }
-}
-
-fn draw_actions(p: &mut Painter, page: &ItemPage, x0: f32, y: f32, view: (f32, f32)) {
-    let lang = p.lang;
-    let series = page.has_seasons();
-    let focus = page.focus;
-    let mut x = x0;
-    // Play: what it does, the quality and ▲ for the list.
-    let label = match page.continue_action() {
+/// What the main button does, in its words.
+fn play_text(page: &ItemPage, lang: Lang) -> String {
+    let at = page.position().map(look::clock_time);
+    match page.continue_action() {
         Some(ContinueAction::Completed) => tr(lang, "allWatched").to_owned(),
-        Some(ContinueAction::Start { season, episode }) => {
-            format!("{} · S{season}E{episode}", tr(lang, "startWatching"))
+        Some(ContinueAction::Start { season: 1, episode: 1 }) => tr(lang, "play").to_owned(),
+        Some(ContinueAction::Start { season, episode } | ContinueAction::Continue { season, episode }) => {
+            let place = i18n::episode_place(season, episode, lang);
+            match at {
+                Some(at) => tr_with(lang, "placeFrom", &[("place", &place), ("time", &at)]),
+                None => place,
+            }
         }
-        Some(ContinueAction::Continue { season, episode }) => {
-            format!("{} · S{season}E{episode}", tr(lang, "menuContinue"))
+        None => match at {
+            Some(at) => tr_with(lang, "continueFrom", &[("time", &at)]),
+            None => tr(lang, "play").to_owned(),
+        },
+    }
+}
+
+/// A button's words, its sign, and whether a ring turns in the sign's place.
+fn button_look(page: &ItemPage, which: Focus, lang: Lang, starting: bool) -> (String, Option<Icon>, bool) {
+    let words = |key: &'static str| tr(lang, key).to_owned();
+    match which {
+        Focus::Start => (words("fromStart"), None, false),
+        Focus::Quality => {
+            let q = page.quality.as_deref().unwrap_or("");
+            (look::stream_quality(q, lang).0, None, false)
         }
-        None => tr(lang, "play").to_owned(),
+        Focus::Version => {
+            let version = page.versions().iter().find(|v| v.number == page.version);
+            (version.map_or_else(String::new, |v| details::version_label(v, tr(lang, "videoVersion"))), None, false)
+        }
+        Focus::Seasons => (words("allEpisodes"), None, false),
+        Focus::Watching => {
+            let sign = if page.in_watchlist { Icon::Check } else { Icon::Plus };
+            (words("imWatching"), Some(sign), page.watchlist_busy)
+        }
+        Focus::Watchlist => {
+            (words("toBookmarks"), Some(Icon::Bookmark), page.folders_busy && page.folders.is_none())
+        }
+        Focus::Trailer => (words("trailer"), Some(Icon::Trailer), false),
+        Focus::More => (words("moreAbout"), Some(Icon::ChevronDown), false),
+        _ => (play_text(page, lang), Some(Icon::Play), starting),
+    }
+}
+
+/// The row of buttons. More than the screen holds: the row moves under the
+/// focus.
+fn draw_buttons(p: &mut Painter, page: &ItemPage, y: f32, a: f32, live: bool, view: (f32, f32)) {
+    const GAP: f32 = 24.0;
+    let lang = p.lang;
+    let focus = match page.focus {
+        Focus::QualitySelect => Focus::Quality,
+        Focus::VersionSelect => Focus::Version,
+        f => f,
     };
-    let qualities = page.qualities();
-    let mut extra: Vec<(&str, Color, Color)> = Vec::new();
-    if !series && let Some(q) = &page.quality {
-        extra.push((q.as_str(), WHITE, Color([0, 0, 0, 89])));
+    let starting = p.starting;
+    let room = view.0 - LEFT - theme::RIGHT;
+    let mut x = 0.0;
+    let mut row = Vec::new();
+    for signs in [true, false] {
+        x = 0.0;
+        row.clear();
+        for which in page.buttons() {
+            let (text, icon, wait) = button_look(page, which, lang, starting && focus == which);
+            // Too many for the screen: those whose words say enough go
+            // without their signs.
+            let icon = icon.filter(|_| signs || wait || !matches!(which, Focus::Watchlist | Focus::Trailer));
+            let w = Label { icon, key: None, text: &text, size: 30.0 }.width(p);
+            row.push((which, text, icon, wait, x, w));
+            x += w + GAP;
+        }
+        if x - GAP <= room {
+            break;
+        }
     }
-    let list = !series && qualities.len() > 1;
-    let play_focused = matches!(focus, Focus::Play | Focus::QualitySelect);
-    let w = button(p, x, y, Some(Icon::Play), &label, &extra, list, play_focused, true);
-    page.hits.borrow_mut().push(([x, y, w, 56.0], Hit::Button(Focus::Play)));
-    if !series && qualities.len() > 1 {
-        // The ▲ at the button's end opens the quality list.
-        page.hits.borrow_mut().push(([x + w - 64.0, y, 64.0, 56.0], Hit::QualityHint));
+    let last = (x - GAP - room).max(0.0);
+    let here = row.iter().find(|b| b.0 == focus).map_or((0.0, 0.0), |b| (b.4, b.5));
+    let to = (here.0 + here.1 + 160.0 - room).clamp(0.0, last);
+    let scroll = p.motion.to(Key("card", page.serial, 2), to, SCROLL);
+    let open_list = page.folders.is_some() || matches!(page.focus, Focus::QualitySelect | Focus::VersionSelect);
+    if last > 0.0 {
+        p.beside(LEFT - 40.0);
     }
-    let play_box = [x, y, w];
-    x += w + 12.0;
-    let mut version_box = None;
-    let versions = page.versions();
-    if versions.len() > 1
-        && let Some(v) = versions.iter().find(|v| v.number == page.version)
-    {
-        let label = details::version_label(v, tr(lang, "videoVersion"));
-        let focused = matches!(focus, Focus::Version | Focus::VersionSelect);
-        let w = button(p, x, y, None, &label, &[], true, focused, false);
-        page.hits.borrow_mut().push(([x, y, w, 56.0], Hit::Button(Focus::Version)));
-        version_box = Some([x, y, w]);
-        x += w + 12.0;
-    }
-    if series {
-        let n = page.details.as_ref().map_or(0, |d| d.seasons.len());
-        let label = if n > 0 { format!("{} ({n})", tr(lang, "seasons")) } else { tr(lang, "seasons").to_owned() };
-        let w = button(p, x, y, Some(Icon::Lines), &label, &[], false, focus == Focus::Seasons, false);
-        page.hits.borrow_mut().push(([x, y, w, 56.0], Hit::Button(Focus::Seasons)));
-        x += w + 12.0;
-        let (icon, label) = if page.in_watchlist {
-            (Icon::Minus, tr(lang, "removeFromWatchlist"))
-        } else {
-            (Icon::Plus, tr(lang, "addToWatchlist"))
+    for (which, text, icon, wait, x, w) in row {
+        // The details bring more buttons: the ones there make room.
+        let x = p.motion.to(Key("button", page.serial, which as u64), x, LAYER);
+        let come = p.motion.from(Key("button-in", page.serial, which as u64), 0.0, 1.0, FADE);
+        let x = LEFT + x - scroll;
+        let label = Label { icon, key: None, text: &text, size: 30.0 };
+        let kind = match which {
+            Focus::Play => Kind::Main,
+            Focus::More => Kind::Bare,
+            _ => Kind::Plain,
         };
-        let w = button(p, x, y, Some(icon), label, &[], false, focus == Focus::Watching, false);
-        page.hits.borrow_mut().push(([x, y, w, 56.0], Hit::Button(Focus::Watching)));
-        x += w + 12.0;
-    }
-    let w = button(p, x, y, Some(Icon::Star), tr(lang, "addToBookmarks"), &[], false, focus == Focus::Watchlist, false);
-    page.hits.borrow_mut().push(([x, y, w, 56.0], Hit::Button(Focus::Watchlist)));
-    x += w + 12.0;
-    if page.details.as_ref().is_some_and(|d| !d.trailer.is_empty()) {
-        let w =
-            button(p, x, y, Some(Icon::PlayOutline), tr(lang, "trailer"), &[], false, focus == Focus::Trailer, false);
-        page.hits.borrow_mut().push(([x, y, w, 56.0], Hit::Button(Focus::Trailer)));
-    }
-    // An open list over the buttons.
-    if focus == Focus::QualitySelect && !series {
-        let options: Vec<String> = qualities.iter().map(|q| (*q).to_owned()).collect();
-        let selected = qualities.iter().position(|q| Some(*q) == page.quality.as_deref());
-        draw_dropdown(p, page, play_box, &options, &[], selected, view);
-    } else if focus == Focus::VersionSelect
-        && let Some(b) = version_box
-    {
-        let options: Vec<String> =
-            versions.iter().map(|v| details::version_label(v, tr(lang, "videoVersion"))).collect();
-        let metas: Vec<String> = versions.iter().map(|v| version_length(lang, v)).collect();
-        let selected = versions.iter().position(|v| v.number == page.version);
-        draw_dropdown(p, page, b, &options, &metas, selected, view);
-    }
-}
-
-fn version_length(lang: crate::i18n::Lang, v: &Video) -> String {
-    if v.duration == 0 {
-        return String::new();
-    }
-    duration_text(lang, v.duration / 60)
-}
-
-/// A list opened from a button, above it (.item-dropdown).
-fn draw_dropdown(
-    p: &mut Painter,
-    page: &ItemPage,
-    at: [f32; 3],
-    options: &[String],
-    metas: &[String],
-    selected: Option<usize>,
-    view: (f32, f32),
-) {
-    page.hits.borrow_mut().push(([0.0, 0.0, view.0, view.1], Hit::Backdrop));
-    let row = 48.0;
-    let widest = options.iter().map(|o| p.measure(MEDIUM, 20.0, o)).fold(0.0f32, f32::max);
-    let meta_w = metas.iter().map(|m| p.measure(REGULAR, 16.0, m)).fold(0.0f32, f32::max);
-    let w = (widest + if meta_w > 0.0 { meta_w + 24.0 } else { 0.0 } + 48.0).max(200.0).max(at[2]);
-    let h = options.len() as f32 * row + 16.0;
-    let (x, y) = (at[0], at[1] - 8.0 - h);
-    p.gfx.shadow(p.px(x), p.px(y + 4.0), p.px(w), p.px(h), p.px(20.0), Color([0, 0, 0, 204]));
-    p.bordered(x, y, w, h, 4.0, 2.0, PANEL_BORDER, PANEL);
-    for (i, o) in options.iter().enumerate() {
-        let ry = y + 8.0 + i as f32 * row;
-        let focused = page.dropdown == i;
-        if focused {
-            p.rect(x + 2.0, ry, w - 4.0, row, RED);
+        let id = look::name_of("card-button", page.serial, which as u64);
+        let on = live && focus == which && !open_list;
+        look::button(p, id, [x, y, w, BUTTON_H], &label, kind, on, wait, a * come);
+        if live {
+            page.hits.borrow_mut().push(([x, y, w, BUTTON_H], Hit::Button(which)));
         }
-        let color = if Some(i) == selected && !focused { theme::ACCENT_TEXT } else { WHITE };
-        p.text_box(MEDIUM, 20.0, row, x + 20.0, ry, o, color, w - 40.0);
-        if let Some(m) = metas.get(i).filter(|m| !m.is_empty()) {
-            let mw = p.measure(REGULAR, 16.0, m);
-            p.text_box(REGULAR, 16.0, row, x + w - 20.0 - mw, ry, m, Color([255, 255, 255, 170]), mw + 2.0);
-        }
-        page.hits.borrow_mut().push(([x, ry, w, row], Hit::Option(i)));
     }
+    p.whole();
 }
 
-/// The full information page: description, people, voices, subtitles and
-/// similar titles; it scrolls.
-fn draw_full(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
+// ---------- Lists at the right ----------
+
+/// The list open over the card: qualities, versions or bookmark folders.
+fn draw_lists(p: &mut Painter, page: &ItemPage, live: bool, view: (f32, f32)) {
     let lang = p.lang;
-    let Some(d) = page.details.as_ref() else { return };
-    let (x0, top) = (SUMMARY_LEFT, 74.0);
-    let width = view.0 - MENU_W - 112.0;
-    // Background (.item-details-page).
-    let h = view.1;
-    p.gradient(MENU_W, 0.0, view.0 - MENU_W, h * 0.18, Color([8, 8, 8, 20]), Color([8, 8, 8, 148]));
-    p.gradient(MENU_W, h * 0.18, view.0 - MENU_W, h * 0.20, Color([8, 8, 8, 148]), Color([8, 8, 8, 235]));
-    p.gradient(MENU_W, h * 0.38, view.0 - MENU_W, h * 0.62, Color([8, 8, 8, 235]), Color([8, 8, 8, 250]));
-    let scroll = page.scroll.get().round();
-    let mut y = top - scroll;
-    p.clip(MENU_W, 0.0, view.0 - MENU_W, view.1);
-    // "Back to the description".
-    let text = tr(lang, "backToSummary");
-    let tw = p.measure(REGULAR, 18.0, text);
-    let (bw, bh) = (tw + 50.0, 34.0);
-    p.round_rect(x0, y, bw, bh, bh / 2.0, theme::POSITIVE_LINE);
-    p.round_rect(x0 + 1.0, y + 1.0, bw - 2.0, bh - 2.0, bh / 2.0 - 1.0, theme::POSITIVE_DARK);
-    p.icon(Icon::ChevronUp, x0 + 11.0, y + bh / 2.0 - 9.0, 18.0, GREEN);
-    p.text_box(REGULAR, 18.0, bh, x0 + 36.0, y, text, WHITE, tw + 2.0);
-    page.hits.borrow_mut().push(([x0, y, bw, bh], Hit::CloseDetails));
-    y += bh + 16.0;
-    // Left: the title and the description.
-    let left_w = (width - 56.0) * 0.6;
-    let right_x = x0 + left_w + 56.0;
-    let right_w = (width - left_w - 56.0).min(width * 0.42);
-    let mut ly = y;
-    for line in p.lines(BOLD, 36.0, &d.item.title, left_w, 3) {
-        p.text_box(BOLD, 36.0, 43.2, x0, ly, &line, WHITE, left_w);
-        ly += 43.2;
-    }
-    ly += 20.0;
-    if !d.plot.is_empty() {
-        p.text_box(MEDIUM, 22.0, 30.0, x0, ly, tr(lang, "synopsis"), GREEN, left_w);
-        ly += 38.0;
-        for line in p.lines(REGULAR, 26.0, &d.plot, left_w, 60) {
-            p.text_box(REGULAR, 26.0, 39.0, x0, ly, &line, PLOT, left_w);
-            ly += 39.0;
-        }
-    }
-    // Right: country, director, cast, voices, subtitles.
-    let mut ry = y;
-    let label = |p: &mut Painter, text: &str, x: f32, y: f32| {
-        p.text_box(MEDIUM, 23.0, 30.0, x, y, &format!("{text}:"), theme::TEXT_BODY, 300.0) + 8.0
+    let mut kept = KeptPanel::default();
+    let open = if let Some(f) = &page.folders {
+        kept.title = tr(lang, "toBookmarks").to_owned();
+        kept.focus = f.focus;
+        kept.rows =
+            f.list.iter().map(|x| (x.title.clone(), x.count.to_string(), f.marked.contains(&x.id))).collect();
+        true
+    } else if page.focus == Focus::QualitySelect {
+        kept.title = tr(lang, "qualityShort").to_owned();
+        kept.focus = page.dropdown;
+        let row = |q: &&'static str| {
+            let (name, lines) = look::stream_quality(q, lang);
+            (name, lines, Some(*q) == page.quality.as_deref())
+        };
+        kept.rows = page.qualities().iter().map(row).collect();
+        true
+    } else if page.focus == Focus::VersionSelect {
+        kept.title = tr(lang, "videoVersions").to_owned();
+        kept.focus = page.dropdown;
+        let row = |v: &Video| {
+            let long = if v.duration > 0 { look::duration(v.duration / 60, lang) } else { String::new() };
+            (details::version_label(v, tr(lang, "videoVersion")), long, v.number == page.version)
+        };
+        kept.rows = page.versions().iter().map(row).collect();
+        true
+    } else {
+        false
     };
-    let countries = d.countries.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
-    if !countries.is_empty() {
-        let lw = label(p, tr(lang, "country"), right_x, ry);
-        for line in p.lines(REGULAR, 23.0, &countries, right_w - lw, 3) {
-            p.text_box(REGULAR, 23.0, 30.0, right_x + lw, ry, &line, VALUE, right_w - lw);
-            ry += 30.0;
-        }
-        ry += 14.0;
-    }
-    if !d.directors.is_empty() {
-        let lw = label(p, tr(lang, "director"), right_x, ry);
-        let names: Vec<String> = d.directors.iter().take(3).cloned().collect();
-        let boxes = chip_layout(p, &names, 22.0, 6.0, 30.0, 9.0, right_x + lw, right_w - lw);
-        for (i, (n, b)) in names.iter().zip(&boxes).enumerate() {
-            p.text_box(REGULAR, 22.0, 30.0, b[0] + 6.0, ry + b[1], n, GREEN, b[2]);
-            page.hits.borrow_mut().push(([b[0], ry + b[1], b[2], b[3]], Hit::Director(i)));
-        }
-        ry += boxes.last().map_or(30.0, |b| b[1] + b[3]) + 18.0;
-    }
-    let cast = page.cast();
-    if !cast.is_empty() {
-        let lw = label(p, tr(lang, "cast"), right_x, ry);
-        let boxes = chip_layout(p, cast, 22.0, 6.0, 30.0, 6.0, right_x + lw, right_w - lw);
-        for (i, (n, b)) in cast.iter().zip(&boxes).enumerate() {
-            let (bx, by) = (b[0], ry + b[1]);
-            let focused = page.focus == Focus::Cast && page.meta_focus == i;
-            if focused {
-                p.round_rect(bx, by, b[2], b[3], 8.0, theme::POSITIVE_SOFT);
-                p.rect(bx + 4.0, by + b[3] - 2.0, b[2] - 8.0, 2.0, GREEN);
-            }
-            p.text_box(REGULAR, 22.0, 30.0, bx + 6.0, by, n, if focused { GREEN_LIGHT } else { GREEN }, b[2]);
-            page.hits.borrow_mut().push(([bx, by, b[2], b[3]], Hit::Cast(i)));
-        }
-        ry += boxes.last().map_or(30.0, |b| b[1] + b[3]) + 18.0;
-    }
-    if let Some(v) = page.video() {
-        if !v.audios.is_empty() {
-            let lw = label(p, tr(lang, "audio"), right_x, ry);
-            let shown = v.audios.len().min(6);
-            for (i, a) in v.audios.iter().take(6).enumerate() {
-                let name = details::audio_name(a, true);
-                let w = p.text_box(REGULAR, 23.0, 30.0, right_x + lw, ry, &name, PLOT, right_w - lw - 60.0);
-                if i + 1 == shown && v.audios.len() > shown {
-                    let more = format!("+{}", v.audios.len() - shown);
-                    let mw = p.measure(BOLD, 19.0, &more) + 16.0;
-                    p.round_rect(right_x + lw + w + 8.0, ry + 3.0, mw, 24.0, 12.0, theme::POSITIVE_SOFT);
-                    p.text_box(BOLD, 19.0, 24.0, right_x + lw + w + 16.0, ry + 3.0, &more, GREEN_LIGHT, mw);
-                }
-                ry += 36.0;
-            }
-            ry += 12.0;
-        }
-        if !v.subtitles.is_empty() {
-            let lw = label(p, tr(lang, "subtitles"), right_x, ry);
-            for line in p.lines(REGULAR, 23.0, &details::summarize_subtitles(&v.subtitles), right_w - lw, 4) {
-                p.text_box(REGULAR, 23.0, 30.0, right_x + lw, ry, &line, VALUE, right_w - lw);
-                ry += 30.0;
-            }
-            ry += 18.0;
-        }
-    }
-    y = ly.max(ry) + 22.0;
-    // Similar titles.
-    if !page.similar.is_empty() {
-        p.text_box(BOLD, 26.0, 34.0, x0, y, tr(lang, "similar"), WHITE, width);
-        y += 50.0;
-        let gap = 32.0;
-        let cols = (((width + gap) / (200.0 + gap)).floor() as usize).max(1);
-        let card_w = (width - (cols - 1) as f32 * gap) / cols as f32;
-        let style = browse::grid_card(card_w);
-        let pitch_y = style.height() + gap;
-        let mut cards = Vec::new();
-        for (i, item) in page.similar.iter().enumerate() {
-            let (cx, cy) = (x0 + (i % cols) as f32 * (card_w + gap), y + (i / cols) as f32 * pitch_y);
-            if cy > view.1 || cy + style.height() < 0.0 {
-                continue;
-            }
-            let focused = page.focus == Focus::Similar && page.similar_focus == i;
-            let poster = p.poster(item, &style, if focused { 0 } else { 1 });
-            cards.push(CardDraw {
-                x: cx,
-                y: cy,
-                item: Some(item),
-                style,
-                focused,
-                scale: if focused { 1.0 + crate::browse_ui::FOCUS_SCALE } else { 1.0 },
-                poster,
-                focus_age: 0.0,
-                badge: None,
-                badge_new: false,
-                hide_year: false,
-            });
-            page.hits.borrow_mut().push(([cx, cy, card_w, style.height()], Hit::Similar(i)));
-        }
-        draw_cards(p, &cards);
-        let rows = page.similar.len().div_ceil(cols);
-        y += rows as f32 * pitch_y;
-        // The focused card stays on screen.
-        if page.focus == Focus::Similar {
-            let row = page.similar_focus / cols;
-            let card_top = y - rows as f32 * pitch_y + row as f32 * pitch_y;
-            let below = card_top + style.height() + 24.0 - view.1;
-            let above = 24.0 - card_top;
-            let wanted = if below > 0.0 {
-                scroll + below
-            } else if above > 0.0 {
-                (scroll - above).max(0.0)
-            } else {
-                scroll
-            };
-            page.scroll.set(wanted);
-        }
-        // Columns for the page's arrows.
-        page.similar_columns.set(cols);
-    }
-    p.unclip();
-    // The drawing keeps the scroll in range (the content's height is known
-    // only here).
-    let content = y + scroll + 32.0;
-    let max = (content - view.1).max(0.0);
-    page.scroll_max.set(max);
-    if page.scroll.get() > max {
-        page.scroll.set(max);
-    }
-}
-
-fn draw_folders(p: &mut Painter, page: &ItemPage, f: &crate::item::Folders, view: (f32, f32)) {
-    let lang = p.lang;
-    page.hits.borrow_mut().push(([0.0, 0.0, view.0, view.1], Hit::Backdrop));
-    p.rect(0.0, 0.0, view.0, view.1, Color([0, 0, 0, 178]));
-    let (w, row) = (600.0, 60.0);
-    let list_h = if f.list.is_empty() { 60.0 } else { f.list.len().min(8) as f32 * row };
-    let h = 32.0 + 40.0 + 24.0 + list_h + 32.0;
-    let (x, y) = ((view.0 - w) / 2.0, (view.1 - h) / 2.0);
-    p.round_rect(x, y, w, h, 12.0, PANEL);
-    p.text_box(BOLD, 28.0, 40.0, x + 32.0, y + 32.0, tr(lang, "addToBookmarks"), WHITE, w - 64.0);
-    let top = y + 32.0 + 40.0 + 24.0;
-    if f.list.is_empty() {
-        p.text_box(REGULAR, 22.0, 60.0, x + 32.0, top, tr(lang, "errorNoItems"), SOFT, w - 64.0);
+    let v = p.motion.to(Key("list", page.serial, 0), if open && live { 1.0 } else { 0.0 }, LAYER);
+    if v < 0.004 {
+        p.stage.kept.first = 0;
         return;
     }
-    // Eight lines at most, scrolled to the focus.
-    let first = f.focus.saturating_sub(7);
-    for (i, folder) in f.list.iter().enumerate().skip(first).take(8) {
-        let ry = top + (i - first) as f32 * row;
-        let focused = f.focus == i;
-        if focused {
-            p.round_rect(x + 16.0, ry, w - 32.0, row - 4.0, 8.0, RED);
-        }
-        let count = folder.count.to_string();
-        let cw = p.measure(REGULAR, 20.0, &count);
-        let marked = f.marked.contains(&folder.id);
-        let name_w = w - 64.0 - cw - if marked { 40.0 } else { 0.0 } - 16.0;
-        p.text_box(MEDIUM, 22.0, row - 4.0, x + 32.0, ry, &folder.title, WHITE, name_w);
-        if marked {
-            let color = if focused { WHITE } else { theme::POSITIVE };
-            p.icon(Icon::Check, x + w - 32.0 - cw - 34.0, ry + (row - 4.0 - 24.0) / 2.0, 24.0, color);
-        }
-        p.text_box(
-            REGULAR,
-            20.0,
-            row - 4.0,
-            x + w - 32.0 - cw,
-            ry,
-            &count,
-            if focused { WHITE } else { SOFT },
-            cw + 2.0,
-        );
-        page.hits.borrow_mut().push(([x + 16.0, ry, w - 32.0, row - 4.0], Hit::Folder(i)));
+    if open {
+        kept.first = browse_ui::panel_first(view.1, kept.focus, kept.rows.len(), p.stage.kept.first);
+        p.stage.kept = kept;
     }
-    if page.folders_busy {
-        draw_spinner(p, x + w - 40.0, y + 52.0, 10.0);
+    let kept = p.stage.kept.clone();
+    let rows: Vec<PanelRow> = kept
+        .rows
+        .iter()
+        .map(|(text, right, current)| PanelRow { text, right, current: *current, icon: None })
+        .collect();
+    let [x, y, w, _] = browse_ui::panel(p, view, v, &kept.title, &rows, kept.focus, kept.first, open && live);
+    if rows.is_empty() {
+        p.text_box(REGULAR, 28.0, 60.0, x + 20.0, y, tr(lang, "errorNoItems"), theme::TEXT_2, w - 40.0);
+    }
+    if !(open && live) {
+        return;
+    }
+    let mut hits = page.hits.borrow_mut();
+    hits.push(([0.0, 0.0, view.0, view.1], Hit::Backdrop));
+    for i in kept.first..kept.rows.len() {
+        let y = y + (i - kept.first) as f32 * crate::browse::OPTION_H;
+        let to = if page.folders.is_some() { Hit::Folder(i) } else { Hit::Option(i) };
+        hits.push(([x, y, w, crate::browse::OPTION_H - 8.0], to));
     }
 }
 
-// ---------- Seasons ----------
+// ---------- The full information ----------
 
-/// An episode card: thumbnail (or the series' poster, or the number),
-/// length, the watched mark, "Episode N" and its title.
-#[allow(clippy::too_many_arguments)]
-fn episode_card(p: &mut Painter, e: &Video, poster: &str, x: f32, y: f32, w: f32, thumb_h: f32, focused: bool) {
+fn draw_details(p: &mut Painter, page: &ItemPage, item: &crate::kinopub::Item, more: f32, live: bool, view: (f32, f32)) {
+    let Some(d) = page.details.as_ref() else { return };
     let lang = p.lang;
-    let watched = e.finished();
-    p.round_rect(x, y, w, thumb_h, 4.0, theme::SURFACE);
-    let url = if e.thumbnail.trim().is_empty() { poster } else { e.thumbnail.trim() };
-    let mut drawn = false;
-    if !url.is_empty() {
-        let key = ImageKey { id: url_hash(url) | THUMB_KEY, width: p.px(w) as u32, height: p.px(thumb_h) as u32 };
-        if let Some((t, age)) = p.images.get(key, if focused { 0 } else { 1 }, || Source::Url(url.to_owned())) {
-            let alpha = (age / crate::browse_ui::FADE_IN).min(1.0) * if watched { 0.6 } else { 1.0 };
-            let (x0, y0, x1, y1) = (p.px(x), p.px(y), p.px(x + w), p.px(y + thumb_h));
-            p.gfx.image(&t, x0, y0, x1 - x0, y1 - y0, 4.0 * p.s, (255.0 * alpha) as u8);
-            drawn = true;
+    let base = p.gfx.alpha;
+    // The text at the left waits until the title has passed over its place.
+    let text_a = ((more - 0.86) / 0.14).clamp(0.0, 1.0);
+    let plot = d.plot.trim();
+    let mut w = 780.0;
+    let mut lines = p.lines(REGULAR, 28.0, plot, w, 8);
+    if lines.len() > 7 {
+        // A long one gets a wider column and all its lines.
+        w = 900.0;
+        lines = p.lines(REGULAR, 28.0, plot, w, 40);
+    }
+    let facts = fact_rows(page, lang);
+    // Measured first: the titles below stand under the longer side.
+    let plot_h = if lines.is_empty() { 0.0 } else { 40.0 * lines.len() as f32 + 26.0 };
+    let mut facts_h = 0.0;
+    let fact_lines: Vec<Vec<String>> = facts
+        .iter()
+        .map(|(_, value)| {
+            let lines = p.lines(REGULAR, 26.0, value, w - 194.0, 2);
+            facts_h += 38.0 * lines.len().max(1) as f32 + 6.0;
+            lines
+        })
+        .collect();
+    let similar_y = SIMILAR_Y.max(158.0 + plot_h + facts_h + 26.0);
+    // Down at the similar titles the page moves up until they are whole.
+    let away = if page.focus == Focus::Similar { (similar_y + 58.0 + 408.0 + 92.0 - view.1).max(0.0) } else { 0.0 };
+    let scroll = p.motion.to(Key("card", page.serial, 3), away, SCROLL);
+    let base_shift = p.gfx.shift_y;
+    p.gfx.shift_y = base_shift - p.px(scroll);
+
+    p.gfx.alpha = base * text_a;
+    let mut y = 158.0;
+    for line in &lines {
+        p.text_box(REGULAR, 28.0, 40.0, LEFT, y, line, theme::TEXT_BODY, w + 20.0);
+        y += 40.0;
+    }
+    if !lines.is_empty() {
+        y += 26.0;
+    }
+    for ((name, _), lines) in facts.iter().zip(&fact_lines) {
+        p.text_box(REGULAR, 26.0, 38.0, LEFT, y, tr(lang, name), theme::TEXT_2, 180.0);
+        let x = LEFT + 194.0;
+        if *name == "factGenres" {
+            draw_genres(p, page, x, y, live);
+        } else {
+            for (i, line) in lines.iter().enumerate() {
+                p.text_box(REGULAR, 26.0, 38.0, x, y + 38.0 * i as f32, line, WHITE, w - 180.0);
+            }
         }
+        y += 38.0 * lines.len().max(1) as f32 + 6.0;
     }
-    if !drawn {
-        p.gradient(x, y, w, thumb_h, theme::RAISED, theme::SURFACE);
-        p.text_centred(BOLD, 48.0, thumb_h, x + w / 2.0, y, &e.number.to_string(), theme::LINE);
-    }
-    if e.duration > 0 {
-        let text = format!("{} {}", e.duration / 60, tr(lang, "minuteShort"));
-        let tw = p.measure(REGULAR, 18.0, &text);
-        let (bx, by) = (x + w - 8.0 - tw - 12.0, y + thumb_h - 8.0 - 26.0);
-        p.round_rect(bx, by, tw + 12.0, 26.0, 2.0, Color([0, 0, 0, 204]));
-        p.text_box(REGULAR, 18.0, 26.0, bx + 6.0, by, &text, WHITE, tw + 2.0);
-    }
-    if watched {
-        p.round_rect(x + w - 8.0 - 24.0, y + 8.0, 24.0, 24.0, 12.0, theme::POSITIVE);
-        p.icon(Icon::Check, x + w - 8.0 - 20.0, y + 12.0, 16.0, Color::rgb(0x000000));
-    }
-    if focused {
-        p.gfx.frame(p.px(x - 3.0), p.px(y - 3.0), p.px(w + 6.0), p.px(thumb_h + 6.0), p.px(3.0), RED);
-    }
-    let number = format!("{} {}", tr(lang, "episode"), e.number);
-    p.text_box(REGULAR, 18.0, 22.0, x + 4.0, y + thumb_h + 12.0, &number, theme::TEXT_3, w - 8.0);
-    let title = if e.title.trim().is_empty() { number.clone() } else { e.title.clone() };
-    p.text_box(MEDIUM, 22.0, 28.0, x + 4.0, y + thumb_h + 38.0, &title, WHITE, w - 8.0);
+    p.gfx.alpha = base;
+    draw_people(p, page, live);
+    draw_similar(p, page, similar_y, more, live, view);
+    p.gfx.shift_y = base_shift;
+    let _ = item;
 }
 
-pub fn draw_seasons(p: &mut Painter, page: &SeasonsPage, view: (f32, f32)) {
+/// Country, genres, voices and subtitles; the ones KinoPub knows.
+fn fact_rows(page: &ItemPage, lang: Lang) -> Vec<(&'static str, String)> {
+    let Some(d) = page.details.as_ref() else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut add = |name: &'static str, value: String| {
+        if !value.is_empty() {
+            out.push((name, value));
+        }
+    };
+    add("factCountry", d.countries.iter().take(3).cloned().collect::<Vec<_>>().join(", "));
+    add("factGenres", page.genres().iter().map(|g| g.title.clone()).collect::<Vec<_>>().join(", "));
+    if let Some(v) = page.video() {
+        // Each kind of voice once, with how many there are of it.
+        let mut kinds: Vec<(String, usize)> = Vec::new();
+        for a in &v.audios {
+            let name = if a.kind.trim().is_empty() { details::language_name(&a.lang) } else { a.kind.trim().to_owned() };
+            match kinds.iter_mut().find(|k| k.0 == name) {
+                Some(k) => k.1 += 1,
+                None => kinds.push((name, 1)),
+            }
+        }
+        let each = kinds.into_iter().enumerate().map(|(i, (name, n))| {
+            let name = if i == 0 { name } else { uncapital(&name) };
+            if n > 1 { format!("{name} ×{n}") } else { name }
+        });
+        add("factVoices", each.collect::<Vec<_>>().join(", "));
+        let mut langs: Vec<String> = Vec::new();
+        for s in &v.subtitles {
+            let name = details::language_name(&s.lang);
+            if !name.is_empty() && !langs.contains(&name) {
+                langs.push(name);
+            }
+        }
+        add("factSubtitles", langs.join(", "));
+    }
+    let _ = lang;
+    out
+}
+
+/// The genres, each of which opens its catalog.
+fn draw_genres(p: &mut Painter, page: &ItemPage, x: f32, y: f32, live: bool) {
+    let mut at = x;
+    let genres = page.genres();
+    for (i, g) in genres.iter().enumerate() {
+        let name = if i == 0 { g.title.clone() } else { uncapital(&g.title) };
+        let w = p.measure(REGULAR, 26.0, &name);
+        let on = live && page.focus == Focus::Genres && page.meta_focus == i;
+        let id = look::name_of("genre", page.serial, i as u64);
+        let rect = [at - 12.0, y - 2.0, w + 24.0, 42.0];
+        let held = look::held(p, id, on).clamp(0.0, 1.0);
+        p.round_rect(rect[0], rect[1], rect[2], rect[3], 10.0, alpha(Color([255, 255, 255, 46]), held));
+        p.text_box(REGULAR, 26.0, 38.0, at, y, &name, WHITE, w + 4.0);
+        if on {
+            look::focus_button(p, id, rect, 10.0);
+        }
+        if live {
+            add_hit(p, page, rect, Hit::Genre(i));
+        }
+        at += w;
+        if i + 1 < genres.len() {
+            let c = alpha(WHITE, 1.0 - held);
+            at += p.text_box(REGULAR, 26.0, 38.0, at, y, ",", c, 20.0) + 8.0;
+        }
+    }
+}
+
+/// A pointer target where it is drawn now.
+fn add_hit(p: &Painter, page: &ItemPage, rect: [f32; 4], hit: Hit) {
+    let (dx, dy) = p.shift();
+    page.hits.borrow_mut().push(([rect[0] + dx, rect[1] + dy, rect[2], rect[3]], hit));
+}
+
+/// The people, one under another: directors, then the cast. The list moves
+/// under the focus.
+fn draw_people(p: &mut Painter, page: &ItemPage, live: bool) {
+    let lang = p.lang;
+    let people = page.people();
+    if people.is_empty() {
+        return;
+    }
+    let directors = page.directors();
+    let focused = live && page.focus == Focus::Cast;
+    let first = if page.focus == Focus::Cast { (page.meta_focus + 3).saturating_sub(PEOPLE_SHOWN) } else { 0 };
+    let first = first.min(people.len().saturating_sub(PEOPLE_SHOWN));
+    let scroll = p.motion.to(Key("card", page.serial, 4), first as f32 * PERSON, SCROLL);
+    let place = |i: usize| PEOPLE_Y + i as f32 * PERSON + if i >= directors && directors > 0 { 12.0 } else { 0.0 };
+    let bottom = PEOPLE_Y + PEOPLE_SHOWN as f32 * PERSON + 12.0;
+    let base = p.gfx.alpha;
+    for (i, name) in people.iter().enumerate() {
+        let y = place(i) - scroll;
+        // Those that leave the list go out at its ends.
+        let shown = ((y - PEOPLE_Y + PERSON) / PERSON).min((bottom - y) / PERSON).clamp(0.0, 1.0);
+        if shown <= 0.0 {
+            continue;
+        }
+        p.gfx.alpha = base * shown;
+        if i == 0 || i == directors {
+            let key = if i < directors { "roleDirector" } else { "roleCast" };
+            let role = tr(lang, key);
+            let w = p.measure(REGULAR, 28.0, role);
+            p.text_box(REGULAR, 28.0, 46.0, ROLE_RIGHT - w, y, role, theme::TEXT_2, w + 2.0);
+        }
+        let w = p.measure(MEDIUM, 32.0, name).min(560.0);
+        let on = focused && page.meta_focus == i;
+        let id = look::name_of("person", page.serial, i as u64);
+        let rect = [PEOPLE_X - 16.0, y, w + 32.0, 46.0];
+        let held = look::held(p, id, on).clamp(0.0, 1.0);
+        p.round_rect(rect[0], rect[1], rect[2], rect[3], 10.0, alpha(Color([255, 255, 255, 46]), held));
+        p.text_box(MEDIUM, 32.0, 46.0, PEOPLE_X, y, name, WHITE, w + 2.0);
+        if on {
+            look::focus_button(p, id, rect, 10.0);
+        }
+        if live && shown > 0.5 {
+            add_hit(p, page, rect, Hit::Person(i));
+        }
+    }
+    p.gfx.alpha = base;
+}
+
+/// A row of titles like this one.
+fn draw_similar(p: &mut Painter, page: &ItemPage, y: f32, more: f32, live: bool, view: (f32, f32)) {
+    if page.similar.is_empty() {
+        return;
+    }
+    let come = p.motion.from(Key("card-in", page.serial, 8), 0.0, 1.0, LAYER);
+    let a = come.clamp(0.0, 1.0);
+    let y = y + (1.0 - more) * 50.0 + (1.0 - come) * 50.0;
+    p.text_box(MEDIUM, 32.0, 40.0, LEFT, y, tr(p.lang, "similar"), alpha(Color::rgb(0xdcdce2), a), 800.0);
+    let scroll = page.similar_scroll.value(p.now).round();
+    let went = if live { page.went.take() } else { (0.0, 0.0) };
+    let mut cards = Vec::new();
+    for (i, item) in page.similar.iter().enumerate() {
+        let x = LEFT + i as f32 * CARD_STEP - scroll;
+        if x > view.0 || x + ROW_CARD.poster_w < LEFT - 62.0 {
+            continue;
+        }
+        let focused = live && page.focus == Focus::Similar && page.similar_focus == i;
+        let id = look::name_of("similar", page.serial, i as u64);
+        if focused && went != (0.0, 0.0) {
+            look::lean(p, id, went.0, went.1);
+        }
+        let poster = p.poster(item, &ROW_CARD, if focused { 0 } else { 2 });
+        let card_y = y + 58.0;
+        cards.push(CardDraw {
+            x,
+            y: card_y,
+            id,
+            item: Some(item),
+            style: ROW_CARD,
+            focused,
+            poster,
+            alpha: a,
+            focus_age: 0.0,
+            note: None,
+            note_new: false,
+        });
+        if live {
+            add_hit(p, page, [x, card_y, ROW_CARD.poster_w, ROW_CARD.height()], Hit::Similar(i));
+        }
+    }
+    p.beside(LEFT);
+    look::draw_cards(p, &cards);
+    p.whole();
+}
+
+// ---------- The episodes ----------
+
+/// The seasons as tabs and the episodes of the open one.
+fn draw_episodes(p: &mut Painter, page: &SeasonsPage, live: bool, view: (f32, f32)) {
     let lang = p.lang;
     page.hits.borrow_mut().clear();
-    p.rect(MENU_W, 0.0, view.0 - MENU_W, view.1, theme::BG);
-    let x0 = MENU_W + seasons::PAD_X;
+    page.view.set(view);
     let Some(d) = page.details.as_ref() else {
         match &page.failed {
-            Some(why) => {
-                let text = format!("{} ({why})", tr(lang, "errorLoading"));
-                p.text_centred(MEDIUM, 24.0, 40.0, MENU_W + (view.0 - MENU_W) / 2.0, view.1 / 2.0 - 20.0, &text, RED);
+            Some(_) => {
+                p.text_box(REGULAR, 44.0, 56.0, LEFT, 400.0, tr(lang, "errorLoading"), theme::TEXT_2, 1500.0);
             }
-            None => draw_spinner(p, MENU_W + (view.0 - MENU_W) / 2.0, view.1 / 2.0, 18.0),
+            None => look::waiting(p, view.0 / 2.0, view.1 / 2.0, 30.0, theme::TEXT_2),
         }
         return;
     };
     if d.seasons.is_empty() {
-        p.text_centred(
-            REGULAR,
-            18.0,
-            30.0,
-            MENU_W + (view.0 - MENU_W) / 2.0,
-            view.1 / 2.0,
-            tr(lang, "noSeasonsAvailable"),
-            theme::TEXT_3,
-        );
+        p.text_box(REGULAR, 44.0, 56.0, LEFT, 400.0, tr(lang, "noSeasonsAvailable"), theme::TEXT_2, 1500.0);
         return;
     }
-    // Header: title, seasons, the green button's hint.
-    let y = seasons::TOP + p.top_inset;
-    let n = d.seasons.len();
-    let subtitle = if page.grid_mode() && n == 1 {
-        format!("{} {}", tr(lang, "season"), d.seasons[0].number)
-    } else {
-        format!("{n} {}", if n > 1 { tr(lang, "seasons") } else { tr(lang, "season") })
-    };
-    let title_w = p.text_box(BOLD, 32.0, 40.0, x0, y, &d.item.title, WHITE, view.0 - x0 - 520.0);
-    let sub_w = p.text_box(REGULAR, 22.0, 30.0, x0, y + 48.0, &subtitle, theme::TEXT_3, 600.0);
-    let watched = page.episode().is_some_and(|(_, e)| e.finished());
-    let label = if watched { tr(lang, "markUnwatched") } else { tr(lang, "markWatched") };
-    let lw = p.measure(MEDIUM, 22.0, label);
-    let (bx, by, bw, bh) = (x0 + title_w.max(sub_w) + 24.0, y + 14.0, lw + 36.0 + 38.0, 48.0);
-    p.round_rect(bx, by, bw, bh, 10.0, theme::KEY_GREEN);
-    for i in 0..2 {
-        p.round_rect(bx + 18.0 + 6.0 + i as f32 * 12.0, by + bh / 2.0 - 3.5, 7.0, 7.0, 3.5, WHITE);
-    }
-    p.text_box(MEDIUM, 22.0, bh, bx + 18.0 + 38.0, by, label, WHITE, lw + 2.0);
+    let (went, stuck) = if live { (page.went.take(), page.stuck.take()) } else { Default::default() };
+    p.motion.nudge(stuck.0 * 300.0, stuck.1 * 260.0);
+    let hint_x = draw_season_tabs(p, page, live, view);
+    let _ = hint_x;
 
-    let top = y + seasons::HEADER_H;
-    let view_h = view.1 - top;
-    p.clip(MENU_W, top - 6.0, view.0 - MENU_W, view_h + 6.0);
-    let scroll = page.scroll_y.value(p.now).round();
-    let poster = d.medium.as_str();
-    if page.grid_mode() {
-        let (cols, w) = browse::grid_layout(view.0);
-        let thumb = w * 0.5625;
-        let pitch_x = w + browse::GRID_GAP;
-        for (r, s) in d.seasons.iter().enumerate() {
-            let (sy, _) = page.grid_cell_y(r, 0);
-            if n > 1 {
-                let ty = top + sy - seasons::GRID_SECTION_H - scroll;
-                p.text_box(
-                    BOLD,
-                    26.0,
-                    40.0,
-                    x0,
-                    ty + 4.0,
-                    &format!("{} {}", tr(lang, "season"), s.number),
-                    WHITE,
-                    600.0,
-                );
-            }
-            for (c, e) in s.episodes.iter().enumerate() {
-                let (cy, h) = page.grid_cell_y(r, c);
-                let (ex, ey) = (x0 + (c % cols.max(1)) as f32 * pitch_x, top + cy - scroll);
-                if ey > view.1 || ey + h < top - 40.0 {
-                    continue;
-                }
-                let focused = page.row == r && page.col == c;
-                episode_card(p, e, poster, ex, ey, w, thumb, focused);
-                page.hits.borrow_mut().push(([ex, ey, w, h], (r, c)));
-            }
-        }
-        page.columns.set(cols);
-        page.view.set(view);
-    } else {
-        for (r, s) in d.seasons.iter().enumerate() {
-            let ry = top + r as f32 * seasons::ROW_H - scroll;
-            if ry > view.1 || ry + seasons::ROW_H < top {
-                continue;
-            }
-            p.text_box(BOLD, 26.0, 31.0, x0, ry, &format!("{} {}", tr(lang, "season"), s.number), WHITE, 600.0);
-            let sx = page.scroll_x.get(r).map_or(0.0, |t| t.value(p.now)).round();
-            let cy = ry + seasons::ROW_TITLE_H;
-            for (c, e) in s.episodes.iter().enumerate() {
-                let ex = x0 + c as f32 * (seasons::ROW_CARD_W + seasons::ROW_GAP) - sx;
-                if ex > view.0 || ex + seasons::ROW_CARD_W < MENU_W {
-                    continue;
-                }
-                let focused = page.row == r && page.col == c;
-                episode_card(p, e, poster, ex, cy, seasons::ROW_CARD_W, seasons::ROW_THUMB_H, focused);
-                let h = seasons::ROW_THUMB_H + seasons::INFO_H;
-                page.hits.borrow_mut().push(([ex, cy, seasons::ROW_CARD_W, h], (r, c)));
-            }
-        }
-        page.columns.set(1);
-        page.view.set(view);
+    // Another season comes in from its side.
+    let slide = Key("season", page.id, 0);
+    let came = Key("season", page.id, 1);
+    if p.stage.season.0 != page.id {
+        p.stage.season = (page.id, page.row);
+    } else if p.stage.season.1 != page.row {
+        let from = if page.row > p.stage.season.1 { 1.0 } else { -1.0 };
+        p.stage.season.1 = page.row;
+        p.motion.put(slide, from, LAYER);
+        p.motion.put(came, 0.0, FADE);
     }
-    p.unclip();
+    let dx = p.motion.to(slide, 0.0, LAYER) * 120.0;
+    let came = p.motion.to(came, 1.0, FADE).clamp(0.0, 1.0);
+
+    let season = &d.seasons[page.row];
+    let (columns, w) = seasons::layout(view.0);
+    let h = (w * 0.5625).round();
+    let scroll = page.scroll.value(p.now).round();
+    let mut last = None;
+    // Rows that leave dissolve under the seasons.
+    let edge = (seasons::TOP * p.s + p.gfx.shift_y, p.s);
+    p.gfx.dissolve(Some((edge.0 - 42.0 * edge.1, edge.0 - 14.0 * edge.1)), None);
+    for (i, e) in season.episodes.iter().enumerate() {
+        let x = LEFT + (i % columns) as f32 * (w + seasons::GAP) + dx;
+        let y = seasons::TOP + (i / columns) as f32 * page.pitch() - scroll;
+        let shown = came;
+        if y > view.1 || y + page.pitch() < seasons::TOP - 60.0 {
+            continue;
+        }
+        let focused = live && !page.on_tabs && i == page.col;
+        let tile = Tile { e, number: season.number, x, y, w, h, focused, shown };
+        if focused {
+            last = Some(tile);
+        } else {
+            draw_tile(p, page, d, &tile, went);
+        }
+        if live {
+            page.hits.borrow_mut().push(([x, y, w, h + 70.0], seasons::Hit::Episode(i)));
+        }
+    }
+    if let Some(tile) = last {
+        draw_tile(p, page, d, &tile, went);
+    }
+    p.whole();
+}
+
+struct Tile<'a> {
+    e: &'a Video,
+    number: u32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    focused: bool,
+    shown: f32,
+}
+
+fn draw_tile(p: &mut Painter, page: &SeasonsPage, d: &details::Details, t: &Tile, went: (f32, f32)) {
+    let lang = p.lang;
+    let e = t.e;
+    let id = look::name_of("episode", page.id ^ (t.number as u64) << 48, e.number as u64);
+    if t.focused && went != (0.0, 0.0) {
+        look::lean(p, id, went.0, went.1);
+    }
+    let watched = e.finished();
+    let left = e.progress_time().filter(|_| e.duration > 0);
+    let own = e.thumbnail.trim();
+    let frame = Frame {
+        url: if own.is_empty() { &d.wide } else { own },
+        own: !own.is_empty(),
+        number: e.number,
+        watched,
+        tick: false,
+        share: left.map(|at| (at / e.duration as f64) as f32),
+    };
+    let body = look::draw_frame(p, &frame, id, [t.x, t.y, t.w, t.h], t.focused, t.shown);
+    if t.focused && p.starting {
+        // The episode is being started.
+        let (cx, cy) = (body[0] + body[2] / 2.0, body[1] + body[3] / 2.0);
+        p.round_rect(cx - 44.0, cy - 44.0, 88.0, 88.0, 44.0, Color([0, 0, 0, 150]));
+        look::waiting(p, cx, cy, 24.0, WHITE);
+    }
+    let held = look::held(p, id, t.focused).clamp(0.0, 1.0);
+    let y = t.y + t.h + 12.0 + 5.0 * held;
+    let title = match e.title.trim() {
+        "" => format!("{} {}", tr(lang, "episode"), e.number),
+        name => format!("{}. {name}", e.number),
+    };
+    p.text_box(MEDIUM, 26.0, 34.0, t.x, y, &title, alpha(WHITE, t.shown), t.w);
+    let y = y + 34.0;
+    let green = alpha(theme::POSITIVE, t.shown);
+    if watched {
+        p.icon(Icon::Check, t.x, y + 4.0, 24.0, green);
+        p.text_box(REGULAR, 24.0, 32.0, t.x + 32.0, y, tr(lang, "episodeWatched"), green, t.w - 32.0);
+    } else if let Some(at) = left {
+        let minutes = ((e.duration as f64 - at).max(0.0) / 60.0).ceil().max(1.0) as u32;
+        let text = tr_with(lang, "remaining", &[("time", &look::duration(minutes, lang))]);
+        p.text_box(REGULAR, 24.0, 32.0, t.x, y, &text, green, t.w);
+    } else if e.duration > 0 {
+        let text = look::duration((e.duration / 60).max(1), lang);
+        p.text_box(REGULAR, 24.0, 32.0, t.x, y, &text, alpha(theme::TEXT_2, t.shown), t.w);
+    }
+}
+
+/// The seasons in a row, and what the green button does at its right end.
+fn draw_season_tabs(p: &mut Painter, page: &SeasonsPage, live: bool, view: (f32, f32)) -> f32 {
+    const Y: f32 = 142.0;
+    let lang = p.lang;
+    let Some(d) = page.details.as_ref() else { return view.0 };
+    let watched = page.episode().is_some_and(|(_, e)| e.finished());
+    let hint = tr(lang, if watched { "markUnwatched" } else { "markWatched" });
+    let hint_w = look::hint_width(p, hint, false);
+    let hint_x = view.0 - theme::RIGHT - hint_w;
+    let on_episode = p.motion.to(Key("season", page.id, 2), if page.on_tabs { 0.0 } else { 1.0 }, FADE);
+    look::hint(p, hint_x, Y + 26.0, 2, hint, false, on_episode.clamp(0.0, 1.0));
+    // The tabs move so that the open season has its neighbours beside it.
+    let names: Vec<String> = d.seasons.iter().map(|s| i18n::season_name(s.number, lang)).collect();
+    let widths: Vec<f32> = names.iter().map(|n| p.measure(MEDIUM, 32.0, n)).collect();
+    let gap = 44.0;
+    let place = |i: usize| widths[..i].iter().map(|w| w + gap).sum::<f32>();
+    let room = hint_x - 60.0 - LEFT;
+    let whole = place(names.len()) - gap;
+    let to = (place(page.row) + widths[page.row] / 2.0 - room / 2.0).clamp(0.0, (whole - room).max(0.0));
+    let scroll = p.motion.to(Key("season", page.id, 3), to, SCROLL);
+    for (i, name) in names.iter().enumerate() {
+        let x = LEFT + place(i) - scroll;
+        // Out of sight at both ends.
+        let edge = ((x + widths[i] - LEFT + 60.0) / 60.0).min((LEFT + room + 60.0 - x) / 60.0).clamp(0.0, 1.0);
+        if edge <= 0.0 {
+            continue;
+        }
+        let light = p.motion.to(Key("season-tab", page.id, i as u64), if i == page.row { 1.0 } else { 0.56 }, FADE);
+        p.text_box(MEDIUM, 32.0, 52.0, x, Y, name, alpha(WHITE, light * edge), widths[i] + 4.0);
+        let rect = [x - 18.0, Y - 2.0, widths[i] + 36.0, 56.0];
+        if i == page.row && page.on_tabs && live {
+            look::focus_button(p, look::name_of("season-tab", page.id, i as u64), rect, theme::BUTTON_RADIUS);
+        }
+        if live && names.len() > 1 {
+            page.hits.borrow_mut().push((rect, seasons::Hit::Tab(i)));
+        }
+    }
+    hint_x
 }
 
 /// The card's tree for the test channel: positions and states only.
 #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
 pub fn item_tree(page: &ItemPage) -> String {
     format!(
-        "{{\"role\":\"card\",\"loaded\":{},\"failed\":{},\"focus\":\"{}\",\"index\":{},\"series\":{},\"versions\":{},\"qualities\":{},\"quality\":{},\"expanded\":{},\"similar\":{},\"in_watchlist\":{},\"folders\":{},\"continue\":{},\"imdb_below_5\":{}}}",
+        "{{\"role\":\"card\",\"loaded\":{},\"failed\":{},\"focus\":\"{}\",\"index\":{},\"series\":{},\"versions\":{},\"qualities\":{},\"quality\":{},\"buttons\":[{}],\"position\":{},\"expanded\":{},\"similar\":{},\"in_watchlist\":{},\"folders\":{},\"continue\":{},\"imdb_below_5\":{}}}",
         page.details.is_some(),
         page.failed.is_some(),
         page.focus.name(),
@@ -900,6 +938,8 @@ pub fn item_tree(page: &ItemPage) -> String {
         page.versions().len(),
         page.qualities().len(),
         page.quality.as_ref().map_or("null".to_owned(), |q| format!("\"{q}\"")),
+        page.buttons().iter().map(|b| format!("\"{}\"", b.name())).collect::<Vec<_>>().join(","),
+        page.position().is_some(),
         page.expanded,
         page.similar.len(),
         page.in_watchlist,
@@ -922,29 +962,47 @@ pub fn item_tree(page: &ItemPage) -> String {
 pub fn seasons_tree(page: &SeasonsPage) -> String {
     let d = page.details.as_ref();
     format!(
-        "{{\"role\":\"seasons\",\"loaded\":{},\"seasons\":{},\"grid\":{},\"row\":{},\"column\":{},\"episodes_in_row\":{},\"watched\":{}}}",
+        "{{\"role\":\"seasons\",\"loaded\":{},\"seasons\":{},\"tabs\":{},\"row\":{},\"column\":{},\"columns\":{},\"episodes_in_row\":{},\"watched\":{}}}",
         d.is_some(),
         d.map_or(0, |d| d.seasons.len()),
-        page.grid_mode(),
+        page.on_tabs,
         page.row,
         page.col,
-        d.and_then(|d| d.seasons.get(page.row)).map_or(0, |s| s.episodes.len()),
+        seasons::layout(page.view.get().0).0,
+        page.episodes_in(page.row),
         page.episode().is_some_and(|(_, e)| e.finished())
     )
 }
 
-/// Pieces of the full information the tests can check without drawing.
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::i18n::Lang;
 
     #[test]
-    fn durations_read_as_on_the_web_card() {
-        assert_eq!(duration_text(Lang::Ru, 110), "1 ч 50 мин");
-        assert_eq!(duration_text(Lang::Ru, 45), "45 мин");
-        assert_eq!(duration_text(Lang::Ru, 120), "2 ч");
-        assert_eq!(type_label(Lang::Ru, "movie"), "Фильм");
-        assert_eq!(type_label(Lang::Ru, "unknown"), "unknown");
+    fn genres_and_titles_read_naturally() {
+        assert_eq!(uncapital("Детектив"), "детектив");
+        assert_eq!(uncapital("3D"), "3D");
+        assert_eq!(uncapital("HBO"), "HBO");
+        assert_eq!(uncapital(""), "");
+        assert_eq!(other_title("Чужой / Alien", Lang::Ru), Some("Alien"));
+        assert_eq!(other_title("Чужой / Alien", Lang::En), Some("Чужой"));
+        assert_eq!(other_title("Без перевода", Lang::Ru), None);
+        assert_eq!(other_title("Same / Same", Lang::Ru), None);
+    }
+
+    #[test]
+    fn the_main_button_says_what_it_does() {
+        let page = |json: &str| {
+            let mut p = ItemPage::new(77, None, 0.0);
+            let d = details::parse_details(json.as_bytes()).unwrap();
+            let answer = Ok(std::sync::Arc::new(crate::api::Data::Details(Box::new(d))));
+            p.answer(&crate::api::Ticket::Details { id: 77 }, &answer, None);
+            p
+        };
+        assert_eq!(play_text(&page(details::tests::SERIES), Lang::Ru), "1 сезон, 2 серия");
+        let film = page(details::tests::MOVIE);
+        let text = play_text(&film, Lang::Ru);
+        assert!(text.starts_with("Продолжить с "), "{text}");
+        assert_eq!(play_text(&ItemPage::new(1, None, 0.0), Lang::Ru), "Смотреть");
     }
 }

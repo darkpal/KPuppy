@@ -27,9 +27,9 @@ problemNoStream	KinoPub has no stream for this video	У KinoPub нет пото�
 otherQuality	Choose another quality	Выбрать другое качество	Вибрати іншу якість	Andere Qualität wählen
 subtitlesOffHint	off	выкл.	вимк.	aus
 subtitleSize	Size	Размер	Розмір	Größe
-subtitleSmall	small	мелкий	дрібний	klein
-subtitleMedium	medium	средний	середній	mittel
-subtitleLarge	large	крупный	великий	groß
+subtitleSmall	Small	Мелкий	Дрібний	Klein
+subtitleMedium	Medium	Средний	Середній	Mittel
+subtitleLarge	Large	Крупный	Великий	Groß
 subtitleBackground	Background	Подложка	Підкладка	Hintergrund
 streamInfo	Stream details	Сведения о потоке	Відомості про потік	Stream-Details
 bufferAhead	buffer {n} s	буфер {n} с	буфер {n} с	Puffer {n} s
@@ -37,3 +37,56 @@ keySpace	Space	Пробел	Пробіл	Leerzeichen
 keyClear	Clear	Очистить	Очистити	Löschen
 keyDone	Done	Готово	Готово	Fertig
 systemPlayerFailed	The TV's player did not open	Не удалось открыть плеер телевизора	Не вдалося відкрити плеєр телевізора	Der Player des Fernsehers ließ sich nicht öffnen
+menuCatalog	Catalogue	Каталог	Каталог	Katalog
+menuMine	Mine	Моё	Моє	Meins
+leftStoppedAt	{time} left, stopped at {at}	Осталось {time}, остановились на {at}	Залишилося {time}, зупинилися на {at}	Noch {time}, angehalten bei {at}
+subscriptionUntil	The subscription is active until {date} ({days})	Подписка активна до {date} ({days})	Підписка активна до {date} ({days})	Das Abo läuft bis {date} ({days})
+subscriptionEnded	The subscription has ended	Подписка закончилась	Підписка закінчилася	Das Abo ist abgelaufen
+logoutKeeps	History and bookmarks are kept in KinoPub and stay there. To sign in again you will need a code from the screen.	История и закладки хранятся в KinoPub и никуда не денутся. Чтобы войти снова, понадобится код с экрана.	Історія та закладки зберігаються в KinoPub і нікуди не дінуться. Щоб увійти знову, знадобиться код з екрана.	Verlauf und Lesezeichen liegen bei KinoPub und bleiben dort. Für die nächste Anmeldung brauchen Sie einen Code vom Bildschirm.
+loadingFailedHint	KinoPub did not answer as it should. This usually passes in a few minutes.	KinoPub не ответил как надо. Обычно это проходит за несколько минут.	KinoPub не відповів як слід. Зазвичай це минає за кілька хвилин.	KinoPub hat nicht richtig geantwortet. Meist vergeht das in ein paar Minuten.
+byYear	By year	По году	За роком	Nach Jahr
+byRating	By rating	По оценке	За оцінкою	Nach Bewertung
+byAlphabet	A to Z	По алфавиту	За абеткою	A bis Z
+removeFromHistory	Remove from history	Убрать из истории	Прибрати з історії	Aus dem Verlauf entfernen
+takeOutOfFolder	Take out of the folder	Убрать из папки	Прибрати з теки	Aus dem Ordner nehmen
+nothingNew	No new episodes yet	Новых серий пока нет	Нових серій поки немає	Noch keine neuen Folgen
+about4k	Films that have a 2160p version play in it. If the video often stops to load, switch this off: it will be 1080p.	Фильмы, у которых есть версия 2160p, идут в ней. Если видео часто останавливается и ждёт загрузки, выключите: будет 1080p.	Фільми, що мають версію 2160p, відтворюються в ній. Якщо відео часто зупиняється і чекає на завантаження, вимкніть: буде 1080p.	Filme mit einer 2160p-Fassung laufen in ihr. Wenn das Video oft zum Laden anhält, schalten Sie das aus: dann läuft 1080p.
+aboutHevc	A newer way to pack video: the same picture takes less traffic. 4K needs it.	Более новый способ сжимать видео: та же картинка, меньше трафика. Нужен для 4K.	Новіший спосіб стискати відео: та сама картинка, менше трафіку. Потрібен для 4K.	Ein neueres Verfahren, Video zu packen: dasselbe Bild mit weniger Daten. Für 4K nötig.
+aboutHdr	Brighter lights and deeper colours in films made for it.	Ярче свет и глубже цвета в фильмах, которые для этого сняты.	Яскравіше світло й глибші кольори у фільмах, які для цього зняті.	Hellere Lichter und tiefere Farben in Filmen, die dafür gemacht sind.
+aboutSsl	Video comes over an encrypted connection. Leave it on unless films stop opening.	Видео идёт по зашифрованному соединению. Оставьте включённым, если фильмы открываются.	Відео йде зашифрованим з’єднанням. Залиште ввімкненим, якщо фільми відкриваються.	Das Video kommt über eine verschlüsselte Verbindung. Lassen Sie es an, solange Filme starten.
+aboutMixed	One list of qualities with both kinds of video packing. Switch it on if a film has no quality you expect.	Один список качеств для обоих видов сжатия. Включите, если в фильме нет нужного качества.	Один список якостей для обох видів стиснення. Увімкніть, якщо у фільмі немає потрібної якості.	Eine Liste der Qualitäten für beide Verfahren. Schalten Sie es ein, wenn eine Qualität fehlt.
+aboutServer	Where the video comes from. If it loads slowly, try another country.	Откуда идёт видео. Если грузится медленно, попробуйте другую страну.	Звідки йде відео. Якщо вантажиться повільно, спробуйте іншу країну.	Woher das Video kommt. Wenn es langsam lädt, versuchen Sie ein anderes Land.
+aboutStreaming	How the video is sent. HLS4 suits this TV: it has all the voices and subtitles.	Как передаётся видео. Этому телевизору подходит HLS4: в нём все озвучки и субтитры.	Як передається відео. Цьому телевізору підходить HLS4: у ньому всі озвучення й субтитри.	Wie das Video gesendet wird. Für diesen Fernseher passt HLS4: mit allen Tonspuren und Untertiteln.
+aboutRecommended	Sets everything above the way that suits this TV best.	Ставит всё выше так, как лучше для этого телевизора.	Ставить усе вище так, як найкраще для цього телевізора.	Stellt alles oben so ein, wie es für diesen Fernseher am besten passt.
+aboutQuality	The quality a film starts in. You can change it on the film’s page and in the player.	Качество, с которого начинается фильм. Его можно сменить в карточке фильма и в плеере.	Якість, з якої починається фільм. Її можна змінити на картці фільму та в плеєрі.	Die Qualität, mit der ein Film beginnt. Ändern lässt sie sich auf der Filmseite und im Player.
+aboutPlayer	The built-in player shows voices, subtitles and episodes over the film. The TV’s own player is simpler.	Во встроенном плеере озвучки, субтитры и серии выбираются прямо поверх фильма. Плеер телевизора проще.	У вбудованому плеєрі озвучення, субтитри й серії вибираються просто поверх фільму. Плеєр телевізора простіший.	Im eingebauten Player wählen Sie Ton, Untertitel und Folgen direkt über dem Film. Der des Fernsehers ist einfacher.
+aboutContinue	The first row of the home screen: what you started and did not finish.	Первый ряд на главной: то, что вы начали и не досмотрели.	Перший ряд на головній: те, що ви почали й не додивилися.	Die erste Reihe der Startseite: was Sie begonnen und nicht zu Ende gesehen haben.
+aboutPin	The names of the sections stay beside the signs. Fewer posters fit on the screen.	Названия разделов всегда видны рядом со значками. Постеров на экране помещается меньше.	Назви розділів завжди видно поруч зі значками. Постерів на екрані вміщується менше.	Die Namen der Bereiche stehen immer neben den Zeichen. Es passen weniger Poster auf den Bildschirm.
+aboutLanguage	The language of the app. Films have voices and subtitles of their own.	Язык приложения. Озвучка и субтитры у фильмов свои.	Мова застосунку. Озвучення й субтитри у фільмів свої.	Die Sprache der App. Filme haben eigene Tonspuren und Untertitel.
+aboutKeptInKinoPub	Kept in KinoPub, for this TV.	Настройка хранится в KinoPub и действует для этого телевизора.	Налаштування зберігається в KinoPub і діє для цього телевізора.	Liegt bei KinoPub und gilt für diesen Fernseher.
+recentSearches	Searched lately	Недавно искали	Нещодавно шукали	Zuletzt gesucht
+clearRecent	Clear the list	Очистить список	Очистити список	Liste leeren
+foundTitles	Found {n}	Нашлось {n}	Знайдено {n}	{n} gefunden
+newSearch	New search	Новый поиск	Новий пошук	Neue Suche
+moreAbout	More	Подробнее	Докладніше	Mehr
+allEpisodes	All episodes	Все серии	Усі серії	Alle Folgen
+imWatching	I’m watching	Я смотрю	Я дивлюся	Ich schaue
+toBookmarks	To bookmarks	В закладки	У закладки	Merken
+newFolder	New folder	Новая папка	Нова тека	Neuer Ordner
+factCountry	Country	Страна	Країна	Land
+factGenres	Genres	Жанры	Жанри	Genres
+factVoices	Voices	Озвучки	Озвучення	Tonspuren
+factSubtitles	Subtitles	Субтитры	Субтитри	Untertitel
+roleDirector	director	режиссёр	режисер	Regie
+roleCast	cast	в ролях	у ролях	mit
+closes	close	закрыть	закрити	schließen
+endsAtShort	of {total}, ends at {time}	из {total}, кончится в {time}	з {total}, закінчиться о {time}	von {total}, endet um {time}
+episodeWatched	Watched	Просмотрена	Переглянута	Gesehen
+watchCredits	Watch the credits	Досмотреть титры	Додивитися титри	Abspann ansehen
+qualityPlain	Standard	Обычное	Звичайна	Standard
+soundStereo	stereo	стерео	стерео	Stereo
+soundMono	mono	моно	моно	Mono
+paused	Paused	Пауза	Пауза	Pause
+ofTimeLeft	of {total}, {left} left	из {total}, осталось {left}	з {total}, залишилося {left}	von {total}, noch {left}
+placeFrom	{place}, from {time}	{place}, с {time}	{place}, з {time}	{place}, ab {time}
+qualityShort	Quality	Качество	Якість	Qualität

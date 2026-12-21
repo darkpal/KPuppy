@@ -6,11 +6,13 @@
 //! opens the TV's own keyboard, whose voice input (the Magic Remote's
 //! microphone) types into the same field (proposal 16).
 
-use crate::browse_ui::{Painter, RED, WHITE};
-use crate::gfx::Color;
+use crate::browse_ui::{Painter, WHITE};
 use crate::i18n::{Lang, tr};
+use crate::icons::Icon;
 use crate::input::Button;
+use crate::look;
 use crate::text::MEDIUM;
+use crate::theme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
@@ -48,9 +50,9 @@ impl Layout {
 
 const DIGITS: &str = "1234567890.";
 const COLUMNS: usize = 11;
-pub const KEY_W: f32 = 64.0;
-pub const KEY_H: f32 = 54.0;
-pub const GAP: f32 = 8.0;
+pub const KEY_W: f32 = 84.0;
+pub const KEY_H: f32 = 68.0;
+pub const GAP: f32 = 10.0;
 
 /// The last row: what each key does and how many letter keys wide it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,11 +68,11 @@ pub enum Special {
 
 const SPECIALS: [(Special, usize); 6] = [
     (Special::Layout, 2),
-    (Special::Space, 3),
+    (Special::Space, 4),
     (Special::Voice, 1),
     (Special::Backspace, 1),
     (Special::Clear, 2),
-    (Special::Done, 2),
+    (Special::Done, 1),
 ];
 
 /// What a key on the keyboard did.
@@ -84,9 +86,10 @@ pub enum KeyOut {
     /// The microphone key: the TV's keyboard is wanted.
     System,
     /// The focus leaves the keyboard: up from its first row, left from its
-    /// first column, down from its last row.
+    /// first column, right from its last, down from its last row.
     Up,
     Left,
+    Right,
     Down,
 }
 
@@ -152,7 +155,10 @@ impl Keyboard {
             Button::Left => self.col -= 1,
             Button::Right => {
                 let len = if self.row == last { SPECIALS.len() } else { COLUMNS };
-                self.col = (self.col + 1).min(len - 1);
+                if self.col + 1 >= len {
+                    return KeyOut::Right;
+                }
+                self.col += 1;
             }
             Button::Ok => return self.activate(),
             Button::Back => return KeyOut::Done,
@@ -259,41 +265,33 @@ impl Keyboard {
     }
 
     pub fn draw(&self, p: &mut Painter, x: f32, y: f32, has_focus: bool, lang: Lang) {
-        let key_bg = Color([255, 255, 255, 26]);
-        let special_bg = Color([255, 255, 255, 46]);
         for (row, col, r) in self.boxes(x, y) {
             let focused = has_focus && row == self.row && col == self.col;
-            let (label, bg) = if row == 4 {
-                let label = match SPECIALS[col].0 {
-                    Special::Layout => self.layouts[(self.layout + 1) % self.layouts.len()].name().to_owned(),
-                    Special::Space => tr(lang, "keySpace").to_owned(),
-                    Special::Voice | Special::Backspace => String::new(),
-                    Special::Clear => tr(lang, "keyClear").to_owned(),
-                    Special::Done => tr(lang, "keyDone").to_owned(),
-                };
-                (label, special_bg)
+            let id = look::name_of("key", row as u64, col as u64);
+            let held = look::held(p, id, focused).clamp(0.0, 1.0);
+            let press = if focused { p.pressed * 2.0 } else { 0.0 };
+            let [kx, ky, kw, kh] = [r[0] + press, r[1] + press, r[2] - 2.0 * press, r[3] - 2.0 * press];
+            p.round_rect(kx, ky, kw, kh, 10.0, look::blend(theme::CHIP, theme::RAISED_HI, held));
+            let (label, icon) = if row == 4 {
+                match SPECIALS[col].0 {
+                    Special::Layout => (self.layouts[(self.layout + 1) % self.layouts.len()].name().to_owned(), None),
+                    Special::Space => (tr(lang, "keySpace").to_owned(), None),
+                    Special::Voice => (String::new(), Some(Icon::Mic)),
+                    Special::Backspace => (String::new(), Some(Icon::Backspace)),
+                    Special::Clear => (tr(lang, "keyClear").to_owned(), None),
+                    Special::Done => (String::new(), Some(Icon::Check)),
+                }
             } else {
-                let c = self.row_keys(row)[col];
-                (c.to_uppercase().collect::<String>(), key_bg)
-            };
-            p.round_rect(r[0], r[1], r[2], r[3], 8.0, if focused { RED } else { bg });
-            let icon = match (row, SPECIALS[col.min(SPECIALS.len() - 1)].0) {
-                (4, Special::Backspace) => Some(crate::icons::Icon::Backspace),
-                (4, Special::Voice) => Some(crate::icons::Icon::Mic),
-                _ => None,
+                (self.row_keys(row)[col].to_string(), None)
             };
             if let Some(icon) = icon {
-                p.icon(icon, r[0] + (r[2] - 28.0) / 2.0, r[1] + (r[3] - 28.0) / 2.0, 28.0, WHITE);
+                p.icon(icon, r[0] + (r[2] - 36.0) / 2.0, r[1] + (r[3] - 36.0) / 2.0, 36.0, WHITE);
             } else {
-                p.text_centred(
-                    MEDIUM,
-                    if row == 4 { 20.0 } else { 26.0 },
-                    r[3],
-                    r[0] + r[2] / 2.0,
-                    r[1],
-                    &label,
-                    WHITE,
-                );
+                let size = if row == 4 { 28.0 } else { 32.0 };
+                p.text_centred(MEDIUM, size, r[3], r[0] + r[2] / 2.0, r[1], &label, WHITE);
+            }
+            if focused {
+                look::focus_button(p, id, [kx, ky, kw, kh], 10.0);
             }
         }
     }
@@ -338,7 +336,7 @@ mod tests {
         assert_eq!(k.text, "аб2", "backspace took the space");
         assert_eq!(k.press(Button::Down), KeyOut::Down);
         k.press(Button::Up);
-        assert_eq!((k.row, k.col), (3, 6), "the backspace key's column");
+        assert_eq!((k.row, k.col), (3, 7), "the backspace key's column");
         // What the TV's keyboard sends: one line, no double spaces.
         assert!(k.insert("  ve\nry"));
         assert_eq!(k.text, "аб2 ve ry");

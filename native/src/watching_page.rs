@@ -6,7 +6,7 @@ use crate::browse_ui::Painter;
 use crate::cardgrid::{self, CardGrid, Key};
 use crate::i18n::tr;
 use crate::input::Button;
-use crate::pages::{PageOut, centred_note, title};
+use crate::pages::{PageOut, UNDER_TITLE, empty_note, retry_note};
 
 #[derive(Default)]
 pub struct WatchingPage {
@@ -83,8 +83,7 @@ impl WatchingPage {
                     self.opened(now);
                     PageOut::None
                 }
-                Button::Left | Button::Back => PageOut::Menu,
-                _ => PageOut::None,
+                _ => crate::pages::leave(b),
             };
         }
         let rows = (self.view_h(view) / cardgrid::layout(view.0, false).1.height()).round().max(1.0) as usize;
@@ -92,6 +91,7 @@ impl WatchingPage {
             Button::Back => return PageOut::Menu,
             _ => match self.grid.press(b, Self::columns(view), rows, now) {
                 Key::LeftEdge => return PageOut::Menu,
+                Key::TopEdge => return PageOut::Tabs,
                 Key::Open(i) => return PageOut::Open(Box::new(self.grid.items[i].clone())),
                 _ => {}
             },
@@ -115,15 +115,14 @@ impl WatchingPage {
     }
 
     pub fn draw(&self, p: &mut Painter, view: (f32, f32), has_focus: bool) {
-        let lang = p.lang;
-        let top = title(p, view.0, tr(lang, "menuWatching"));
+        let top = UNDER_TITLE;
         self.top.set(top);
         if self.grid.failed && self.grid.is_empty() {
-            crate::pages::retry_note(p, view, top + 120.0, has_focus);
+            retry_note(p, has_focus);
             return;
         }
         if !self.grid.loading && self.grid.is_empty() {
-            centred_note(p, view, top + 120.0, tr(lang, "errorNoItems"));
+            empty_note(p, tr(p.lang, "nothingNew"));
             return;
         }
         let now = p.now;

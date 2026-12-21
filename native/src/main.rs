@@ -17,6 +17,7 @@ mod collections_page;
 mod compat;
 #[cfg(feature = "test-channel")]
 mod control;
+mod covers;
 mod details;
 #[cfg(feature = "test-channel")]
 mod fake;
@@ -39,6 +40,7 @@ mod light;
 mod lists;
 mod livetv_page;
 mod locale;
+mod look;
 mod luna;
 mod media;
 mod motion;
@@ -48,6 +50,7 @@ mod player;
 mod player_ui;
 mod probe;
 mod report;
+mod scene;
 mod sdl;
 mod search_page;
 mod seasons;
@@ -56,6 +59,7 @@ mod settings;
 mod settings_page;
 #[cfg(feature = "test-channel")]
 mod showcase;
+mod stage;
 mod stats;
 mod store;
 mod subtitles;
@@ -615,6 +619,9 @@ fn main() {
     }
     let fetcher = images::Fetcher { transport: Arc::clone(&transport), cache: poster_cache(POSTER_CACHE_BYTES) };
     let mut images = images::Images::new(4, 48 << 20, Some(fetcher));
+    // Where everything that moves is, and what stands behind the pages.
+    let mut motion = motion::Motion::new();
+    let mut stage = stage::Stage::default();
     app.journal.log(
         uptime_ms(),
         "info",
@@ -962,11 +969,11 @@ fn main() {
         // the player is gone and every stream let go of it.
         manage_video_window(&mut app, &sdl);
         for url in app.prefetch.drain(..) {
-            let key = item_ui::banner_key(&url, base, scale);
-            images.prefetch(key, 5, || images::Source::Url(url.clone()));
+            if let Some(picture) = item_ui::wide_picture(&url, base, scale) {
+                images.prefetch(picture.key, 5, || picture.source.clone());
+            }
         }
-        let player_shows =
-            *app.top() == Screen::Player && app.player.as_ref().is_some_and(|p| p.phase != player::Phase::Preparing);
+        let player_shows = scene::video_shows(&app);
         gfx.transparent = video_lines.is_some() || player_shows;
         let t_begin = Instant::now();
         gfx.begin(draw_w, draw_h, ui::BG);
@@ -989,21 +996,18 @@ fn main() {
                 lang: app.lang,
                 clips: Vec::new(),
                 top_inset: if view.test_banner.is_some() { 30.0 } else { 0.0 },
+                motion: &mut motion,
+                stage: &mut stage,
+                pressed: app.flash(input::Button::Ok, now),
+                starting: false,
+                live: true,
             };
-            match (app.top(), &app.auth) {
-                (Screen::Auth, Some(auth)) => browse_ui::draw_auth(&mut painter, auth, base),
-                (Screen::Item | Screen::Seasons | Screen::Player, _) => {
-                    #[cfg(feature = "test-channel")]
-                    if let Some(player) = app.player.as_ref().filter(|_| showcase.is_some() && player_shows) {
-                        player_ui::draw_still(&mut painter, player, base);
-                    }
-                    draw_pages(&mut painter, &app, base);
-                }
-                _ => browse_ui::draw(&mut painter, &app.browse),
+            painter.motion.begin(now);
+            #[cfg(feature = "test-channel")]
+            if let Some(player) = app.player.as_ref().filter(|_| showcase.is_some() && player_shows) {
+                player_ui::draw_still(&mut painter, player, base);
             }
-            if app.back.is_armed(now) {
-                browse_ui::draw_exit_banner(&mut painter, base);
-            }
+            scene::draw(&mut painter, &app, base);
             if app.hud && *app.top() == Screen::Browse {
                 hud.update(&app.stats, painter.images, now);
                 let top = if view.test_banner.is_some() { 30.0 } else { 0.0 };
@@ -1235,81 +1239,6 @@ fn manage_video_window(app: &mut App, sdl: &Sdl) {
     }
 }
 
-/// The k-th screen of a kind in the stack (cards and seasons keep their
-/// state in lists, bottom first).
-fn nth_of(app: &App, index: usize, kind: &Screen) -> usize {
-    app.screens[..=index].iter().filter(|s| *s == kind).count().saturating_sub(1)
-}
-
-/// Draws a screen of the stack by its index: the browsing screens, a card,
-/// the seasons.
-fn draw_stack_screen(p: &mut browse_ui::Painter, app: &App, index: usize, base: (f32, f32)) {
-    // Beside a menu kept open, cards are drawn further right and narrower.
-    let shift = browse_ui::pin_shift(&app.browse);
-    let view = (base.0 - shift, base.1);
-    p.gfx.shift_x = p.px(shift);
-    match &app.screens[index] {
-        Screen::Item => {
-            if let Some(page) = app.items.get(nth_of(app, index, &Screen::Item)) {
-                item_ui::draw_item(p, page, view);
-            }
-        }
-        Screen::Seasons => {
-            if let Some(page) = app.seasons.get(nth_of(app, index, &Screen::Seasons)) {
-                item_ui::draw_seasons(p, page, view);
-            }
-        }
-        Screen::Browse => {
-            browse_ui::draw(p, &app.browse);
-            return;
-        }
-        _ => return,
-    }
-    // The side menu (collapsed, or open over the card), the clock and the
-    // toast, as over the browsing screens.
-    let shift = p.gfx.shift_x;
-    p.gfx.shift_x = 0.0;
-    browse_ui::draw_menu(p, &app.browse);
-    p.gfx.shift_x = shift;
-    browse_ui::draw_clock(p, view);
-    browse_ui::draw_toast(p, &app.browse);
-    p.gfx.shift_x = 0.0;
-}
-
-/// The cards, the seasons and the player.
-fn draw_pages(p: &mut browse_ui::Painter, app: &App, base: (f32, f32)) {
-    let top = app.screens.len() - 1;
-    match (app.top(), &app.player) {
-        (Screen::Player, Some(player)) if player.phase == player::Phase::Preparing => {
-            // Preparing: the screen below stays, with a spinner over it.
-            if top > 0 {
-                draw_stack_screen(p, app, top - 1, base);
-            }
-            p.round_rect(base.0 / 2.0 - 60.0, base.1 / 2.0 - 60.0, 120.0, 120.0, 16.0, gfx::Color([0, 0, 0, 160]));
-            browse_ui::draw_spinner(p, base.0 / 2.0, base.1 / 2.0, 26.0);
-        }
-        (Screen::Player, Some(player)) => player_ui::draw(p, player, base),
-        (Screen::Item, _) if top > 0 => {
-            // A card just opened rises 16 px and fades in over the screen
-            // it came from (200 ms).
-            let age = app.items.last().map_or(f64::INFINITY, |page| p.now - page.opened_at);
-            let v = browse_ui::ease((age / CARD_FADE) as f32);
-            if v < 1.0 {
-                draw_stack_screen(p, app, top - 1, base);
-                p.gfx.alpha = v;
-                p.gfx.shift_y = 16.0 * (1.0 - v);
-            }
-            draw_stack_screen(p, app, top, base);
-            p.gfx.alpha = 1.0;
-            p.gfx.shift_y = 0.0;
-        }
-        _ => draw_stack_screen(p, app, top, base),
-    }
-}
-
-/// How long a card's page takes to come in (seconds).
-const CARD_FADE: f64 = 0.2;
-
 /// Test builds only: the control channel's side in the app (native/SPEC.md,
 /// section 9). Commands arrive on the channel's thread and are carried out
 /// here, on the render thread, between frames.
@@ -1525,11 +1454,13 @@ mod test_build {
         use crate::browse::{Area, GridArea, MenuId};
         let b = &app.browse;
         let menu = format!(
-            "{{\"role\":\"menu\",\"open\":{},\"selected\":\"{}\",\"focus\":\"{}\",\"scroll\":{:.0}}}",
+            "{{\"role\":\"menu\",\"open\":{},\"selected\":\"{}\",\"focus\":\"{}\",\"page\":\"{}\",\"in_pages\":{},\"tabs\":{}}}",
             b.menu_open(),
             b.menu.selected.name(),
-            MenuId::ALL[b.menu.focus].name(),
-            b.menu.scroll.value(now)
+            b.menu.focus.name(),
+            b.menu.target().name(),
+            b.menu.sub.is_some(),
+            b.on_tabs
         );
         let page = match b.menu.selected {
             MenuId::Home => {
@@ -1547,7 +1478,7 @@ mod test_build {
                         b.home.memory[r],
                         b.home.scroll_x[r].value(now),
                         y,
-                        y + crate::browse::ROW_H > 0.0 && y < b.view.1
+                        y + crate::browse::ROW_PITCH > 0.0 && y < b.view.1
                     )
                 });
                 let position = shown.iter().position(|&r| r == b.home.row).unwrap_or(0);
@@ -1606,7 +1537,7 @@ mod test_build {
                         data.loading_more,
                         data.has_more,
                         data.failed.is_some(),
-                        card.width,
+                        card.poster_w,
                         b.grid_top(),
                         grid.scroll_y.value(now),
                         b.grid_max_scroll(section),
@@ -1668,7 +1599,7 @@ mod test_build {
             format!(
                 "{{\"role\":\"menu\",\"open\":{},\"focus\":\"{}\"}}",
                 app.menu_over,
-                crate::browse::MenuId::ALL[app.browse.menu.focus].name()
+                app.browse.menu.focus.name()
             )
         };
         let (focus, elements) = match app.top() {

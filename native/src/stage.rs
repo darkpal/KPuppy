@@ -1,0 +1,303 @@
+//! What stays while the screens change: the light behind everything and the
+//! film's wide picture. There is one of each; a screen says what should be
+//! seen and where, and they give way to the next picture or move there.
+
+use crate::browse_ui::Painter;
+use crate::gfx::{Color, ImageTexture};
+use crate::images::{ImageKey, Images, Source, url_hash};
+use crate::light::{Kind, LIGHT_H, LIGHT_W};
+use crate::motion::{FADE, Key, LAYER, LIGHT, Spring, Way};
+use crate::theme;
+
+/// A picture that is not ready lets the one before it go after this long.
+const PATIENCE: f64 = 0.25;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub key: ImageKey,
+    pub source: Source,
+    /// The same picture in another size has the same subject.
+    pub subject: u64,
+}
+
+struct Layer {
+    picture: Picture,
+    shown: Spring,
+    ready: bool,
+}
+
+/// Pictures of which the last asked for is seen: it comes in over the one
+/// before, and what it has covered is dropped.
+#[derive(Default)]
+pub struct Change {
+    layers: Vec<Layer>,
+    since: f64,
+    asked: bool,
+}
+
+impl Change {
+    /// What to draw in this frame, bottom first, with its opacity.
+    pub fn show(
+        &mut self,
+        want: Option<Picture>,
+        way: Way,
+        images: &mut Images,
+        now: f64,
+        dt: f32,
+    ) -> Vec<(ImageTexture, f32)> {
+        self.asked = true;
+        if self.layers.last().map(|l| &l.picture) != want.as_ref() {
+            self.since = now;
+            // A layer that never came to be seen leaves no trace.
+            self.layers.retain(|l| l.shown.value > 0.0 && Some(&l.picture) != want.as_ref());
+            if let Some(picture) = &want {
+                self.layers.push(Layer { picture: picture.clone(), shown: Spring::new(0.0, way), ready: false });
+            }
+        }
+        let wanted = want.is_some();
+        let subject = want.map(|w| w.subject);
+        let last = self.layers.len().saturating_sub(1);
+        let mut out = Vec::new();
+        let mut top_ready = false;
+        for (i, l) in self.layers.iter_mut().enumerate().rev() {
+            let top = wanted && i == last;
+            let texture = images.get(l.picture.key, if top { 1 } else { 50 }, || l.picture.source.clone());
+            l.ready = texture.is_some();
+            top_ready |= top && l.ready;
+            // Covered layers stay as they are until the new one hides them;
+            // without a new one they go.
+            l.shown.target = if top {
+                if l.ready { 1.0 } else { 0.0 }
+            } else if !wanted || (!top_ready && Some(l.picture.subject) != subject && now - self.since > PATIENCE) {
+                0.0
+            } else {
+                l.shown.target
+            };
+            l.shown.step(dt);
+            if let Some((t, _)) = texture {
+                out.push((t, l.shown.value.clamp(0.0, 1.0)));
+            }
+        }
+        out.reverse();
+        // Hidden behind the new one, or gone.
+        if wanted && self.layers.last().is_some_and(|l| l.ready && l.shown.value > 0.995) {
+            self.layers.drain(..last);
+        }
+        self.layers.retain(|l| l.shown.value > 0.002 || l.shown.target > 0.0 || (wanted && !l.ready));
+        out
+    }
+}
+
+/// The text beside the home screen's picture: it waits until the focus has
+/// come to rest, so it does not flicker while the row runs.
+#[derive(Default)]
+pub struct Story {
+    /// The title the text tells about now.
+    pub id: u64,
+    /// The one the focus is on, and since when.
+    pub next: u64,
+    pub since: f64,
+}
+
+#[derive(Default)]
+pub struct Stage {
+    light: Change,
+    wide: Change,
+    pub story: Story,
+    /// The browsing page drawn last: another one comes in with a move.
+    pub page: Option<crate::browse::MenuId>,
+    /// The filter's list shown last, while its panel goes out.
+    pub panel: Option<crate::browse::Dropdown>,
+    /// The same of a film's card.
+    pub kept: KeptPanel,
+    /// The card drawn last (its page's name), and the box of the poster it
+    /// was opened from.
+    pub card: u64,
+    pub origin: Option<[f32; 4]>,
+    /// The series and the season whose episodes were drawn last: another
+    /// season comes in from its side.
+    pub season: (u64, usize),
+}
+
+/// A list at the right as it was last seen, to be drawn on its way out.
+#[derive(Clone, Debug, Default)]
+pub struct KeptPanel {
+    pub title: String,
+    /// A line, what stands at its right end, whether it is in use.
+    pub rows: Vec<(String, String, bool)>,
+    pub focus: usize,
+    pub first: usize,
+}
+
+/// Where the wide picture stands and how: its box (`None`: where it is),
+/// how much its left and lower edges dissolve, how opaque it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub rect: Option<[f32; 4]>,
+    pub soft: f32,
+    pub alpha: f32,
+}
+
+impl Stage {
+    /// Another screen covers everything (the player): what was on the stage
+    /// is not there when it comes back.
+    pub fn clear(&mut self) {
+        self.light.layers.clear();
+        self.wide.layers.clear();
+    }
+}
+
+/// The light a picture throws on the screen.
+pub fn light_of(url: &str, kind: Kind) -> Option<Picture> {
+    if url.is_empty() {
+        return None;
+    }
+    let tag = match kind {
+        Kind::Home => 1,
+        Kind::Deep => 2,
+        Kind::Poster => 3,
+    };
+    let id = url_hash(url).rotate_left(7) ^ tag;
+    let key = ImageKey { id, width: LIGHT_W as u32, height: LIGHT_H as u32 };
+    Some(Picture { key, source: Source::Light(url.to_owned(), kind), subject: id })
+}
+
+/// A film's wide picture, `width` × `height` pixels.
+pub fn wide(url: &str, width: u32, height: u32) -> Option<Picture> {
+    if url.is_empty() {
+        return None;
+    }
+    let subject = url_hash(url);
+    let key = ImageKey { id: subject.rotate_left(3) ^ 0x51de, width, height };
+    Some(Picture { key, source: Source::Url(url.to_owned()), subject })
+}
+
+/// The wide picture fills the screen, opaque: nothing behind it is seen.
+pub fn covers(p: &Painter, view: (f32, f32)) -> bool {
+    let at = |i: u64| p.motion.peek(Key("wide", i, 0)).unwrap_or(0.0);
+    let whole = p.stage.wide.layers.iter().any(|l| l.ready && l.shown.value > 0.999);
+    whole
+        && at(5) > 0.999
+        && at(0) <= 0.0
+        && at(1) <= 0.0
+        && at(0) + at(2) >= view.0
+        && at(1) + at(3) >= view.1
+        && p.gfx.alpha >= 1.0
+}
+
+/// The light of `picture` over the whole screen; without one the ground is
+/// dark. `alpha` lets a tinted page show instead; `hidden`: something covers
+/// it, the picture is only kept.
+pub fn draw_light(p: &mut Painter, picture: Option<Picture>, alpha: f32, hidden: bool) {
+    let (now, dt) = (p.now, p.motion.dt());
+    let layers = p.stage.light.show(picture, LIGHT, p.images, now, dt);
+    let alpha = p.motion.to(Key("light", 0, 0), alpha, LIGHT).clamp(0.0, 1.0);
+    if hidden {
+        return;
+    }
+    let (w, h) = p.gfx.size();
+    for (t, a) in layers {
+        p.gfx.light(&t, 0.0, 0.0, w, h, (a * alpha * 255.0).round() as u8);
+    }
+}
+
+/// The wide picture, moving to `place` if it is elsewhere.
+pub fn draw_wide(p: &mut Painter, picture: Option<Picture>, place: Place) {
+    let (now, dt) = (p.now, p.motion.dt());
+    let layers = p.stage.wide.show(picture, LIGHT, p.images, now, dt);
+    let part = |i: usize| Key("wide", i as u64, 0);
+    let hidden = p.motion.peek(part(5)).is_none_or(|a| a < 0.01);
+    let ready = !layers.is_empty();
+    if let Some([x, y, w, h]) = place.rect.filter(|_| hidden && place.alpha > 0.0) {
+        // It was not there: it grows out of the poster it belongs to, or
+        // comes in at its place a little larger.
+        let k = 0.03;
+        let larger = [x - w * k / 2.0, y - h * k / 2.0, w * (1.0 + k), h * (1.0 + k)];
+        let from = p.stage.origin.filter(|_| place.soft == 0.0).unwrap_or(larger);
+        for (i, v) in from.into_iter().chain([place.soft]).enumerate() {
+            p.motion.put(part(i), v, LAYER);
+        }
+    }
+    let at: [f32; 4] = std::array::from_fn(|i| {
+        let to = place.rect.map(|r| r[i]).or(p.motion.peek(part(i))).unwrap_or(crate::light::HOME_FRAME[i]);
+        p.motion.to(part(i), to, LAYER)
+    });
+    let soft = p.motion.to(part(4), place.soft, LAYER).clamp(0.0, 1.0);
+    let alpha = p.motion.to(part(5), if ready { place.alpha } else { 0.0 }, FADE).clamp(0.0, 1.0);
+    if alpha < 0.004 {
+        return;
+    }
+    let [x, y, w, h] = at;
+    let (view_w, view_h) = (p.gfx.size().0 / p.s, p.gfx.size().1 / p.s);
+    // An edge dissolves only while there is room beside it: against the
+    // screen's edge the picture ends as the screen does.
+    let left = 0.16 * soft * (x / 420.0).clamp(0.0, 1.0);
+    let bottom = 0.17 * soft * ((view_h - y - h) / 300.0).clamp(0.0, 1.0);
+    let _ = view_w;
+    let s = p.s;
+    for (t, a) in layers {
+        // The picture fills its box, cut at the sides or above and below.
+        let (tw, th) = (t.width as f32, t.height as f32);
+        let k = (w / tw).max(h / th);
+        let (cu, cv) = ((w / (tw * k)).min(1.0), (h / (th * k)).min(1.0));
+        let uv = [(1.0 - cu) / 2.0, (1.0 - cv) / 2.0, (1.0 + cu) / 2.0, (1.0 + cv) / 2.0];
+        p.gfx.image_soft(&t, x * s, y * s, w * s, h * s, uv, left, bottom, (a * alpha * 255.0).round() as u8);
+    }
+}
+
+/// A page tinted by the poster in focus: its tone glows where the poster
+/// is and fades to a dark ground. `None`: the ground alone.
+pub fn draw_tint(p: &mut Painter, tint: Option<([u8; 3], f32, f32)>, strength: f32) {
+    let on = p.motion.to(Key("tint", 0, 0), if tint.is_some() { 1.0 } else { 0.0 }, LIGHT).clamp(0.0, 1.0);
+    let keep = |p: &mut Painter, i: u64, v: Option<f32>| {
+        let key = Key("tint", i, 0);
+        let v = v.or_else(|| p.motion.peek(key)).unwrap_or(0.0);
+        // The first tint starts in its place, only its strength grows.
+        p.motion.to(key, v, LIGHT)
+    };
+    let (tone, at) = match tint {
+        Some((t, x, y)) => (Some(t), Some((x, y))),
+        None => (None, None),
+    };
+    let rgb: [f32; 3] = std::array::from_fn(|i| keep(p, 1 + i as u64, tone.map(|t| t[i] as f32 * strength)));
+    let x = keep(p, 4, at.map(|a| a.0));
+    let y = keep(p, 5, at.map(|a| a.1));
+    if on < 0.004 {
+        return;
+    }
+    let a = (on * 255.0).round() as u8;
+    let c = |k: f32| Color([(rgb[0] * k) as u8, (rgb[1] * k) as u8, (rgb[2] * k) as u8, a]);
+    let (w, h) = p.gfx.size();
+    let s = p.s;
+    p.gfx.gradient(0.0, 0.0, w, h, c(0.28), c(0.22));
+    p.gfx.glow((x - 1200.0) * s, (y - 820.0) * s, 2400.0 * s, 1640.0 * s, c(1.0));
+}
+
+/// The ground under everything.
+pub fn draw_ground(p: &mut Painter) {
+    let (w, h) = p.gfx.size();
+    p.gfx.rect(0.0, 0.0, w, h, theme::BG);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture(id: u64) -> Picture {
+        let key = ImageKey { id, width: 4, height: 4 };
+        Picture { key, source: Source::Url(String::new()), subject: id }
+    }
+
+    #[test]
+    fn pictures_that_never_showed_are_forgotten() {
+        let mut images = Images::new(1, 1 << 20, None);
+        let mut c = Change::default();
+        for id in 1..5 {
+            assert!(c.show(Some(picture(id)), LIGHT, &mut images, id as f64, 0.016).is_empty());
+            assert_eq!(c.layers.len(), 1, "only the last one waits");
+        }
+        c.show(None, LIGHT, &mut images, 9.0, 0.016);
+        assert!(c.layers.is_empty());
+        images.shutdown();
+    }
+}

@@ -170,7 +170,7 @@ impl Item {
     /// The home screen tells about the focused title; the lists of some rows
     /// come without the texts.
     pub fn lacks_story(&self) -> bool {
-        self.plot.is_empty() && self.wide.is_empty()
+        self.plot.is_empty()
     }
 }
 

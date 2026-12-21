@@ -7,23 +7,24 @@ use std::collections::HashSet;
 
 use crate::anim::Tween;
 use crate::api::{Answer, Call, Data, Ticket};
-use crate::browse::{GRID_PAD_X, MENU_W};
-use crate::browse_ui::{Painter, RED, WHITE};
+use crate::browse::{self, GRID_END, GRID_ROW_GAP};
+use crate::browse_ui::{Painter, WHITE, chip, chip_width};
 use crate::cardgrid::{self, CardGrid, Key};
-use crate::gfx::Color;
 use crate::i18n::tr;
 use crate::input::Button;
 use crate::kinopub::Item;
 use crate::lists::{HistoryEntry, is_series_type};
-use crate::pages::{PageOut, centred_note, spinner, title};
-use crate::text::{BOLD, MEDIUM};
+use crate::look;
+use crate::pages::{PageOut, UNDER_TABS, empty_note, heading, hint_line, retry_note, spinner};
+use crate::text::MEDIUM;
+use crate::theme;
 
 /// Rows of each kind on the hub (PREVIEW_ROWS).
 const PREVIEW_ROWS: usize = 2;
 /// Pages the hub reads at most, and how many of each kind it wants.
 const HUB_MAX_PAGES: u32 = 4;
 const HUB_TARGET: usize = 16;
-const SECTION_HEADER: f32 = 56.0;
+const SECTION_HEADER: f32 = 66.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Focus {
@@ -107,7 +108,8 @@ impl HistoryPage {
         let (s, sb) = split(&self.hub_entries, true);
         let (m, mb) = split(&self.hub_entries, false);
         self.series.grid.landscape = true;
-        self.series.grid.hide_year = true;
+        self.series.grid.name = 1;
+        self.movies.grid.name = 2;
         self.series.grid.set(s, sb);
         self.movies.grid.set(m, mb);
         if self.series.grid.is_empty() {
@@ -185,13 +187,28 @@ impl HistoryPage {
         }
     }
 
-    fn shows_all(&self, series: bool, columns: usize) -> bool {
+    fn shows_all(&self, series: bool, view: (f32, f32)) -> bool {
         let g = if series { &self.series.grid } else { &self.movies.grid };
-        g.len() > columns * PREVIEW_ROWS || self.hub_more
+        g.len() > Self::columns(view, series) * PREVIEW_ROWS || self.hub_more
     }
 
-    fn columns(view: (f32, f32)) -> usize {
-        cardgrid::layout(view.0, false).0
+    /// Series stand as wide frames, films as posters.
+    fn columns(view: (f32, f32), series: bool) -> usize {
+        cardgrid::layout(view.0, series).0
+    }
+
+    /// The full list of one kind is open.
+    pub fn inside(&self) -> bool {
+        self.list.is_some()
+    }
+
+    pub fn focused_grid(&self) -> Option<&CardGrid> {
+        match (&self.list, self.focus) {
+            (Some((_, g)), _) => Some(g),
+            (None, Focus::Series) => Some(&self.series.grid),
+            (None, Focus::Movies) => Some(&self.movies.grid),
+            _ => None,
+        }
     }
 
     fn open_list(&mut self, series: bool) {
@@ -223,7 +240,7 @@ impl HistoryPage {
 
     pub fn press(&mut self, b: Button, view: (f32, f32), now: f64) -> PageOut {
         if self.loading {
-            return if matches!(b, Button::Left | Button::Back) { PageOut::Menu } else { PageOut::None };
+            return crate::pages::leave(b);
         }
         if self.failed {
             return match b {
@@ -231,11 +248,10 @@ impl HistoryPage {
                     self.load_hub();
                     PageOut::None
                 }
-                Button::Left | Button::Back => PageOut::Menu,
-                _ => PageOut::None,
+                _ => crate::pages::leave(b),
             };
         }
-        let columns = Self::columns(view);
+        let (series_columns, movie_columns) = (Self::columns(view, true), Self::columns(view, false));
         if b == Button::Red {
             self.clear_focused();
             return PageOut::None;
@@ -247,6 +263,7 @@ impl HistoryPage {
                 self.back_to_hub();
                 return PageOut::None;
             }
+            let columns = cardgrid::layout(view.0, g.landscape).0;
             match g.press(b, columns, rows, now) {
                 Key::LeftEdge => {
                     self.back_to_hub();
@@ -266,8 +283,8 @@ impl HistoryPage {
         if b == Button::Back {
             return PageOut::Menu;
         }
-        let series_all = self.shows_all(true, columns);
-        let movies_all = self.shows_all(false, columns);
+        let series_all = self.shows_all(true, view);
+        let movies_all = self.shows_all(false, view);
         match self.focus {
             Focus::SeriesAll | Focus::MoviesAll => {
                 let series = self.focus == Focus::SeriesAll;
@@ -291,20 +308,18 @@ impl HistoryPage {
                             self.movies.grid.focus(0, now);
                         }
                     }
-                    Button::Up if !series => {
-                        if !self.series.grid.is_empty() {
-                            let shown = self.series.grid.len().min(columns * PREVIEW_ROWS);
-                            self.focus = Focus::Series;
-                            self.series.grid.focus((shown - 1) / columns * columns, now);
-                        } else if series_all {
-                            self.focus = Focus::SeriesAll;
-                        }
+                    Button::Up if !series && !self.series.grid.is_empty() => {
+                        let shown = self.series.grid.len().min(series_columns * PREVIEW_ROWS);
+                        self.focus = Focus::Series;
+                        self.series.grid.focus((shown - 1) / series_columns * series_columns, now);
                     }
+                    Button::Up => return PageOut::Tabs,
                     _ => {}
                 }
             }
             Focus::Series | Focus::Movies => {
                 let series = self.focus == Focus::Series;
+                let columns = if series { series_columns } else { movie_columns };
                 let grid = if series { &mut self.series.grid } else { &mut self.movies.grid };
                 // Only the preview rows can take the focus.
                 let shown = grid.len().min(columns * PREVIEW_ROWS);
@@ -319,28 +334,32 @@ impl HistoryPage {
                     Key::LeftEdge => return PageOut::Menu,
                     Key::Open(i) => return PageOut::Open(Box::new(grid.items[i].clone())),
                     Key::TopEdge if series => {
-                        if series_all {
-                            self.focus = Focus::SeriesAll;
+                        if !series_all {
+                            return PageOut::Tabs;
                         }
+                        self.focus = Focus::SeriesAll;
                     }
                     Key::TopEdge => {
-                        let col = index % columns;
                         if movies_all {
                             self.focus = Focus::MoviesAll;
                         } else if !self.series.grid.is_empty() {
-                            let s_shown = self.series.grid.len().min(columns * PREVIEW_ROWS);
-                            let last_row = (s_shown - 1) / columns * columns;
+                            let s_shown = self.series.grid.len().min(series_columns * PREVIEW_ROWS);
+                            let last_row = (s_shown - 1) / series_columns * series_columns;
+                            // The one above on the screen.
+                            let col = index % columns * series_columns / columns;
                             self.focus = Focus::Series;
                             self.series.grid.focus((last_row + col).min(s_shown - 1), now);
+                        } else {
+                            return PageOut::Tabs;
                         }
                     }
                     Key::BottomEdge if series => {
-                        let col = index % columns;
+                        let col = index % columns * movie_columns / columns;
                         if movies_all && self.movies.grid.is_empty() {
                             self.focus = Focus::MoviesAll;
                         } else if !self.movies.grid.is_empty() {
                             self.focus = Focus::Movies;
-                            let m_shown = self.movies.grid.len().min(columns * PREVIEW_ROWS);
+                            let m_shown = self.movies.grid.len().min(movie_columns * PREVIEW_ROWS);
                             self.movies.grid.focus(col.min(m_shown - 1), now);
                         }
                     }
@@ -352,13 +371,12 @@ impl HistoryPage {
         PageOut::None
     }
 
-    /// The hub's height above each part, to keep the focus in view.
+    /// Where each part of the hub starts and how high it is.
     fn hub_layout(&self, view: (f32, f32)) -> [(f32, f32); 4] {
-        let columns = Self::columns(view);
-        let rows = |g: &CardGrid| g.len().min(columns * PREVIEW_ROWS).div_ceil(columns);
         let height = |g: &CardGrid| {
-            let (_, style) = cardgrid::layout(view.0, g.landscape);
-            cardgrid_rows_h(rows(g), style.height())
+            let (columns, style) = cardgrid::layout(view.0, g.landscape);
+            let rows = g.len().min(columns * PREVIEW_ROWS).div_ceil(columns);
+            rows as f32 * (style.height() + GRID_ROW_GAP)
         };
         let mut y = 0.0;
         let mut out = [(0.0, 0.0); 4];
@@ -377,33 +395,26 @@ impl HistoryPage {
         out
     }
 
+    /// The focused row stands below its section's name, or a little below
+    /// the top.
     fn follow_hub(&mut self, view: (f32, f32), now: f64) {
         let parts = self.hub_layout(view);
         let view_h = cardgrid::bottom(view.1) - self.top.get();
-        let columns = Self::columns(view);
-        let (top, h) = match self.focus {
-            Focus::SeriesAll => parts[0],
-            Focus::MoviesAll => parts[2],
+        let target = match self.focus {
+            Focus::SeriesAll => parts[0].0,
+            Focus::MoviesAll => parts[2].0,
             Focus::Series | Focus::Movies => {
-                let (g, (y0, _)) = if self.focus == Focus::Series {
-                    (&self.series.grid, parts[1])
+                let (g, header, (y0, _)) = if self.focus == Focus::Series {
+                    (&self.series.grid, parts[0].0, parts[1])
                 } else {
-                    (&self.movies.grid, parts[3])
+                    (&self.movies.grid, parts[2].0, parts[3])
                 };
-                let (_, style) = cardgrid::layout(view.0, g.landscape);
-                let row = g.index / columns;
-                (y0 + g.row_top(row, view.0), style.height())
+                let row = g.index / cardgrid::layout(view.0, g.landscape).0;
+                if row == 0 { header } else { y0 + g.row_top(row, view.0) }
             }
         };
-        let current = self.scroll.target();
-        let target = if top < current + 24.0 {
-            (top - SECTION_HEADER).max(0.0)
-        } else if top + h > current + view_h - 24.0 {
-            top + h - view_h + 24.0
-        } else {
-            current
-        };
-        self.scroll.scroll_to(target.max(0.0), now, view_h);
+        let whole = parts.iter().map(|p| p.0 + p.1).fold(0.0, f32::max) - GRID_ROW_GAP + GRID_END;
+        self.scroll.scroll_to(browse::scroll_for(target, whole, view_h), now, view_h);
     }
 
     pub fn moving(&self, now: f64) -> bool {
@@ -451,77 +462,69 @@ impl HistoryPage {
             return;
         }
         let parts = self.hub_layout(view);
-        let total = parts[3].0 + parts[3].1.max(parts[1].1);
-        let max = (total - view_h).max(0.0);
+        let total = (parts[3].0 + parts[3].1).max(parts[1].0 + parts[1].1);
+        let max = (total + 60.0 - view_h).max(0.0);
         self.scroll.wheel_to((self.scroll.target() - notches as f32 * 120.0).clamp(0.0, max), now);
     }
 
     pub fn draw(&self, p: &mut Painter, view: (f32, f32), has_focus: bool) {
         let lang = p.lang;
         let now = p.now;
-        let heading = match &self.list {
-            None => tr(lang, "menuHistory").to_owned(),
-            Some((series, _)) => {
-                format!(
-                    "{} · {}",
-                    tr(lang, "menuHistory"),
-                    tr(lang, if *series { "categorySeries" } else { "categoryMovies" })
-                )
-            }
-        };
-        let top = title(p, view.0, &heading);
-        self.top.set(top);
+        let hints = [(1, tr(lang, "removeFromHistory"), false)];
         let bottom = cardgrid::bottom(view.1);
-        if let Some((_, g)) = &self.list {
+        if let Some((series, g)) = &self.list {
+            let kind = tr(lang, if *series { "categorySeries" } else { "categoryMovies" });
+            let top = heading(p, view.0, kind, tr(lang, "menuHistory"), &hints);
+            self.top.set(top);
             if !g.loading && g.is_empty() {
-                centred_note(p, view, top + 120.0, tr(lang, "errorNoItems"));
+                empty_note(p, tr(lang, "errorNoItems"));
             } else {
                 g.draw(p, view.0, top, bottom, g.scroll.value(now).round(), has_focus, None, now);
             }
             return;
         }
+        self.top.set(UNDER_TABS);
         if self.loading {
-            spinner(p, view, view.1 / 2.0);
+            spinner(p);
             return;
         }
         if self.failed {
-            crate::pages::retry_note(p, view, top + 120.0, has_focus);
+            retry_note(p, has_focus);
             return;
         }
         if self.series.grid.is_empty() && self.movies.grid.is_empty() {
-            centred_note(p, view, top + 120.0, tr(lang, "errorNoItems"));
+            empty_note(p, tr(lang, "errorNoItems"));
             return;
         }
+        let on_card = matches!(self.focus, Focus::Series | Focus::Movies);
+        let top = hint_line(p, if on_card { &hints } else { &[] });
         let parts = self.hub_layout(view);
         let scroll = self.scroll.value(now).round();
-        let columns = Self::columns(view);
         let mut see_all = [None, None];
-        p.clip(MENU_W, top, view.0 - MENU_W, bottom - top);
         for (series, header, grid_part) in [(true, parts[0], parts[1]), (false, parts[2], parts[3])] {
             let grid = if series { &self.series.grid } else { &self.movies.grid };
             if grid.is_empty() {
                 continue;
             }
             let hy = top + header.0 - scroll;
-            let left = MENU_W + GRID_PAD_X;
-            let name = tr(lang, if series { "categorySeries" } else { "categoryMovies" });
-            p.text_box(BOLD, 22.0, SECTION_HEADER, left, hy, name, WHITE, 600.0);
-            if self.shows_all(series, columns) {
-                let label = tr(lang, "seeAll");
-                let w = p.measure(MEDIUM, 20.0, label) + 36.0;
-                let (bx, by) = (view.0 - GRID_PAD_X - 8.0 - w, hy + 8.0);
-                let focused = has_focus && self.focus == if series { Focus::SeriesAll } else { Focus::MoviesAll };
-                if focused {
-                    p.bordered(bx, by, w, 40.0, 6.0, 2.0, RED, Color([229, 9, 20, 46]));
+            p.under(top);
+            if hy > top - 100.0 && hy < view.1 {
+                let name = tr(lang, if series { "categorySeries" } else { "categoryMovies" });
+                p.text_box(MEDIUM, 32.0, 48.0, theme::LEFT, hy, name, WHITE, 900.0);
+                if self.shows_all(series, view) {
+                    let label = tr(lang, "seeAll");
+                    let w = chip_width(p, None, label, false);
+                    let focused =
+                        has_focus && self.focus == if series { Focus::SeriesAll } else { Focus::MoviesAll };
+                    let (bx, by) = (view.0 - theme::RIGHT - w, hy - 6.0);
+                    chip(p, look::name_of("see-all", u64::from(series), 0), bx, by, None, label, false, focused);
+                    see_all[usize::from(!series)] = Some([bx, by, w, crate::browse::CHIP_H]);
                 }
-                let fg = if focused { WHITE } else { Color([255, 255, 255, 191]) };
-                p.text_box(MEDIUM, 20.0, 40.0, bx + 18.0, by, label, fg, w);
-                see_all[usize::from(!series)] = Some([bx, by, w, 40.0]);
             }
+            p.whole();
             let focus = has_focus && self.focus == if series { Focus::Series } else { Focus::Movies };
-            grid.draw(p, view.0, top + grid_part.0 - scroll, bottom, 0.0, focus, Some(PREVIEW_ROWS), now);
+            grid.draw(p, view.0, top, bottom, scroll - grid_part.0, focus, Some(PREVIEW_ROWS), now);
         }
-        p.unclip();
         self.see_all.set(see_all);
     }
 
@@ -545,12 +548,6 @@ impl HistoryPage {
             self.movies.grid.tree()
         )
     }
-}
-
-/// Height of `rows` rows of cards `card_h` high.
-fn cardgrid_rows_h(rows: usize, card_h: f32) -> f32 {
-    use crate::browse::{GRID_CELL_MARGIN, GRID_GAP};
-    GRID_CELL_MARGIN + rows as f32 * (card_h + GRID_GAP)
 }
 
 #[cfg(test)]

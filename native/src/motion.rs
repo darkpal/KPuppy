@@ -24,7 +24,6 @@ pub const SCROLL: Way = Way { response: 0.44, damping: 1.0 };
 pub const LAYER: Way = Way { response: 0.50, damping: 0.88 };
 pub const FADE: Way = Way { response: 0.26, damping: 1.0 };
 pub const LIGHT: Way = Way { response: 0.60, damping: 1.0 };
-pub const PRESS: Way = Way { response: 0.16, damping: 0.80 };
 
 /// Longest step of a spring: after a long frame it goes on from where it
 /// was instead of jumping.
@@ -164,6 +163,11 @@ impl Motion {
         }
     }
 
+    /// Seconds since the frame before.
+    pub fn dt(&self) -> f32 {
+        self.dt
+    }
+
     /// Where the value of `key` is on its way to `target`; a value not seen
     /// in the frame before starts at the target.
     pub fn to(&mut self, key: Key, target: f32, way: Way) -> f32 {
@@ -239,14 +243,6 @@ impl Motion {
             alpha: r.shown.value.clamp(0.0, 1.0),
         })
     }
-
-    /// Something still moves.
-    #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
-    pub fn moving(&self) -> bool {
-        let r = &self.ring;
-        self.values.values().any(|k| !k.spring.at_rest())
-            || r.off.iter().chain([&r.radius, &r.white, &r.shown]).any(|s| !s.at_rest())
-    }
 }
 
 /// From `a` to `b` by `t`.
@@ -279,7 +275,7 @@ mod tests {
         assert!(path.windows(2).all(|w| w[1] >= w[0] - 0.01), "no way back with full damping");
         assert!((path[59] - 105.0).abs() < 0.05);
         run(&mut m, &mut now, 30, 105.0, SCROLL);
-        assert!(!m.moving());
+        assert_eq!(m.peek(K), Some(105.0), "at rest on the target");
     }
 
     #[test]

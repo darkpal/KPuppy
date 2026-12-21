@@ -4,28 +4,36 @@
 //! `answer`, as with the browsing screens.
 //!
 //! The card opens at once with what the row's card knew (the web app's
-//! `preview`) and fills in when the details arrive. Its buttons, in order:
-//! play (or continue an episode), the film's version, the seasons, "I'm
-//! watching" (series), bookmarks, the trailer. Up from play opens the
-//! quality list, down opens the full information with the similar titles.
+//! `preview`) and fills in when the details arrive. Its buttons, in order
+//! ([`ItemPage::buttons`]): play (or go on from where it was left), from the
+//! start, the quality, the film's version; the seasons and "I'm watching"
+//! (series); bookmarks, the trailer, more. Down from any of them opens the
+//! full information: people one under another, genres, similar titles.
 
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::api::{Answer, Call, Data, Ticket};
 use crate::details::{self, ContinueAction, Details, Folder, Video};
 use crate::input::Button;
 use crate::kinopub::Item;
+use crate::theme;
 
 /// Where the focus is on the card (FocusArea).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
     Play,
+    /// A film left on the way: from its start instead.
+    Start,
+    Quality,
     Version,
     VersionSelect,
     Seasons,
     Watching,
     Watchlist,
     Trailer,
+    /// Opens the full information.
+    More,
     QualitySelect,
     Genres,
     Cast,
@@ -39,6 +47,9 @@ impl Focus {
     pub fn name(self) -> &'static str {
         match self {
             Focus::Play => "play",
+            Focus::Start => "from-start",
+            Focus::Quality => "quality",
+            Focus::More => "more",
             Focus::Version => "version",
             Focus::VersionSelect => "version-list",
             Focus::Seasons => "seasons",
@@ -63,6 +74,18 @@ pub struct PlayRequest {
     pub quality: Option<String>,
     /// A film's version, when it has several.
     pub video: Option<u32>,
+    pub from: From,
+}
+
+/// Where playing starts when the title was left on the way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum From {
+    /// Where it was left (the card's button says so).
+    #[default]
+    Left,
+    Start,
+    /// The player asks (an episode chosen from a list).
+    Ask,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,33 +126,28 @@ pub struct Folders {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
     Button(Focus),
-    QualityHint,
+    /// A line of the open list.
     Option(usize),
     Genre(usize),
-    Cast(usize),
-    /// A director's name: the pointer only, as in the web app.
-    Director(usize),
+    /// A person: directors first, then the cast.
+    Person(usize),
     Similar(usize),
     Folder(usize),
-    OpenDetails,
-    CloseDetails,
-    /// Outside a dropdown or the dialog: closes it.
+    /// Beside an open list: closes it.
     Backdrop,
 }
 
 /// Seconds the details may take before the card shows an error (the web
 /// app's safety timer).
-/// The full information's slide (.item-details-page transform, 260 ms).
-pub const DETAILS_SLIDE: f64 = 0.26;
 const LOAD_TIMEOUT: f64 = 25.0;
-/// People on the summary (the full information shows them all).
-pub const SUMMARY_CAST: usize = 6;
-pub const GENRES_SHOWN: usize = 8;
-/// The full information scrolls by this much per step.
-pub const SCROLL_STEP: f32 = 260.0;
+const DIRECTORS_SHOWN: usize = 3;
+pub const GENRES_SHOWN: usize = 6;
 
 pub struct ItemPage {
     pub id: u64,
+    /// A name of this page alone, for what moves on it: the same title may
+    /// be open twice in the stack.
+    pub serial: u64,
     /// The row's card: title, year, ratings while the details load.
     pub preview: Option<Item>,
     pub details: Option<Details>,
@@ -143,8 +161,12 @@ pub struct ItemPage {
     pub similar: Vec<Item>,
     similar_requested: bool,
     pub similar_focus: usize,
-    /// Columns of the similar titles, as last drawn.
-    pub similar_columns: Cell<usize>,
+    /// The row of similar titles moves under the focus.
+    pub similar_scroll: crate::anim::Tween,
+    /// The focus was moved here by a key: the way it went, for its poster's
+    /// lean; or a key led nowhere.
+    pub went: Cell<(f32, f32)>,
+    pub stuck: Cell<(f32, f32)>,
     /// The genre or person in focus.
     pub meta_focus: usize,
     pub in_watchlist: bool,
@@ -155,11 +177,6 @@ pub struct ItemPage {
     folders_wait: (Option<Vec<Folder>>, Option<Vec<u64>>),
     /// The full information is open.
     pub expanded: bool,
-    /// 0: the summary, 1: the full information; glides between them.
-    pub details_anim: crate::anim::Tween,
-    /// Its scroll position, base units (the drawing keeps it in range).
-    pub scroll: Cell<f32>,
-    pub scroll_max: Cell<f32>,
     pub wanted: Vec<(Call, Ticket)>,
     /// The media id whose files and subtitles were asked for.
     links_for: Vec<String>,
@@ -171,8 +188,6 @@ pub struct ItemPage {
     pointer_anchor: Option<(f32, f32)>,
     /// Since when the focus is on "Play" (stream preparation, proposal 13).
     pub play_focus_since: Option<f64>,
-    /// When the details last came, for the fade of the banner.
-    pub loaded_at: f64,
 }
 
 fn is_series_kind(kind: &str) -> bool {
@@ -181,8 +196,10 @@ fn is_series_kind(kind: &str) -> bool {
 
 impl ItemPage {
     pub fn new(id: u64, preview: Option<Item>, now: f64) -> ItemPage {
+        static PAGES: AtomicU64 = AtomicU64::new(1);
         let mut page = ItemPage {
             id,
+            serial: PAGES.fetch_add(1, Ordering::Relaxed),
             preview,
             details: None,
             failed: None,
@@ -193,7 +210,9 @@ impl ItemPage {
             similar: Vec::new(),
             similar_requested: false,
             similar_focus: 0,
-            similar_columns: Cell::new(6),
+            similar_scroll: crate::anim::Tween::new(0.0),
+            went: Cell::default(),
+            stuck: Cell::default(),
             meta_focus: 0,
             in_watchlist: false,
             watchlist_busy: false,
@@ -201,9 +220,6 @@ impl ItemPage {
             folders_busy: false,
             folders_wait: (None, None),
             expanded: false,
-            details_anim: crate::anim::Tween::new(0.0),
-            scroll: Cell::new(0.0),
-            scroll_max: Cell::new(0.0),
             wanted: Vec::new(),
             links_for: Vec::new(),
             opened_at: now,
@@ -211,7 +227,6 @@ impl ItemPage {
             pointer_active: false,
             pointer_anchor: None,
             play_focus_since: Some(now),
-            loaded_at: now,
         };
         page.wanted.push((Call::Details(id), Ticket::Details { id }));
         page
@@ -228,20 +243,23 @@ impl ItemPage {
         }
     }
 
-    pub fn title(&self) -> &str {
-        self.details
-            .as_ref()
-            .map(|d| d.item.title.as_str())
-            .or(self.preview.as_ref().map(|p| p.title.as_str()))
-            .unwrap_or("")
-    }
-
     pub fn kind(&self) -> &str {
         self.details
             .as_ref()
             .map(|d| d.item.kind.as_str())
             .or(self.preview.as_ref().map(|p| p.kind.as_str()))
             .unwrap_or("")
+    }
+
+    /// The title's fields: from the details, else what the row knew.
+    pub fn item(&self) -> Option<&Item> {
+        self.details.as_ref().map(|d| &d.item).or(self.preview.as_ref())
+    }
+
+    /// The wide frame's address; empty if there is none (yet).
+    pub fn wide(&self) -> &str {
+        let known = self.details.as_ref().map(|d| d.wide.as_str()).filter(|w| !w.is_empty());
+        known.or(self.preview.as_ref().map(|p| p.wide.as_str())).unwrap_or("")
     }
 
     pub fn has_seasons(&self) -> bool {
@@ -275,18 +293,67 @@ impl ItemPage {
         self.details.as_ref().map_or(&[], |d| &d.genres[..d.genres.len().min(GENRES_SHOWN)])
     }
 
-    /// The people shown now: six on the summary, all on the full page.
-    pub fn cast(&self) -> &[String] {
-        let all = self.details.as_ref().map_or(&[][..], |d| &d.actors[..]);
-        if self.expanded { all } else { &all[..all.len().min(SUMMARY_CAST)] }
+    /// The directors, and how many of [`ItemPage::people`] they are.
+    pub fn directors(&self) -> usize {
+        self.details.as_ref().map_or(0, |d| d.directors.len().min(DIRECTORS_SHOWN))
     }
 
-    /// The search for the actor shown `i`-th.
+    /// Everyone named on the full information: directors, then the cast.
+    pub fn people(&self) -> Vec<&str> {
+        let Some(d) = &self.details else { return Vec::new() };
+        d.directors.iter().take(DIRECTORS_SHOWN).chain(&d.actors).map(String::as_str).collect()
+    }
+
+    /// The search for the `i`-th of the people.
     fn person(&self, i: usize) -> Outcome {
-        match self.cast().get(i) {
-            Some(name) => Outcome::Person { name: name.clone(), director: false },
+        match self.people().get(i) {
+            Some(name) => Outcome::Person { name: (*name).to_owned(), director: i < self.directors() },
             None => Outcome::None,
         }
+    }
+
+    /// The buttons there are now, from left to right.
+    pub fn buttons(&self) -> Vec<Focus> {
+        let mut out = vec![Focus::Play];
+        let several = self.versions().len() > 1;
+        if self.has_seasons() {
+            if several {
+                out.push(Focus::Version);
+            }
+            out.extend([Focus::Seasons, Focus::Watching]);
+        } else {
+            if self.position().is_some() {
+                out.push(Focus::Start);
+            }
+            if self.quality.is_some() {
+                out.push(Focus::Quality);
+            }
+            if several {
+                out.push(Focus::Version);
+            }
+        }
+        out.push(Focus::Watchlist);
+        if self.has_trailer() {
+            out.push(Focus::Trailer);
+        }
+        if self.details.is_some() {
+            out.push(Focus::More);
+        }
+        out
+    }
+
+    /// Where the film, or the episode "Play" would go on with, was left.
+    pub fn position(&self) -> Option<u32> {
+        let left = match self.continue_action() {
+            Some(ContinueAction::Continue { season, episode }) => {
+                let d = self.details.as_ref()?;
+                let s = d.seasons.iter().find(|s| s.number == season)?;
+                s.episodes.iter().find(|e| e.number == episode)?.progress_time()
+            }
+            Some(_) => None,
+            None => self.video().filter(|_| !self.has_seasons())?.progress_time(),
+        };
+        left.filter(|t| *t >= 1.0).map(|t| t as u32)
     }
 
     fn has_trailer(&self) -> bool {
@@ -302,11 +369,11 @@ impl ItemPage {
 
     /// Takes an answer meant for this card; `remembered` is the quality
     /// chosen for the title before. Returns whether it was for this card.
-    pub fn answer(&mut self, ticket: &Ticket, answer: &Answer, remembered: Option<&str>, now: f64) -> bool {
+    pub fn answer(&mut self, ticket: &Ticket, answer: &Answer, remembered: Option<&str>) -> bool {
         match ticket {
             Ticket::Details { id } if *id == self.id => {
                 match answer.as_deref() {
-                    Ok(Data::Details(d)) => self.set_details((**d).clone(), remembered, now),
+                    Ok(Data::Details(d)) => self.set_details((**d).clone(), remembered),
                     Ok(_) => {}
                     Err(e) => {
                         if self.details.is_none() {
@@ -400,7 +467,7 @@ impl ItemPage {
         }
     }
 
-    fn set_details(&mut self, d: Details, remembered: Option<&str>, now: f64) {
+    fn set_details(&mut self, d: Details, remembered: Option<&str>) {
         let first = self.details.is_none();
         let series = d.is_series();
         let default_number = details::default_video(&d.videos).map(|v| v.number);
@@ -411,7 +478,6 @@ impl ItemPage {
             self.version = default_number.unwrap_or(1);
         }
         if first {
-            self.loaded_at = now;
             self.quality = self.pick_quality(remembered);
             if series {
                 self.wanted.push((Call::WatchingSerials, Ticket::WatchingSerials));
@@ -494,6 +560,23 @@ impl ItemPage {
         }
     }
 
+    fn play_from_start(&self) -> Outcome {
+        Outcome::Play(PlayRequest { from: From::Start, ..self.request(None, None) })
+    }
+
+    fn open_qualities(&mut self) {
+        if self.qualities().len() > 1 {
+            let current = self.quality.as_deref();
+            self.dropdown = self.qualities().iter().position(|q| Some(*q) == current).unwrap_or(0);
+            self.focus = Focus::QualitySelect;
+        }
+    }
+
+    fn open_versions(&mut self) {
+        self.dropdown = self.versions().iter().position(|v| v.number == self.version).unwrap_or(0);
+        self.focus = Focus::VersionSelect;
+    }
+
     fn request(&self, season: Option<u32>, episode: Option<u32>) -> PlayRequest {
         PlayRequest {
             id: self.id,
@@ -501,6 +584,8 @@ impl ItemPage {
             episode,
             quality: self.quality.clone(),
             video: (self.versions().len() > 1).then_some(self.version),
+            // Only a button that said where from goes on without asking.
+            from: if self.position().is_some() { From::Left } else { From::Ask },
         }
     }
 
@@ -519,28 +604,30 @@ impl ItemPage {
         self.want_links();
     }
 
-    fn open_details(&mut self, now: f64) {
+    fn open_details(&mut self) {
         self.expanded = true;
-        // .item-details-page slides up as .item-summary fades (260 ms).
-        self.details_anim.go(1.0, now);
-        self.scroll.set(0.0);
-        if self.cast().is_empty() {
-            self.focus = Focus::Details;
-        } else {
-            self.focus = Focus::Cast;
-            self.meta_focus = 0;
-        }
+        self.meta_focus = 0;
+        self.similar_scroll.snap(0.0);
+        self.focus = if self.people().is_empty() { Focus::Details } else { Focus::Cast };
         if !self.similar_requested {
             self.similar_requested = true;
             self.wanted.push((Call::Similar(self.id), Ticket::Similar { id: self.id }));
         }
     }
 
-    fn close_details(&mut self, now: f64) {
+    fn close_details(&mut self) {
         self.expanded = false;
-        self.details_anim.go(0.0, now);
-        self.scroll.set(0.0);
         self.set_focus(Focus::Play, None);
+    }
+
+    fn focus_similar(&mut self, i: usize, now: f64) {
+        self.focus = Focus::Similar;
+        self.similar_focus = i;
+        // The row stands until the fourth poster, then runs under the focus.
+        let step = crate::browse::CARD_STEP;
+        let last = (self.similar.len() as f32 * step - 32.0 - (1920.0 - theme::LEFT - theme::RIGHT)).max(0.0);
+        let to = ((i as f32 - crate::browse::SLOT_COL as f32) * step).clamp(0.0, last);
+        self.similar_scroll.scroll_to(to, now, 1920.0);
     }
 
     fn set_focus(&mut self, focus: Focus, now: Option<f64>) {
@@ -556,7 +643,22 @@ impl ItemPage {
         self.pointer_active = false;
         self.pointer_anchor = None;
         let before = self.focus;
+        let place = |p: &ItemPage| {
+            let folder = p.folders.as_ref().map(|f| f.focus);
+            (p.focus, p.meta_focus, p.similar_focus, p.dropdown, folder, p.expanded)
+        };
+        let was = place(self);
         let outcome = self.press_inner(b, remembered, now);
+        let way = match b {
+            Button::Left => (-1.0, 0.0),
+            Button::Right => (1.0, 0.0),
+            Button::Up => (0.0, -1.0),
+            Button::Down => (0.0, 1.0),
+            _ => (0.0, 0.0),
+        };
+        if way != (0.0, 0.0) && outcome == Outcome::None {
+            if place(self) == was { self.stuck.set(way) } else { self.went.set(way) }
+        }
         if self.focus != before {
             self.play_focus_since = (self.focus == Focus::Play).then_some(now);
         }
@@ -569,7 +671,7 @@ impl ItemPage {
         }
         if let Some(f) = &mut self.folders {
             match b {
-                Button::Back => self.folders = None,
+                Button::Back | Button::Left => self.folders = None,
                 Button::Up => f.focus = f.focus.saturating_sub(1),
                 Button::Down => f.focus = (f.focus + 1).min(f.list.len().saturating_sub(1)),
                 Button::Ok => {
@@ -580,11 +682,7 @@ impl ItemPage {
             }
             return Outcome::None;
         }
-        let series = self.has_seasons();
         let versions = self.versions().len();
-        let has_versions = versions > 1;
-        let genres = self.genres().len();
-        let cast = self.cast().len();
         match self.focus {
             Focus::VersionSelect => {
                 match b {
@@ -596,7 +694,7 @@ impl ItemPage {
                             self.select_version(n, remembered);
                         }
                     }
-                    Button::Back | Button::Red => self.focus = Focus::Version,
+                    Button::Back | Button::Left | Button::Red => self.focus = Focus::Version,
                     _ => {}
                 }
                 Outcome::None
@@ -610,215 +708,112 @@ impl ItemPage {
                         if let Some(q) = qualities.get(self.dropdown) {
                             self.quality = Some((*q).to_owned());
                         }
-                        self.focus = Focus::Play;
+                        self.focus = Focus::Quality;
                     }
-                    Button::Back | Button::Red => self.focus = Focus::Play,
+                    Button::Back | Button::Left | Button::Red => self.focus = Focus::Quality,
                     _ => {}
                 }
                 Outcome::None
             }
-            Focus::Genres => match b {
-                Button::Back => Outcome::Back,
-                Button::Left if self.meta_focus > 0 => {
-                    self.meta_focus -= 1;
-                    Outcome::None
-                }
-                Button::Left => Outcome::Menu,
-                Button::Right => {
-                    self.meta_focus = (self.meta_focus + 1).min(genres.saturating_sub(1));
-                    Outcome::None
-                }
-                Button::Up | Button::Down => {
-                    self.focus = Focus::Play;
-                    Outcome::None
-                }
-                Button::Ok => match self.genres().get(self.meta_focus) {
-                    Some(g) => Outcome::Genre { id: g.id, kind: self.kind().to_owned() },
-                    None => Outcome::None,
-                },
-                _ => Outcome::None,
-            },
-            Focus::Cast => match b {
-                Button::Back if self.expanded => {
-                    self.close_details(now);
-                    Outcome::None
-                }
-                Button::Back => Outcome::Back,
-                Button::Left if self.meta_focus > 0 => {
-                    self.meta_focus -= 1;
-                    Outcome::None
-                }
-                Button::Left => Outcome::Menu,
-                Button::Right => {
-                    self.meta_focus = (self.meta_focus + 1).min(cast.saturating_sub(1));
-                    Outcome::None
-                }
-                Button::Up => {
-                    if self.expanded {
-                        self.close_details(now);
-                    } else if genres > 0 {
-                        self.focus = Focus::Genres;
-                        self.meta_focus = 0;
-                    } else {
-                        self.focus = Focus::Play;
-                    }
-                    Outcome::None
-                }
-                Button::Down => {
-                    if !self.expanded {
-                        self.open_details(now);
-                    } else if !self.similar.is_empty() {
-                        self.focus = Focus::Similar;
-                        self.similar_focus = 0;
-                    } else {
-                        self.scroll.set(self.scroll.get() + SCROLL_STEP);
-                    }
-                    Outcome::None
-                }
-                Button::Ok => self.person(self.meta_focus),
-                _ => Outcome::None,
-            },
-            Focus::Similar => {
-                let count = self.similar.len();
-                let cols = self.similar_columns.get().max(1);
-                let i = self.similar_focus;
-                match b {
-                    Button::Back if self.expanded => {
-                        self.close_details(now);
-                        Outcome::None
-                    }
-                    Button::Back => Outcome::Back,
-                    Button::Left if i.is_multiple_of(cols) => Outcome::Menu,
-                    Button::Left => {
-                        self.similar_focus = i - 1;
-                        Outcome::None
-                    }
-                    Button::Right => {
-                        if i % cols + 1 < cols && i + 1 < count {
-                            self.similar_focus = i + 1;
-                        }
-                        Outcome::None
-                    }
-                    Button::Up if i >= cols => {
-                        self.similar_focus = i - cols;
-                        Outcome::None
-                    }
-                    Button::Up => {
-                        if cast > 0 {
-                            self.focus = Focus::Cast;
-                            self.meta_focus = 0;
-                        } else if self.expanded {
-                            self.focus = Focus::Details;
-                        } else if genres > 0 {
-                            self.focus = Focus::Genres;
-                            self.meta_focus = 0;
-                        } else {
-                            self.focus = Focus::Play;
-                        }
-                        self.scroll.set(0.0);
-                        Outcome::None
-                    }
-                    Button::Down => {
-                        // The next row, or its last card when the row is short.
-                        if (i / cols + 1) * cols < count {
-                            self.similar_focus = (i + cols).min(count - 1);
-                        }
-                        Outcome::None
-                    }
-                    Button::Ok => self.similar.get(i).map_or(Outcome::None, |item| Outcome::Open(item.clone())),
-                    _ => Outcome::None,
-                }
-            }
-            Focus::Details => {
-                match b {
-                    Button::Back => self.close_details(now),
-                    Button::Up if self.scroll.get() > 0.0 => {
-                        self.scroll.set((self.scroll.get() - SCROLL_STEP).max(0.0))
-                    }
-                    Button::Up => self.close_details(now),
-                    Button::Down if !self.similar.is_empty() => {
-                        self.focus = Focus::Similar;
-                        self.similar_focus = 0;
-                    }
-                    Button::Down => self.scroll.set(self.scroll.get() + SCROLL_STEP),
-                    _ => {}
-                }
-                Outcome::None
-            }
-            // The row of buttons.
-            focus => match b {
-                Button::Back => Outcome::Back,
-                Button::Up => {
-                    if focus == Focus::Play && !series && self.qualities().len() > 1 {
-                        let current = self.quality.as_deref();
-                        self.dropdown = self.qualities().iter().position(|q| Some(*q) == current).unwrap_or(0);
-                        self.focus = Focus::QualitySelect;
-                    } else if focus == Focus::Version && has_versions {
-                        self.dropdown = self.versions().iter().position(|v| v.number == self.version).unwrap_or(0);
-                        self.focus = Focus::VersionSelect;
-                    } else if genres > 0 {
-                        self.focus = Focus::Genres;
-                        self.meta_focus = 0;
-                    }
-                    Outcome::None
-                }
-                Button::Down => {
-                    self.open_details(now);
-                    Outcome::None
-                }
-                Button::Left => {
-                    self.focus = match focus {
-                        Focus::Trailer => Focus::Watchlist,
-                        Focus::Watchlist if series => Focus::Watching,
-                        Focus::Watchlist if has_versions => Focus::Version,
-                        Focus::Watchlist => Focus::Play,
-                        Focus::Watching => Focus::Seasons,
-                        Focus::Seasons if has_versions => Focus::Version,
-                        Focus::Seasons | Focus::Version => Focus::Play,
-                        _ => return Outcome::Menu,
-                    };
-                    Outcome::None
-                }
-                Button::Right => {
-                    self.focus = match focus {
-                        Focus::Play if has_versions => Focus::Version,
-                        Focus::Play | Focus::Version if series => Focus::Seasons,
-                        Focus::Play | Focus::Version => Focus::Watchlist,
-                        Focus::Seasons => Focus::Watching,
-                        Focus::Watching => Focus::Watchlist,
-                        Focus::Watchlist if self.has_trailer() => Focus::Trailer,
-                        other => other,
-                    };
-                    Outcome::None
-                }
-                Button::Ok => match focus {
-                    Focus::Watching => {
-                        self.toggle_watchlist();
-                        Outcome::None
-                    }
-                    Focus::Watchlist => {
-                        self.open_folders();
-                        Outcome::None
-                    }
-                    Focus::Trailer => self.trailer(),
-                    Focus::Seasons => Outcome::Seasons,
-                    Focus::Version => {
-                        self.dropdown = self.versions().iter().position(|v| v.number == self.version).unwrap_or(0);
-                        self.focus = Focus::VersionSelect;
-                        Outcome::None
-                    }
-                    _ => self.play(),
-                },
-                Button::Yellow => {
-                    self.open_folders();
-                    Outcome::None
-                }
-                _ => {
-                    let _ = now;
-                    Outcome::None
-                }
-            },
+            Focus::Cast | Focus::Genres | Focus::Similar | Focus::Details => self.press_details(b, now),
+            focus => self.press_buttons(focus, b),
         }
+    }
+
+    /// The full information: genres at the left, people at the right, one
+    /// under another, similar titles in a row below.
+    fn press_details(&mut self, b: Button, now: f64) -> Outcome {
+        let people = self.people().len();
+        let genres = self.genres().len();
+        let i = self.meta_focus;
+        match (self.focus, b) {
+            (_, Button::Back) => self.close_details(),
+            (Focus::Cast, Button::Up) if i > 0 => self.meta_focus = i - 1,
+            (Focus::Cast, Button::Down) if i + 1 < people => self.meta_focus = i + 1,
+            (Focus::Cast, Button::ChannelDown) => self.meta_focus = (i + 6).min(people.saturating_sub(1)),
+            (Focus::Cast, Button::ChannelUp) => self.meta_focus = i.saturating_sub(6),
+            (Focus::Cast, Button::Left) if genres > 0 => {
+                self.focus = Focus::Genres;
+                self.meta_focus = 0;
+            }
+            (Focus::Cast, Button::Ok) => return self.person(i),
+            (Focus::Genres, Button::Left) if i > 0 => self.meta_focus = i - 1,
+            (Focus::Genres, Button::Right) if i + 1 < genres => self.meta_focus = i + 1,
+            (Focus::Genres, Button::Right) if people > 0 => {
+                self.focus = Focus::Cast;
+                self.meta_focus = 0;
+            }
+            (Focus::Genres, Button::Ok) => {
+                if let Some(g) = self.genres().get(i) {
+                    return Outcome::Genre { id: g.id, kind: self.kind().to_owned() };
+                }
+            }
+            (Focus::Similar, Button::Left) if self.similar_focus > 0 => {
+                self.focus_similar(self.similar_focus - 1, now)
+            }
+            (Focus::Similar, Button::Right) if self.similar_focus + 1 < self.similar.len() => {
+                self.focus_similar(self.similar_focus + 1, now)
+            }
+            (Focus::Similar, Button::Right) => self.similar_scroll.bump(crate::browse::EDGE_PUSH, now),
+            (Focus::Similar, Button::Up) => {
+                self.focus = match (people, genres) {
+                    (0, 0) => Focus::Details,
+                    (0, _) => Focus::Genres,
+                    _ => Focus::Cast,
+                };
+                self.meta_focus = 0;
+            }
+            (Focus::Similar, Button::Ok) => {
+                if let Some(item) = self.similar.get(self.similar_focus) {
+                    return Outcome::Open(item.clone());
+                }
+            }
+            (Focus::Cast | Focus::Genres | Focus::Details, Button::Down) if !self.similar.is_empty() => {
+                self.focus_similar(self.similar_focus.min(self.similar.len() - 1), now)
+            }
+            (Focus::Cast | Focus::Genres | Focus::Details, Button::Up) => self.close_details(),
+            (Focus::Details, Button::Left) if genres > 0 => {
+                self.focus = Focus::Genres;
+                self.meta_focus = 0;
+            }
+            (_, Button::Left) => return Outcome::Menu,
+            _ => {}
+        }
+        Outcome::None
+    }
+
+    /// The row of buttons.
+    fn press_buttons(&mut self, focus: Focus, b: Button) -> Outcome {
+        let row = self.buttons();
+        let at = row.iter().position(|f| *f == focus).unwrap_or(0);
+        match b {
+            Button::Back => return Outcome::Back,
+            // Up opens the list of qualities or versions, as before.
+            Button::Up => match focus {
+                Focus::Play | Focus::Start | Focus::Quality if !self.has_seasons() => self.open_qualities(),
+                Focus::Version => self.open_versions(),
+                _ => {}
+            },
+            Button::Down if self.details.is_some() => self.open_details(),
+            Button::Left if at == 0 => return Outcome::Menu,
+            Button::Left => self.focus = row[at - 1],
+            Button::Right => self.focus = row[(at + 1).min(row.len() - 1)],
+            Button::Ok => match focus {
+                Focus::Watching => self.toggle_watchlist(),
+                Focus::Watchlist => self.open_folders(),
+                Focus::Trailer => return self.trailer(),
+                Focus::Seasons => return Outcome::Seasons,
+                Focus::Version => self.open_versions(),
+                Focus::Quality => self.open_qualities(),
+                Focus::Start => return self.play_from_start(),
+                Focus::More => self.open_details(),
+                _ => return self.play(),
+            },
+            Button::Red => self.open_qualities(),
+            Button::Yellow => self.open_folders(),
+            _ => {}
+        }
+        Outcome::None
     }
 
     fn trailer(&self) -> Outcome {
@@ -872,7 +867,7 @@ impl ItemPage {
                 self.focus = Focus::Genres;
                 self.meta_focus = i;
             }
-            Hit::Cast(i) => {
+            Hit::Person(i) => {
                 self.focus = Focus::Cast;
                 self.meta_focus = i;
             }
@@ -900,7 +895,7 @@ impl ItemPage {
                 if self.folders.is_some() {
                     self.folders = None;
                 } else if self.focus == Focus::QualitySelect {
-                    self.focus = Focus::Play;
+                    self.focus = Focus::Quality;
                 } else if self.focus == Focus::VersionSelect {
                     self.focus = Focus::Version;
                 }
@@ -914,18 +909,6 @@ impl ItemPage {
                 self.dropdown = i;
                 self.press(Button::Ok, remembered, now)
             }
-            Hit::QualityHint => {
-                self.focus = Focus::Play;
-                self.press(Button::Up, remembered, now)
-            }
-            Hit::OpenDetails => {
-                self.open_details(now);
-                Outcome::None
-            }
-            Hit::CloseDetails => {
-                self.close_details(now);
-                Outcome::None
-            }
             Hit::Button(f) => {
                 self.focus = f;
                 self.press(Button::Ok, remembered, now)
@@ -935,29 +918,25 @@ impl ItemPage {
                 self.meta_focus = i;
                 self.press(Button::Ok, remembered, now)
             }
-            Hit::Cast(i) => self.person(i),
-            Hit::Director(i) => match self.details.as_ref().and_then(|d| d.directors.get(i)) {
-                Some(name) => Outcome::Person { name: name.clone(), director: true },
-                None => Outcome::None,
-            },
+            Hit::Person(i) => self.person(i),
             Hit::Similar(i) => self.similar.get(i).map_or(Outcome::None, |item| Outcome::Open(item.clone())),
         }
     }
 
-    /// The wheel: down opens the full information, up at its top closes it.
+    /// The wheel: down opens the full information, then goes on to the
+    /// similar titles; up goes back.
     pub fn wheel(&mut self, notches: i32, now: f64) {
         if self.folders.is_some() || matches!(self.focus, Focus::QualitySelect | Focus::VersionSelect) {
             return;
         }
-        if notches < 0 && !self.expanded && self.details.is_some() {
-            self.open_details(now);
-        } else if self.expanded {
-            if notches > 0 && self.scroll.get() <= 0.0 {
-                self.close_details(now);
-            } else {
-                let max = self.scroll_max.get().max(0.0);
-                self.scroll.set((self.scroll.get() - notches as f32 * 120.0).clamp(0.0, max));
+        match (notches < 0, self.expanded, self.focus == Focus::Similar) {
+            (true, false, _) if self.details.is_some() => self.open_details(),
+            (true, true, false) if !self.similar.is_empty() => self.focus_similar(self.similar_focus, now),
+            (false, true, true) => {
+                self.press_details(Button::Up, now);
             }
+            (false, true, false) => self.close_details(),
+            _ => {}
         }
     }
 
@@ -999,7 +978,7 @@ mod tests {
         let d = details::parse_details(json.as_bytes()).unwrap();
         let id = d.item.id;
         p.id = id;
-        p.answer(&Ticket::Details { id }, &Ok(Arc::new(Data::Details(Box::new(d)))), None, 0.0);
+        p.answer(&Ticket::Details { id }, &Ok(Arc::new(Data::Details(Box::new(d)))), None);
         p
     }
 
@@ -1014,27 +993,33 @@ mod tests {
             Outcome::Play(r) => assert_eq!((r.season, r.episode, r.video), (Some(1), Some(2), None)),
             o => panic!("{o:?}"),
         }
-        // Right: seasons, watching, bookmarks, trailer; then nothing.
+        // Right: seasons, watching, bookmarks, trailer, more; then nothing.
         let mut seen = Vec::new();
-        for _ in 0..5 {
+        for _ in 0..6 {
             p.press(Button::Right, None, 1.0);
             seen.push(p.focus);
         }
-        assert_eq!(seen, [Focus::Seasons, Focus::Watching, Focus::Watchlist, Focus::Trailer, Focus::Trailer]);
+        use Focus::*;
+        assert_eq!(seen, [Seasons, Watching, Watchlist, Trailer, More, More]);
+        assert_eq!(p.stuck.get(), (1.0, 0.0), "the frame answers a key that leads nowhere");
+        p.press(Button::Left, None, 1.0);
         assert_eq!(
             p.press(Button::Ok, None, 1.0),
             Outcome::Trailer { url: "https://t/x.mp4".into(), title: "Сериал / Series".into() }
         );
-        // Up from the buttons goes to the genres; Left from the first is the menu.
-        p.press(Button::Up, None, 1.0);
-        assert_eq!(p.focus, Focus::Genres);
-        assert_eq!(p.press(Button::Left, None, 1.0), Outcome::Menu);
-        assert_eq!(p.press(Button::Ok, None, 1.0), Outcome::Genre { id: 5, kind: "serial".into() });
-        p.press(Button::Down, None, 1.0);
-        assert_eq!(p.focus, Focus::Play);
         // Series: Up from Play does not open an invisible quality list.
+        p.focus = Play;
         p.press(Button::Up, None, 1.0);
-        assert_eq!(p.focus, Focus::Genres);
+        assert_eq!(p.focus, Play);
+        assert_eq!(p.press(Button::Left, None, 1.0), Outcome::Menu);
+        // The genres are on the full information, left of the people.
+        p.press(Button::Down, None, 1.0);
+        p.press(Button::Left, None, 1.0);
+        assert_eq!(p.focus, Genres);
+        assert_eq!(p.press(Button::Ok, None, 1.0), Outcome::Genre { id: 5, kind: "serial".into() });
+        assert_eq!(p.press(Button::Left, None, 1.0), Outcome::Menu);
+        p.press(Button::Up, None, 1.0);
+        assert_eq!((p.focus, p.expanded), (Play, false));
     }
 
     #[test]
@@ -1055,7 +1040,6 @@ mod tests {
             &Ticket::MediaLinks { media_id: "502".into() },
             &Ok(Arc::new(Data::MediaLinks(links))),
             Some("720p"),
-            0.0,
         );
         // The remembered quality wins over the best (proposal 9).
         assert_eq!(p.quality.as_deref(), Some("720p"));
@@ -1063,7 +1047,16 @@ mod tests {
         assert_eq!((p.focus, p.dropdown), (Focus::QualitySelect, 1));
         p.press(Button::Up, None, 1.0);
         p.press(Button::Ok, None, 1.0);
-        assert_eq!((p.focus, p.quality.as_deref()), (Focus::Play, Some("1080p")));
+        assert_eq!((p.focus, p.quality.as_deref()), (Focus::Quality, Some("1080p")));
+        // Left on the way: «from the start» stands beside "Play".
+        assert!(p.position().is_some());
+        p.press(Button::Left, None, 1.0);
+        assert_eq!(p.focus, Focus::Start);
+        match p.press(Button::Ok, None, 1.0) {
+            Outcome::Play(r) => assert_eq!((r.video, r.from), (Some(2), From::Start)),
+            o => panic!("{o:?}"),
+        }
+        p.press(Button::Right, None, 1.0);
         // Version list: Right, OK, Up, OK chooses the first version.
         p.press(Button::Right, None, 1.0);
         assert_eq!(p.focus, Focus::Version);
@@ -1072,7 +1065,7 @@ mod tests {
         p.press(Button::Up, None, 1.0);
         p.press(Button::Ok, None, 1.0);
         assert_eq!((p.focus, p.version), (Focus::Version, 1));
-        p.press(Button::Left, None, 1.0);
+        p.focus = Focus::Play;
         match p.press(Button::Ok, None, 1.0) {
             Outcome::Play(r) => assert_eq!((r.video, r.season, r.quality), (Some(1), None, None)),
             o => panic!("{o:?}"),
@@ -1087,17 +1080,18 @@ mod tests {
         assert_eq!(p.focus, Focus::Cast);
         assert!(p.wanted.iter().any(|(_, t)| *t == Ticket::Similar { id: 77 }));
         let items: Vec<Item> = (1..=8).map(|id| Item { id, ..Default::default() }).collect();
-        p.answer(&Ticket::Similar { id: 77 }, &Ok(Arc::new(Data::Items(items))), None, 1.0);
-        p.similar_columns.set(6);
-        p.press(Button::Down, None, 1.0);
+        p.answer(&Ticket::Similar { id: 77 }, &Ok(Arc::new(Data::Items(items))), None);
+        // Down through the people to the similar titles, one row of them.
+        for _ in 0..p.people().len() {
+            p.press(Button::Down, None, 1.0);
+        }
         assert_eq!((p.focus, p.similar_focus), (Focus::Similar, 0));
-        p.press(Button::Down, None, 1.0);
-        assert_eq!(p.similar_focus, 6);
-        p.press(Button::Right, None, 1.0);
-        p.press(Button::Right, None, 1.0);
+        for _ in 0..9 {
+            p.press(Button::Right, None, 1.0);
+        }
         assert_eq!(p.similar_focus, 7, "the row ends with the list");
+        assert!(p.similar_scroll.target() > 0.0);
         assert_eq!(p.press(Button::Ok, None, 1.0), Outcome::Open(Item { id: 8, ..Default::default() }));
-        p.press(Button::Up, None, 1.0);
         p.press(Button::Up, None, 1.0);
         assert_eq!(p.focus, Focus::Cast);
         p.press(Button::Back, None, 1.0);
@@ -1113,24 +1107,24 @@ mod tests {
         assert!(p.folders_busy && p.folders.is_none());
         let folders =
             vec![Folder { id: 1, title: "A".into(), count: 2 }, Folder { id: 2, title: "B".into(), count: 0 }];
-        p.answer(&Ticket::Folders, &Ok(Arc::new(Data::Folders(folders))), None, 1.0);
+        p.answer(&Ticket::Folders, &Ok(Arc::new(Data::Folders(folders))), None);
         assert!(p.folders.is_none(), "waits for the title's folders");
         let marked = vec![Folder { id: 2, title: "B".into(), count: 0 }];
-        p.answer(&Ticket::ItemFolders { id: 77 }, &Ok(Arc::new(Data::Folders(marked))), None, 1.0);
+        p.answer(&Ticket::ItemFolders { id: 77 }, &Ok(Arc::new(Data::Folders(marked))), None);
         assert_eq!(p.folders.as_ref().map(|f| f.marked.clone()), Some(vec![2]));
         p.press(Button::Ok, None, 1.0);
         let t = Ticket::Bookmark { item: 77, folder: 1, add: true };
         assert!(p.wanted.iter().any(|(_, w)| *w == t));
-        p.answer(&t, &Ok(Arc::new(Data::Done)), None, 1.0);
+        p.answer(&t, &Ok(Arc::new(Data::Done)), None);
         let f = p.folders.as_ref().unwrap();
         assert_eq!((f.marked.clone(), f.list[0].count), (vec![2, 1], 3));
         p.press(Button::Back, None, 1.0);
         assert!(p.folders.is_none());
         // "I'm watching": the list says no; OK adds.
-        p.answer(&Ticket::WatchingSerials, &Ok(Arc::new(Data::Items(vec![]))), None, 1.0);
+        p.answer(&Ticket::WatchingSerials, &Ok(Arc::new(Data::Items(vec![]))), None);
         p.focus = Focus::Watching;
         p.press(Button::Ok, None, 1.0);
-        p.answer(&Ticket::ToggleWatchlist { id: 77 }, &Ok(Arc::new(Data::Done)), None, 1.0);
+        p.answer(&Ticket::ToggleWatchlist { id: 77 }, &Ok(Arc::new(Data::Done)), None);
         assert!(p.in_watchlist && !p.watchlist_busy);
     }
 
