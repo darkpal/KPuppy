@@ -1,8 +1,12 @@
 name: Native pre-release
 
-# Publishes a KPuppy Native pre-release when a tag native-v<version> is
-# pushed (by the agent once the owner approves the stage, or by the owner),
-# where <version> is the version in native/Cargo.toml.
+# Publishes a KPuppy Native pre-release native-v<version>, where <version>
+# is the version in native/Cargo.toml, in one of two ways:
+# - a tag native-v<version> is pushed;
+# - the owner presses Run workflow on main (Actions → Native pre-release):
+#   the run then tags the commit it built itself. This is the way once the
+#   owner approves a stage, because the agent's session may push commits to
+#   main but GitHub refuses it tags.
 # The build job runs the same tests and builds as native.yml with read-only
 # rights; the publish job, the only one allowed to write, attaches the
 # release IPK, the test IPK, the Homebrew Channel manifest and SHA256SUMS to
@@ -14,6 +18,7 @@ on:
   push:
     tags:
       - native-v*
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -25,21 +30,37 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     defaults:
       run:
         working-directory: native
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check that the tag matches native/Cargo.toml
+      - name: Work out the tag and check it against native/Cargo.toml
+        id: tag
         env:
-          TAG: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
-          if [ "$TAG" != "native-v$version" ]; then
-            echo "::error::Tag $TAG does not match the version in native/Cargo.toml ($version); expected native-v$version."
+          tag="native-v$version"
+          if [ "$EVENT" = workflow_dispatch ]; then
+            if [ "$REF" != refs/heads/main ]; then
+              echo "::error::Run the pre-release from main, not from $REF."
+              exit 1
+            fi
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+              echo "::error::Tag $tag already exists, so this version is published or being published by the tag's own run. A new pre-release needs a new version in native/Cargo.toml."
+              exit 1
+            fi
+          elif [ "$REF_NAME" != "$tag" ]; then
+            echo "::error::Tag $REF_NAME does not match the version in native/Cargo.toml ($version); expected $tag."
             exit 1
           fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Install the ARM cross linker
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi
@@ -94,7 +115,8 @@ jobs:
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.build.outputs.tag }}
+          EVENT: ${{ github.event_name }}
           REPO: ${{ github.repository }}
           SERVER: ${{ github.server_url }}
           SHA: ${{ github.sha }}
@@ -129,6 +151,9 @@ jobs:
             echo "Report for the owner: [native/STATUS.md]($SERVER/$REPO/blob/$TAG/native/STATUS.md)."
           } > notes.md
           cat notes.md
-          gh release create "$TAG" --repo "$REPO" --verify-tag --prerelease --latest=false \
+          # A pushed tag must exist already; from Run workflow, the release
+          # creates the tag on the commit this run built.
+          if [ "$EVENT" = workflow_dispatch ]; then where=(--target "$SHA"); else where=(--verify-tag); fi
+          gh release create "$TAG" --repo "$REPO" "${where[@]}" --prerelease --latest=false \
             --title "KPuppy Native $version (preview)" --notes-file notes.md \
             "$release_ipk" "$test_ipk" "$manifest" SHA256SUMS

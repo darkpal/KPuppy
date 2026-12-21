@@ -251,10 +251,12 @@ release build and the other way round; the launcher shows it as
 
 ## Pre-releases
 
-`.github/workflows/native-prerelease.yml` publishes a pre-release when a
-tag `native-v<version>` that matches the version in `Cargo.toml` is pushed.
-The agent pushes it once the owner approves the stage (the owner decided so
-on 21 December); the owner can push it too:
+`.github/workflows/native-prerelease.yml` publishes a pre-release
+`native-v<version>`, the version being the one in `Cargo.toml`. Once the
+owner approves a stage, he presses **Run workflow** on `main` (Actions →
+Native pre-release), and the run tags the commit it built. The agent cannot
+start it: its session may push commits to `main`, but GitHub refuses it
+tags and writes through the API. Pushing a matching tag works too:
 
 ```bash
 git fetch origin
