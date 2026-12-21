@@ -26,6 +26,11 @@ pub struct FrameStats {
     pub frames: u64,
     pub long_frames: u64,
     long_times: VecDeque<f64>,
+    /// Long frames the TV caused: the app had its frames ready in time and
+    /// the display gave the buffer back late (a subset of the long frames).
+    pub held_frames: u64,
+    held_times: VecDeque<f64>,
+    last_long: bool,
     calibration: Vec<f32>,
     presented_hz: Option<f32>,
 }
@@ -36,6 +41,7 @@ impl FrameStats {
     pub fn tick(&mut self, now: f64) -> Option<f32> {
         self.frames += 1;
         let mut measured = None;
+        self.last_long = false;
         if let Some(last) = self.last {
             let ms = ((now - last) * 1000.0) as f32;
             self.recent.push_back((now, ms));
@@ -43,6 +49,7 @@ impl FrameStats {
                 Some(expected) if ms > expected * 1.5 => {
                     self.long_frames += 1;
                     self.long_times.push_back(now);
+                    self.last_long = true;
                 }
                 Some(_) => {}
                 None if self.frames > CALIBRATION_SKIP => {
@@ -63,7 +70,31 @@ impl FrameStats {
         while self.long_times.front().is_some_and(|&t| now - t > KEEP_SECONDS) {
             self.long_times.pop_front();
         }
+        while self.held_times.front().is_some_and(|&t| now - t > KEEP_SECONDS) {
+            self.held_times.pop_front();
+        }
         measured
+    }
+
+    /// Whether the frame of the last [`FrameStats::tick`] was long.
+    pub fn last_was_long(&self) -> bool {
+        self.last_long
+    }
+
+    /// Counts the long frame of the last tick as caused by the TV.
+    pub fn mark_held(&mut self) {
+        if std::mem::take(&mut self.last_long)
+            && let Some(at) = self.last
+        {
+            self.held_frames += 1;
+            self.held_times.push_back(at);
+        }
+    }
+
+    /// Long frames caused by the TV during the last [`KEEP_SECONDS`].
+    #[cfg(any(test, feature = "test-channel"))]
+    pub fn held_recent(&self) -> usize {
+        self.held_times.len()
     }
 
     /// The measured presentation rate, once known.
@@ -206,6 +237,28 @@ mod tests {
         run(&mut s, &mut t, 60 * 11, 1.0 / 60.0);
         assert_eq!(s.long_recent(), 0);
         assert_eq!(s.long_frames, 2);
+    }
+
+    #[test]
+    fn long_frames_the_tv_caused_are_counted_apart() {
+        let mut s = FrameStats::default();
+        let mut t = 0.0;
+        run(&mut s, &mut t, 200, 1.0 / 60.0);
+        t += 2.0 / 60.0;
+        s.tick(t);
+        assert!(s.last_was_long());
+        s.mark_held();
+        assert!(!s.last_was_long(), "marked once");
+        s.mark_held();
+        t += 2.0 / 60.0;
+        s.tick(t);
+        run(&mut s, &mut t, 10, 1.0 / 60.0);
+        s.mark_held();
+        assert_eq!((s.long_frames, s.held_frames), (2, 1));
+        assert_eq!((s.long_recent(), s.held_recent()), (2, 1));
+        run(&mut s, &mut t, 60 * 11, 1.0 / 60.0);
+        assert_eq!((s.long_recent(), s.held_recent()), (0, 0));
+        assert_eq!(s.held_frames, 1);
     }
 
     #[test]

@@ -12,9 +12,12 @@ positions, dropped frames, poster loading and memory growth.
         --tv-key native/.tv-access/id_ed25519 --code-path <journal folder>/control-code
 
 Every phase reports the frames it took, how many were slower than one and a
-half presentation intervals (a missed vsync) and the slowest frame. The
-summary goes to <out>/summary.json with the snapshots. Exit status: 0 if
-every check passed, 1 otherwise, 2 if the app could not be reached.
+half presentation intervals (a missed vsync) and the slowest frame. Slow
+frames the TV held (the app had this frame and the one before ready within
+half an interval, and the display gave the buffer back late) are reported
+apart and do not fail the phase. The summary goes to <out>/summary.json with
+the snapshots. Exit status: 0 if every check passed, 1 otherwise, 2 if the
+app could not be reached.
 """
 
 import argparse
@@ -73,7 +76,10 @@ class Browse(Scenario):
         after = self.c.stats()
         seconds = time.monotonic() - started
         frames = after["frames"] - before["frames"]
-        slow = after["slow_frames_total"] - before["slow_frames_total"]
+        # Frames the TV held (the app had them ready in time, the display
+        # gave the buffer back late) are reported, not held against the app.
+        held = after.get("held_frames_total", 0) - before.get("held_frames_total", 0)
+        slow = after["slow_frames_total"] - before["slow_frames_total"] - held
         posters = after["posters"]
         result = {
             "phase": name,
@@ -82,6 +88,7 @@ class Browse(Scenario):
             "seconds": round(seconds, 2),
             "frames": frames,
             "slow_frames": slow,
+            "held_frames": held,
             "max_frame_ms_2s": after["frame_max_ms_2s"],
             "max_frame_ms_10s": after["frame_max_ms_10s"],
             "work_avg_ms_10s": after.get("work_avg_ms_10s"),
@@ -95,10 +102,11 @@ class Browse(Scenario):
         self.check(
             "no dropped frames: " + name,
             slow <= allowed_slow,
-            "{} of {} frames slow (allowed {}), slowest {} ms, work {}/{} ms avg/max; {} posters decoded, {} MB of textures".format(
+            "{} of {} frames late by the app (allowed {}), {} held by the TV, slowest {} ms, work {}/{} ms avg/max; {} posters decoded, {} MB of textures".format(
                 slow,
                 frames,
                 allowed_slow,
+                held,
                 after["frame_max_ms_10s"],
                 after.get("work_avg_ms_10s"),
                 after.get("work_max_ms_10s"),

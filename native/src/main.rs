@@ -351,6 +351,7 @@ fn images_lines(images: &images::Images) -> Vec<String> {
 /// before a slow one.
 #[derive(Clone, Copy, Default)]
 struct FrameParts {
+    events: f32,
     draw: f32,
     build: f32,
     text: f32,
@@ -361,6 +362,11 @@ struct FrameParts {
 }
 
 impl FrameParts {
+    /// The app's own time: input, drawing and handing the frame over.
+    fn own(&self) -> f32 {
+        self.events + self.draw + self.swap
+    }
+
     fn describe(&self) -> String {
         format!(
             "draw {:.0} (build {:.0} with text {:.1}) · swap {:.0} ms, {} layouts, {} glyphs, {} uploads",
@@ -375,10 +381,11 @@ fn show_report(app: &mut App, view: &ui::View, text: &mut text::Text, build: &st
     let mut report = report::Report::new(report::short_id(seed), now_unix, &version_label(), build);
     let perf = match app.stats.frame_ms(now, 10.0) {
         Some((avg, max)) => format!(
-            "{:.0} fps · frame {avg:.1} ms, worst in 10 s {max:.1} ms · slow frames {} in 10 s, {} in total{}",
+            "{:.0} fps · frame {avg:.1} ms, worst in 10 s {max:.1} ms · slow frames {} in 10 s, {} in total ({} held by the TV){}",
             app.stats.fps(now),
             app.stats.long_recent(),
             app.stats.long_frames,
+            app.stats.held_frames,
             app.stats.work_ms(now, 10.0).map_or(String::new(), |(a, m)| format!(" · work {a:.1} ms, worst {m:.1}"))
         ),
         None => "no frame timing yet".to_owned(),
@@ -871,6 +878,7 @@ fn main() {
         let threshold = app.stats.presented_ms().map_or(fallback_ms * 4.0, |ms| ms * 1.5);
         let part = |a: Instant, b: Instant| b.duration_since(a).as_secs_f32() * 1000.0;
         let parts = FrameParts {
+            events: part(last_frame_end, t_input),
             draw: part(t_input, t_draw),
             build: part(t_begun, t_built),
             text: (text.text_time - text_time_before).as_secs_f32() * 1000.0,
@@ -879,6 +887,13 @@ fn main() {
             glyphs: text.rasterized - glyphs_before,
             uploads: gfx.uploads,
         };
+        // A long frame after two frames the app had ready early was the TV's:
+        // the display gave the buffer back late.
+        let half = app.stats.presented_ms().unwrap_or(fallback_ms) / 2.0;
+        let held = app.stats.last_was_long() && parts.own() < half && previous_parts.own() < half;
+        if held {
+            app.stats.mark_held();
+        }
         if view.frames > 1 && frame_ms > threshold {
             slow_pending += 1;
             if frame_ms > slow_worst {
@@ -891,7 +906,7 @@ fn main() {
                 // frame after it, so the previous frame's work is given too.
                 slow_detail = format!(
                     "events {:.0} · draw {:.0} (setup {:.0}, build {:.0} with text {:.1}, flush {:.0}, posters {:.0}) · swap {:.0} · wait {:.0} ms; {screen}; {events} events, {} journal lines, {} layouts, {} glyphs, {} uploads, {} draw calls, {} quads{}; the frame before: {}",
-                    part(last_frame_end, t_input),
+                    parts.events,
                     parts.draw,
                     part(t_begin, t_begun),
                     parts.build,
@@ -908,7 +923,7 @@ fn main() {
                     gfx.quads,
                     frame_notes.iter().map(|n| format!("; {n}")).collect::<String>(),
                     previous_parts.describe()
-                );
+                ) + if held { "; held by the TV" } else { "" };
             }
         }
         previous_parts = parts;
@@ -1206,7 +1221,7 @@ mod test_build {
              \"frame_max_ms_2s\":{max2:.2},\"frame_avg_ms_10s\":{avg10:.2},\"frame_max_ms_10s\":{max10:.2},\
              \"work_avg_ms_2s\":{work_avg:.2},\"work_max_ms_2s\":{work_max:.2},\"work_avg_ms_10s\":{work_avg10:.2},\
              \"work_max_ms_10s\":{work_max10:.2},\
-             \"slow_frames_10s\":{},\"slow_frames_total\":{},\"texture_bytes\":{},\"rss_kb\":{},\"rss_peak_kb\":{},\
+             \"slow_frames_10s\":{},\"slow_frames_total\":{},\"held_frames_10s\":{},\"held_frames_total\":{},\"texture_bytes\":{},\"rss_kb\":{},\"rss_peak_kb\":{},\
              \"journal_entries\":{},\"atlas_rows\":{},\"atlas_full\":{},\"posters\":{{\"textures\":{},\"bytes\":{},\"decoded\":{},\"decode_ms_avg\":{:.2},\
              \"decode_ms_max\":{:.2},\"uploaded\":{},\"reused\":{},\"upload_ms_avg\":{:.3},\"upload_ms_max\":{:.2},\"evicted\":{},\
              \"dropped\":{},\"failed\":{},\"waiting\":{}}}}}",
@@ -1214,6 +1229,8 @@ mod test_build {
             app.stats.fps(now),
             app.stats.long_recent(),
             app.stats.long_frames,
+            app.stats.held_recent(),
+            app.stats.held_frames,
             view.texture_bytes,
             opt(rss),
             opt(peak),

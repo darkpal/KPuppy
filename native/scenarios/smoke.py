@@ -190,13 +190,16 @@ def run(args):
         print("  before: " + stats_line(before))
         print("  after:  " + stats_line(after))
         s.check("{} open/close cycles".format(args.cycles), failures == 0, "{} wrong screens".format(failures))
-        slow = after["slow_frames_total"] - before["slow_frames_total"]
+        # Frames the TV held (the app had them ready in time) are reported
+        # but not held against the app.
+        held = after.get("held_frames_total", 0) - before.get("held_frames_total", 0)
+        slow = after["slow_frames_total"] - before["slow_frames_total"] - held
         frames = after["frames"] - before["frames"]
         s.check(
             "slow frames during the cycles",
             slow <= args.max_slow_frames,
-            "{} of {} frames slower than 1.5 intervals at {} Hz (allowed {}), max frame {} ms".format(
-                slow, frames, after.get("presented_hz"), args.max_slow_frames, after["frame_max_ms_10s"]
+            "{} of {} frames late by the app, slower than 1.5 intervals at {} Hz (allowed {}); {} held by the TV; max frame {} ms".format(
+                slow, frames, after.get("presented_hz"), args.max_slow_frames, held, after["frame_max_ms_10s"]
             ),
         )
         if before["rss_kb"] is not None and after["rss_kb"] is not None:

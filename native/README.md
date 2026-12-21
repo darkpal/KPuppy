@@ -110,7 +110,10 @@ Remote's pointer (hover, click, wheel). `--frames N` exits after N frames. For t
   display: the next frame reads input and the clock just after the display
   took the last one, animations are computed for times one refresh apart,
   and the time between frame ends is the time between frames on the screen.
-  A frame counts as slow when that time exceeds 1.5 presentation intervals.
+  A frame counts as slow when that time exceeds 1.5 presentation intervals;
+  when the app had that frame and the one before ready within half an
+  interval, the slow frame is the TV's ("от ТВ" on the counter and the
+  diagnostics screen, "held by the TV" in the journal).
   The "work" is the app's own time per frame (input, drawing, uploads),
   without the wait for the display. GPU time is not shown: the Mali driver
   lists `GL_EXT_disjoint_timer_query`, but its time-elapsed queries report
@@ -270,7 +273,10 @@ below, limited in code to what section 9 of the specification allows) and
 two scenarios.
 
 `browse.py` (stage 1) scrolls what the owner will scroll and checks every
-phase for frames slower than 1.5 presentation intervals:
+phase for frames slower than 1.5 presentation intervals. A slow frame the
+TV held, where the app had that frame and the one before ready within half
+an interval and the display gave the buffer back late, is reported apart
+and does not fail a phase (`smoke.py` counts the same way):
 
 1. waits for the home screen, the measured presentation rate and the first
    screen of posters;

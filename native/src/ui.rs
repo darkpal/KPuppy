@@ -410,9 +410,10 @@ fn draw_diagnostics(sc: &mut Screen, app: &App, view: &View, now: f64) {
         (work, WHITE),
         (
             format!(
-                "Пропущено кадров: {} за 10 с · {} всего · кадров {}",
+                "Пропущено кадров: {} за 10 с · {} всего (от ТВ {}) · кадров {}",
                 app.stats.long_recent(),
                 app.stats.long_frames,
+                app.stats.held_frames,
                 view.frames
             ),
             WHITE,

@@ -464,10 +464,11 @@ impl Hud {
             (Some((avg, max)), Some((work, _))) => {
                 let hz = stats.presented_hz().map_or("?".to_owned(), |h| format!("{h:.0}"));
                 format!(
-                    "{:.0} из {hz} кадр/с · кадр {avg:.1} мс (макс. {max:.0}, работа {work:.1}) · пропусков {} за 10 с, {} всего",
+                    "{:.0} из {hz} кадр/с · кадр {avg:.1} мс (макс. {max:.0}, работа {work:.1}) · пропусков {} за 10 с, {} всего (от ТВ {})",
                     stats.fps(now),
                     stats.long_recent(),
-                    stats.long_frames
+                    stats.long_frames,
+                    stats.held_frames
                 )
             }
             _ => "измеряю…".to_owned(),
