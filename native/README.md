@@ -400,10 +400,13 @@ closing the app.
 
 Verified on the owner's TV, an LG OLED55GX3LA with webOS 5.4.1, rooted with
 Homebrew Channel, with the owner's consent to these commands (native/SPEC.md,
-section 9). They run on a computer in the same network: here the Linux VM of
-the Claude desktop app on the owner's Mac, with an SSH key made for this
-purpose (kept in `native/.tv-access/`, ignored by git) whose public half is
-in the TV's `/home/root/.ssh/authorized_keys`.
+section 9). They run in the Linux VM of the Claude desktop app on a computer
+in the same network: the owner's Mac, with an SSH key made for this purpose
+(kept in `native/.tv-access/`, ignored by git), or his Windows PC, with a
+second key (kept in `D:\#Claude\KPuppy\tv-access`). Their public halves,
+`kpuppy-native-agent` and `kpuppy-native-agent-pc`, are in the TV's
+`/home/root/.ssh/authorized_keys`. On the PC the scenarios run from a clone
+of the repository in the VM, and their output goes to that folder.
 
 | Purpose | Command | On the TV |
 | --- | --- | --- |
