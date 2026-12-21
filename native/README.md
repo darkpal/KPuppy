@@ -431,12 +431,22 @@ history (red removes a title, «See all»), bookmarks (a folder opened, made
 and deleted), collections (opened, sorted, red loads all), search (two
 letters on the on-screen keyboard, a result's card, a search for its actor
 and back), settings (a device setting and the server saved and restored,
-«Continue watching» off and on, the menu kept open), live TV (a channel
-plays) and the TV's keyboard (the microphone key opens it; the TV's own
-screen picture shows it). `--kinopub real` only looks: nothing is
+«Continue watching» off and on, the menu kept open), live TV (a film as
+a channel plays) and the TV's keyboard (the microphone key opens it; the
+TV's own screen picture shows it). `--kinopub real` only looks: nothing is
 removed, made, changed or played, and the owner's own lists are not
 photographed. `--parts` picks pages; on the TV run a few at a time (the
 180 s limit of the bridge's shell).
+
+Two runs need the owner's leave each time. `--play-live N` with
+`--kinopub real --parts live` watches the channel at place N of his
+account for `--live-seconds` (60): the player's phase, position and
+buffer each second and the media server's first events, without the
+channel's name or address. `--parts tvplayer` (made-up KinoPub, never in
+the default list) chooses «Native (webOS)», hands a film to the TV's
+«Photo & Video» app, closes that app and chooses the built-in player
+again. A public live test stream never starts in the TV's media server
+while KinoPub's channels do, so live playback is checked on his channel.
 
 ```bash
 python3 scenarios/pages.py --host <tv address> --tv-ssh root@<tv address> \
