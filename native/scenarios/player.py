@@ -350,8 +350,11 @@ class PlayerRun(Scenario):
         if screensaver_minutes > 0 and self.tv:
             self.screensaver(label, screensaver_minutes)
         # The last seconds: the next episode card, then the next episode.
-        if self.player().get("has_next"):
-            self.c.call("POINTER {},{}".format(BAR_LEFT + int((BAR_RIGHT - BAR_LEFT) * 0.975), BAR_Y))
+        p = self.player()
+        if p.get("has_next"):
+            # 25 s before the end: the card comes 20 s before it.
+            share = max(0.5, (p.get("duration", 0) - 25) / max(p.get("duration", 1), 1))
+            self.c.call("POINTER {},{}".format(BAR_LEFT + int((BAR_RIGHT - BAR_LEFT) * share), BAR_Y))
             self.c.call("CLICK")
             p = self.wait_player(lambda p: p.get("next_card") is not None, 30.0, "next card")
             self.check(label + ": the next episode card", p.get("next_card") is not None, "position {:.0f} of {:.0f}".format(p.get("position", 0), p.get("duration", 0)))
