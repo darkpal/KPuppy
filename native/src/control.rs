@@ -80,7 +80,7 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
     let mut words = line.split_whitespace();
     let verb = words.next().unwrap_or("").to_ascii_uppercase();
     if verb == "PLAY" {
-        let way = words.next().ok_or("PLAY needs a way (gst) and an address, or stop")?.to_ascii_lowercase();
+        let way = words.next().ok_or("PLAY needs a way (gst, ums, …) and an address, or stop")?.to_ascii_lowercase();
         let address = words.next().map(str::to_owned);
         if words.next().is_some() {
             return Err("too many arguments".into());

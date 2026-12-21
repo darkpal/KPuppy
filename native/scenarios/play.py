@@ -107,10 +107,15 @@ def run(args):
     cpu = [s["cpu_percent"] for s in summary["samples"] if s["stage"] == "playing" and s["cpu_percent"] is not None]
     checks = [
         ("the stream played", any(s["stage"] == "playing" for s in summary["samples"]), last.get("stage")),
-        ("the position moved", moved >= min(5.0, args.seconds / 4), "{:.1f} s".format(moved)),
-        ("the video decoder is the TV's hardware one", last.get("hardware") is True, last.get("video_decoder")),
         ("no error", not last.get("error") and "error" not in summary, last.get("error") or summary.get("error")),
     ]
+    if args.way.startswith("gst"):
+        # The media server (ums) plays in its own process: no position or
+        # decoder reaches the app through the C client.
+        checks[1:1] = [
+            ("the position moved", moved >= min(5.0, args.seconds / 4), "{:.1f} s".format(moved)),
+            ("the video decoder is the TV's hardware one", last.get("hardware") is True, last.get("video_decoder")),
+        ]
     summary["checks"] = [{"name": n, "passed": bool(ok), "detail": d} for n, ok, d in checks]
     summary["cpu_percent_avg"] = round(sum(cpu) / len(cpu), 1) if cpu else None
     print()
@@ -121,6 +126,8 @@ def run(args):
     print("app CPU while playing: {}".format("-" if not cpu else "{:.0f} % on average".format(summary["cpu_percent_avg"])))
     for w in last.get("warnings") or []:
         print("warning: {}".format(w))
+    for n in last.get("notes") or []:
+        print("note: {}".format(n))
     with open(os.path.join(args.out, "summary.json"), "w") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
     return 0 if all(ok for _, ok, _ in checks) else 1
@@ -134,7 +141,7 @@ def main():
     p.add_argument("--tv-ssh", help="user@host of the TV's root SSH, to read the code file there")
     p.add_argument("--code-path", help="path of control-code on the TV")
     p.add_argument("--tv-key", help="SSH key for the TV")
-    p.add_argument("--way", default="gst", help="how to play: gst")
+    p.add_argument("--way", default="gst", help="how to play: gst, gst-window, gst-native, gst-plain or ums")
     p.add_argument("--stream", default="bbb", help="bbb, bipbop or an address")
     p.add_argument("--seconds", type=float, default=40, help="how long to watch")
     p.add_argument("--keep-playing", action="store_true", help="leave the stream playing at the end")

@@ -1569,7 +1569,8 @@ mod test_build {
                     }
                     // A full-screen video window under the app's own one.
                     let screen = crate::sdl::Rect { x: 0, y: 0, w: 1920, h: 1080 };
-                    channel.video_window = sdl.webos_create_exported_window(0);
+                    channel.video_window =
+                        crate::video_probe::wants_window(&way).then(|| sdl.webos_create_exported_window(0)).flatten();
                     if let Some(id) = &channel.video_window {
                         let placed = sdl.webos_set_exported_window(id, screen, screen);
                         app.journal.log(uptime_ms(), "play", &format!("video window created, placed: {placed}"));

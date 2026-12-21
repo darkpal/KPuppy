@@ -36,9 +36,23 @@ pub struct State {
     pub buffering: Option<i32>,
     pub error: Option<String>,
     pub warnings: Vec<String>,
+    /// Facts found on the way, such as the video sink's properties.
+    pub notes: Vec<String>,
     /// The app's CPU time over the last second, percent of one core.
     pub cpu_percent: Option<f32>,
     pub seconds: f32,
+}
+
+/// The ways the probe knows. GStreamer: `gst` with an exported window and
+/// native-video flags, `gst-window` the window with playbin's default
+/// flags, `gst-native` and `gst-plain` the same without a window. `ums`:
+/// the TV's media server (uMediaServer, the Starfish pipeline) loads the
+/// address itself.
+pub const WAYS: [&str; 5] = ["gst", "gst-window", "gst-native", "gst-plain", "ums"];
+
+/// Whether a way shows its picture through a webOS exported window.
+pub fn wants_window(method: &str) -> bool {
+    matches!(method, "gst" | "gst-window" | "ums")
 }
 
 /// A way of playing: address, exported window, shared state, stop flag.
@@ -62,8 +76,9 @@ impl Probe {
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let run: Runner = match method {
-            "gst" => run_gst,
-            other => return Err(format!("unknown way {other}: gst")),
+            "gst" | "gst-window" | "gst-native" | "gst-plain" => run_gst,
+            "ums" => run_ums,
+            other => return Err(format!("unknown way {other}: {}", WAYS.join(", "))),
         };
         let window = window.and_then(|w| CString::new(w).ok());
         let (s, t) = (state.clone(), stop.clone());
@@ -95,7 +110,11 @@ impl Drop for Probe {
 
 pub fn screen_lines(s: &State) -> Vec<String> {
     let way = match s.method.as_str() {
-        "gst" => "GStreamer",
+        "gst" => "GStreamer, окно webOS",
+        "gst-window" => "GStreamer, окно webOS, флаги по умолчанию",
+        "gst-native" => "GStreamer без окна",
+        "gst-plain" => "GStreamer без окна, флаги по умолчанию",
+        "ums" => "медиасервер webOS (Starfish)",
         other => other,
     };
     let mut lines =
@@ -264,6 +283,19 @@ struct Gst {
     object_get_name: unsafe extern "C" fn(*mut c_void) -> *mut c_char,
     g_free: unsafe extern "C" fn(*mut c_void),
     g_error_free: unsafe extern "C" fn(*mut GError),
+    class_list_properties: unsafe extern "C" fn(*mut c_void, *mut c_uint) -> *mut *mut c_void,
+    param_spec_get_name: unsafe extern "C" fn(*mut c_void) -> *const c_char,
+    param_spec_get_blurb: unsafe extern "C" fn(*mut c_void) -> *const c_char,
+    type_name: unsafe extern "C" fn(usize) -> *const c_char,
+}
+
+/// The start of GParamSpec: instance, name, flags, value type.
+#[repr(C)]
+struct ParamSpecHead {
+    g_class: *mut c_void,
+    name: *const c_char,
+    flags: c_uint,
+    value_type: usize,
 }
 
 // Function pointers only.
@@ -328,10 +360,38 @@ impl Gst {
                 object_get_name: symbol(gst, "gst_object_get_name")?,
                 g_free: symbol(glib, "g_free")?,
                 g_error_free: symbol(glib, "g_error_free")?,
+                class_list_properties: symbol(gobject, "g_object_class_list_properties")?,
+                param_spec_get_name: symbol(gobject, "g_param_spec_get_name")?,
+                param_spec_get_blurb: symbol(gobject, "g_param_spec_get_blurb")?,
+                type_name: symbol(gobject, "g_type_name")?,
             };
             init(std::ptr::null_mut(), std::ptr::null_mut());
             Ok(loaded)
         }
+    }
+
+    /// "name (type): description" of every property of an object.
+    unsafe fn properties(&self, object: *mut c_void) -> Vec<String> {
+        let text = |p: *const c_char| {
+            if p.is_null() { String::new() } else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() }
+        };
+        let class = unsafe { *(object as *const *mut c_void) };
+        let mut n: c_uint = 0;
+        let specs = unsafe { (self.class_list_properties)(class, &mut n) };
+        if specs.is_null() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for i in 0..n as usize {
+            let spec = unsafe { *specs.add(i) };
+            let value_type = unsafe { (*(spec as *const ParamSpecHead)).value_type };
+            let name = text(unsafe { (self.param_spec_get_name)(spec) });
+            let kind = text(unsafe { (self.type_name)(value_type) });
+            let blurb = text(unsafe { (self.param_spec_get_blurb)(spec) });
+            out.push(format!("{name} ({kind}): {blurb}"));
+        }
+        unsafe { (self.g_free)(specs.cast()) };
+        out
     }
 
     /// Takes a string GStreamer allocated.
@@ -438,13 +498,18 @@ fn run_gst(uri: CString, window: Option<CString>, state: Arc<Mutex<State>>, stop
             return;
         }
         (gst.object_set)(playbin, c"uri".as_ptr(), uri.as_ptr(), std::ptr::null::<c_char>());
-        (gst.object_set)(playbin, c"flags".as_ptr(), PLAY_FLAGS, std::ptr::null::<c_char>());
+        let method = state.lock().map(|s| s.method.clone()).unwrap_or_default();
+        if method == "gst" || method == "gst-native" {
+            (gst.object_set)(playbin, c"flags".as_ptr(), PLAY_FLAGS, std::ptr::null::<c_char>());
+        }
         if let Some(window) = &window {
             // The TV's sink, told which exported window shows the picture.
             let sink = (gst.element_factory_make)(c"omx_lxvideosink".as_ptr(), c"kpuppy-video".as_ptr());
             if sink.is_null() {
                 update(&state, |s| s.warnings.push("there is no omx_lxvideosink element".into()));
             } else {
+                let properties = gst.properties(sink);
+                update(&state, |s| s.notes.extend(properties));
                 (gst.object_set)(sink, c"window-id".as_ptr(), window.as_ptr(), std::ptr::null::<c_char>());
                 (gst.object_set)(playbin, c"video-sink".as_ptr(), sink, std::ptr::null::<c_char>());
             }
@@ -551,6 +616,86 @@ fn run_gst(uri: CString, window: Option<CString>, state: Arc<Mutex<State>>, stop
     });
 }
 
+// --- uMediaServer --------------------------------------------------------
+
+/// The C wrapper of the TV's uMediaServer client (`uMediaClient_wrapper.h`):
+/// the media server builds the pipeline (Starfish) in its own process.
+struct Ums {
+    create: unsafe extern "C" fn() -> *mut c_void,
+    destroy: unsafe extern "C" fn(*mut c_void) -> c_int,
+    load: unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *const c_char) -> c_int,
+    unload: unsafe extern "C" fn(*mut c_void) -> c_int,
+    play: unsafe extern "C" fn(*mut c_void) -> c_int,
+}
+
+/// `AudioStreamClass` kMedia.
+const UMS_MEDIA: c_int = 1;
+
+fn run_ums(uri: CString, window: Option<CString>, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
+    let fail = |e: String| {
+        update(&state, |s| {
+            s.stage = "failed".into();
+            s.error = Some(e);
+        })
+    };
+    let ums = match open("libumedia_api_c.so.1").and_then(|lib| unsafe {
+        Ok(Ums {
+            create: symbol(lib, "uMediaClientCreate")?,
+            destroy: symbol(lib, "uMediaClientDestroy")?,
+            load: symbol(lib, "uMediaClientLoad")?,
+            unload: symbol(lib, "uMediaClientUnload")?,
+            play: symbol(lib, "uMediaClientPlay")?,
+        })
+    }) {
+        Ok(ums) => ums,
+        Err(e) => return fail(format!("uMediaServer client did not load: {e}")),
+    };
+    let window = window.map(|w| w.to_string_lossy().into_owned()).unwrap_or_default();
+    let payload = serde_json::json!({
+        "option": {
+            "appId": crate::APP_ID,
+            "windowId": window,
+            "mediaTransportType": "HLS",
+            "needAudio": true,
+        }
+    })
+    .to_string();
+    let Ok(payload) = CString::new(payload) else { return fail("bad payload".into()) };
+    update(&state, |s| {
+        s.library = Some("uMediaServer".into());
+        s.stage = "loading".into();
+    });
+    unsafe {
+        let client = (ums.create)();
+        if client.is_null() {
+            return fail("uMediaClientCreate gave nothing".into());
+        }
+        let loaded = (ums.load)(client, uri.as_ptr(), UMS_MEDIA, payload.as_ptr());
+        let played = if loaded != 0 { (ums.play)(client) } else { 0 };
+        update(&state, |s| {
+            s.notes.push(format!("load {}, play {}", loaded != 0, played != 0));
+            if loaded == 0 {
+                s.stage = "failed".into();
+                s.error = Some("the media server refused to load the stream".into());
+            } else {
+                s.stage = "playing".into();
+            }
+        });
+        let started = Instant::now();
+        while !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(200));
+            update(&state, |s| s.seconds = started.elapsed().as_secs_f32());
+        }
+        (ums.unload)(client);
+        (ums.destroy)(client);
+    }
+    update(&state, |s| {
+        if s.stage != "failed" {
+            s.stage = "stopped".into();
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -595,7 +740,7 @@ mod tests {
             ..State::default()
         };
         let lines = screen_lines(&s);
-        assert_eq!(lines[0], "Проверка плеера · GStreamer · GStreamer 1.14.4");
+        assert_eq!(lines[0], "Проверка плеера · GStreamer, окно webOS · GStreamer 1.14.4");
         assert_eq!(lines[1], "Состояние: играет · 1:15 из 9:56");
         assert_eq!(lines[2], "Декодер видео: lxvideodec — аппаратный");
         assert!(lines.iter().any(|l| l == "Загрузка процессора приложением: 6 %"));
