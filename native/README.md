@@ -313,7 +313,9 @@ without the owner. It is in `src/control.rs`, behind the Cargo feature
 | `SNAPSHOT` | the next frame as PNG in base64, read from the GL back buffer |
 | `STATS` | frame rate, average and worst frame time, slow frames, memory (RSS and peak), texture memory |
 | `TREE` | the screen stack, the visible elements and the focus: positions, counts and states, never titles, ids, codes or account names |
-| `PLAYER` | the player state (`null` until stage 3) |
+| `PLAY <way> <address>` | player research (stage 3): plays an open test stream one way — `gst` (the TV's GStreamer with a webOS exported window), `gst-native`, `gst-plain` (GStreamer without a window), `ums` (the TV's media server); refused with less than 500 MB of available memory |
+| `PLAY stop` | stops it and waits until its pipeline is torn down |
+| `PLAYER` | what the player research sees: stage, element chain, video decoder and whether it is the TV's hardware one, position, buffering, errors without stream addresses, the app's CPU load, available memory; `null` when nothing plays |
 
   Synthetic presses are journalled as `ctrl press <button>` and not counted
   as remote keys, so the key table still shows only what the real remote
@@ -331,7 +333,7 @@ cargo run --release --features test-channel -- --windowed
 `scenarios/` holds Python 3 (standard library only) scripts that talk to the
 control channel: `kpuppy_control.py` (client), `tv.py` (the TV commands
 below, limited in code to what section 9 of the specification allows) and
-two scenarios.
+three scenarios.
 
 `browse.py` (stages 1 and 2) scrolls what the owner will scroll and checks every
 phase for frames slower than 1.5 presentation intervals. A slow frame the
@@ -391,8 +393,21 @@ python3 scenarios/browse.py --host <tv address> --tv-ssh root@<tv address> \
     --out scenario-out
 ```
 
-Both print each check, write snapshots and `summary.json` to `--out`, and
-exit with 0 when every check passed. `--max-slow-frames` changes the limit
+`play.py` (stage 3) plays an open HLS test stream one way (`--way gst`,
+`gst-native`, `gst-plain` or `ums`) and prints each second what `PLAYER`
+reports. While it plays, the app's window is transparent with a panel at
+the bottom, so the TV's video plane shows under it; whether the picture is
+there only someone at the TV can see (the TV's screen capture leaves the
+video plane out). The probe stops itself when the TV's available memory
+falls below 300 MB.
+
+```bash
+python3 scenarios/play.py --host <tv address> --tv-ssh root@<tv address> \
+    --tv-key <key> --code-path <app folder>/control-code --way ums --keep-playing
+```
+
+All three print each check, write `summary.json` (and the snapshots) to
+`--out`, and exit with 0 when every check passed. `--max-slow-frames` changes the limit
 of slow frames (per phase in `browse.py`); `smoke.py --keep-running` skips
 closing the app.
 
