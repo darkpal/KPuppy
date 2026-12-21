@@ -15,8 +15,10 @@ public-domain posters with made-up ratings (`testdata/`). A frame counter is
 drawn over the screens; the diagnostics screen (Up Up Down Down Left Right
 Left Right) has the journal, "Send report", the counter switch and stage 0's
 probe of remote codes and platform facts. Test builds add a control channel
-for scenario tests on the TV. There is no KinoPub functionality yet: that is
-stage 2.
+for scenario tests on the TV. On the owner's TV the rows and grids scroll
+without dropped frames, with about 2 ms of work in each 16.7 ms frame (the
+measurements are in `STATUS.md`). There is no KinoPub functionality yet: that
+is stage 2.
 
 The web app in the repository root is unaffected by anything in `native/`.
 
@@ -210,9 +212,9 @@ without the owner. It is in `src/control.rs`, behind the Cargo feature
   (`#[cfg]`, not a setting), and `build-webos.sh` checks that release
   binaries do not contain it.
 - **Marked.** A yellow strip across the top of every screen says
-  "ТЕСТОВАЯ СБОРКА", the version is `0.1.0-test`, the package version is
-  `0.1.9000` (webOS accepts only three numbers, so test builds add 9000 to
-  the patch number) and the launcher title ends in TEST.
+  "ТЕСТОВАЯ СБОРКА", the version ends in `-test` (`0.2.0-test`), the
+  package version adds 9000 to the patch number (`0.2.9000`; webOS accepts
+  only three numbers) and the launcher title ends in TEST.
 - **Pairing.** The app picks a random six-digit code at start, shows it in
   the strip and writes it to `control-code` (mode 0600) in its data folder,
   where a scripted test can read it over SSH. Every command except `PING`
