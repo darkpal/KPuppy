@@ -1272,7 +1272,11 @@ impl Browse {
                 let selected = self.menu.selected;
                 self.menu.sub = Some(self.menu.focus.pages().iter().position(|&m| m == selected).unwrap_or(0));
             }
-            (Button::Right, None) => self.area = Area::Content,
+            // On to the right is the page that was left, as it was.
+            (Button::Right, _) => {
+                self.menu.sub = None;
+                self.area = Area::Content;
+            }
             (Button::Ok, _) => self.select(self.menu.target(), now),
             (Button::Back, None) => return Outcome::BackFromMenu,
             _ => {}
@@ -2243,6 +2247,12 @@ pub mod tests {
         assert_eq!(b.menu.focus, Group::Live);
         b.press(Button::Right, 6.3);
         assert_eq!(b.area, Area::Content, "a section of one page: Right goes back to the content");
+        // Through the list of pages to the page that was left, unchanged.
+        b.open_menu(6.4);
+        for button in [Button::Right, Button::Down, Button::Right] {
+            b.press(button, 6.5);
+        }
+        assert_eq!((b.area, b.menu.sub, b.menu.selected), (Area::Content, None, MenuId::Movies));
         b.open_menu(7.0);
         for _ in 0..20 {
             b.press(Button::Down, 8.0);

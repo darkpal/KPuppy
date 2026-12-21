@@ -106,10 +106,8 @@ void main() {
 }
 "#;
 
-// Glyphs and icons are stored white (or in colour) with coverage in alpha
-// and tinted by the vertex colour; images are drawn with a white vertex
-// colour. Rounded shapes get their coverage from a signed distance.
-const FRAGMENT_SHADER: &str = r#"
+/// The start of every fragment program.
+const FRAGMENT_HEAD: &str = r#"
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
@@ -123,6 +121,16 @@ varying vec2 v_uv;
 varying vec4 v_color;
 varying vec4 v_shape;
 varying vec2 v_params;
+float edge() {
+    return clamp(u_edge.x - gl_FragCoord.y * u_edge.y, 0.0, 1.0) * clamp(gl_FragCoord.x * u_edge.w - u_edge.z, 0.0, 1.0);
+}
+"#;
+
+// Letters, pictures and shapes, which come in long mixed batches. Glyphs
+// and icons are stored white (or in colour) with coverage in alpha and
+// tinted by the vertex colour; images are drawn with a white vertex colour.
+// Rounded shapes get their coverage from a signed distance.
+const SHAPES: &str = r#"
 void main() {
     vec4 color = v_color * texture2D(u_tex, v_uv);
     if (v_params.x >= 0.0) {
@@ -133,21 +141,52 @@ void main() {
             coverage *= clamp(0.5 + d + v_params.y, 0.0, 1.0);
         }
         color.a *= coverage;
-    } else if (v_params.x < -2.5) {
-        // A wide dark gradient: a little noise against bands on the OLED.
-        vec3 q = fract(vec3(gl_FragCoord.xyx) * 0.1031);
-        q += dot(q, q.yzx + 33.33);
-        color += (fract((q.x + q.y) * q.z) - 0.5) * v_params.y;
-    } else if (v_params.x < -1.5) {
-        // A picture dissolving at its left and bottom edges.
-        vec2 e = clamp(v_shape.xy / v_shape.zw, 0.0, 1.0);
-        e = e * e * (3.0 - 2.0 * e);
-        color.a *= e.x * e.y;
     }
-    color.a *= clamp(u_edge.x - gl_FragCoord.y * u_edge.y, 0.0, 1.0) * clamp(gl_FragCoord.x * u_edge.w - u_edge.z, 0.0, 1.0);
+    color.a *= edge();
     gl_FragColor = color;
 }
 "#;
+
+// Wide dark gradients: a little noise against bands on the OLED.
+const NOISY: &str = r#"
+void main() {
+    vec4 color = v_color * texture2D(u_tex, v_uv);
+    vec3 q = fract(vec3(gl_FragCoord.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    color += (fract((q.x + q.y) * q.z) - 0.5) * v_params.y;
+    color.a *= edge();
+    gl_FragColor = color;
+}
+"#;
+
+// A picture dissolving at its left and bottom edges.
+const PICTURE: &str = r#"
+void main() {
+    mediump vec4 color = v_color * texture2D(u_tex, v_uv);
+    mediump vec2 e = clamp(v_shape.xy / v_shape.zw, 0.0, 1.0);
+    e = e * e * (3.0 - 2.0 * e);
+    color.a *= e.x * e.y;
+    gl_FragColor = color;
+}
+"#;
+
+/// Which program a quad is drawn with. The last two are for the few quads
+/// that cover much of the screen: they do no work the others need.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shader {
+    Shapes,
+    Noisy,
+    Picture,
+}
+
+/// A linked program and what its uniforms are set to.
+struct Program {
+    program: glow::Program,
+    u_screen: Option<glow::UniformLocation>,
+    u_edge: Option<glow::UniformLocation>,
+    screen: (f32, f32),
+    edge: [f32; 4],
+}
 
 /// The edge nothing dissolves at.
 const NO_EDGE: [f32; 4] = [1.0, 0.0, -1.0, 0.0];
@@ -165,12 +204,12 @@ pub struct Line {
 
 pub struct Gfx {
     pub gl: glow::Context,
-    program: glow::Program,
+    /// By [`Shader`].
+    programs: [Program; 3],
+    shader: Shader,
     vbo: glow::Buffer,
     ibo: glow::Buffer,
     atlas: glow::Texture,
-    u_screen: Option<glow::UniformLocation>,
-    u_edge: Option<glow::UniformLocation>,
     edge: [f32; 4],
     vertices: Vec<Vertex>,
     screen: (f32, f32),
@@ -188,6 +227,8 @@ pub struct Gfx {
     pub draw_calls: u32,
     /// Quads issued in the current frame.
     pub quads: u32,
+    /// Pixels they paint, counting each as often as it is painted.
+    painted: f32,
     /// Bytes in image textures that exist now.
     pub image_bytes: usize,
     /// The corner soft boxes are drawn from, made on first use.
@@ -215,13 +256,7 @@ pub struct Gfx {
 impl Gfx {
     pub fn new(gl: glow::Context) -> Result<Gfx, String> {
         unsafe {
-            let program = link_program(&gl)?;
-            let u_screen = gl.get_uniform_location(program, "u_screen");
-            let u_edge = gl.get_uniform_location(program, "u_edge");
-            gl.use_program(Some(program));
-            if let Some(loc) = gl.get_uniform_location(program, "u_tex") {
-                gl.uniform_1_i32(Some(&loc), 0);
-            }
+            let programs = [link_program(&gl, SHAPES)?, link_program(&gl, NOISY)?, link_program(&gl, PICTURE)?];
 
             let vbo = gl.create_buffer()?;
             let ibo = gl.create_buffer()?;
@@ -271,12 +306,11 @@ impl Gfx {
             let half = |size: i32| WHITE_BLOCK as f32 / 2.0 / size as f32;
             Ok(Gfx {
                 gl,
-                program,
+                programs,
+                shader: Shader::Shapes,
                 vbo,
                 ibo,
                 atlas,
-                u_screen,
-                u_edge,
                 edge: NO_EDGE,
                 vertices: Vec::with_capacity(MAX_QUADS * 4),
                 screen: (1.0, 1.0),
@@ -292,6 +326,7 @@ impl Gfx {
                 zoom: None,
                 line: None,
                 quads: 0,
+                painted: 0.0,
                 image_bytes: 0,
                 soft: None,
                 round_glow: None,
@@ -348,10 +383,6 @@ impl Gfx {
             if !self.cleared {
                 self.clear_to(clear);
             }
-            gl.use_program(Some(self.program));
-            gl.uniform_2_f32(self.u_screen.as_ref(), self.screen.0, self.screen.1);
-            self.edge = NO_EDGE;
-            gl.uniform_4_f32_slice(self.u_edge.as_ref(), &self.edge);
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
             self.bound = self.atlas;
@@ -368,6 +399,26 @@ impl Gfx {
             gl.vertex_attrib_pointer_f32(4, 2, glow::FLOAT, false, stride, 36);
         }
         self.cleared = false;
+        self.edge = NO_EDGE;
+        self.painted = 0.0;
+        self.use_shader(Shader::Shapes);
+    }
+
+    /// The program the next quads are drawn with, its uniforms up to date.
+    fn use_shader(&mut self, shader: Shader) {
+        self.shader = shader;
+        let p = &mut self.programs[shader as usize];
+        unsafe {
+            self.gl.use_program(Some(p.program));
+            if p.screen != self.screen {
+                p.screen = self.screen;
+                self.gl.uniform_2_f32(p.u_screen.as_ref(), self.screen.0, self.screen.1);
+            }
+            if p.edge != self.edge {
+                p.edge = self.edge;
+                self.gl.uniform_4_f32_slice(p.u_edge.as_ref(), &self.edge);
+            }
+        }
     }
 
     /// Draws what follows `zoom.0` times as large around the point
@@ -419,7 +470,7 @@ impl Gfx {
         if edge != self.edge {
             self.flush();
             self.edge = edge;
-            unsafe { self.gl.uniform_4_f32_slice(self.u_edge.as_ref(), &edge) };
+            self.use_shader(self.shader);
         }
     }
 
@@ -838,8 +889,16 @@ impl Gfx {
     /// `colors` are the corners', clockwise from the top left.
     #[allow(clippy::too_many_arguments)]
     fn quad(&mut self, x: f32, y: f32, w: f32, h: f32, uv: [f32; 4], colors: [Color; 4], look: Look) {
-        if self.vertices.len() + 4 > MAX_QUADS * 4 {
+        let shader = match look {
+            Look::Plain | Look::Rounded { .. } | Look::Within { .. } => Shader::Shapes,
+            Look::Noise(_) => Shader::Noisy,
+            Look::Soft { .. } => Shader::Picture,
+        };
+        if shader != self.shader || self.vertices.len() + 4 > MAX_QUADS * 4 {
             self.flush();
+            if shader != self.shader {
+                self.use_shader(shader);
+            }
         }
         let (mut x, mut y, mut w, mut h) = (x + self.shift_x, y + self.shift_y, w, h);
         let mut look = look;
@@ -911,6 +970,22 @@ impl Gfx {
             vertex(x, y + h, u0, v1, c[3], corners[3].0, corners[3].1),
         ]);
         self.quads += 1;
+        self.painted += self.visible(x, y, w, h);
+    }
+
+    /// The pixels of a box that are on the screen and inside the clip.
+    fn visible(&self, x: f32, y: f32, w: f32, h: f32) -> f32 {
+        let (mut x0, mut y0, mut x1, mut y1) = (0.0, 0.0, self.screen.0, self.screen.1);
+        if let Some((cx, cy, cw, ch)) = self.clip {
+            (x0, y0) = (cx as f32, cy as f32);
+            (x1, y1) = (x0 + cw as f32, y0 + ch as f32);
+        }
+        ((x + w).min(x1) - x.max(x0)).max(0.0) * ((y + h).min(y1) - y.max(y0)).max(0.0)
+    }
+
+    /// How many times over the screen has been painted in this frame.
+    pub fn overdraw(&self) -> f32 {
+        self.painted / (self.screen.0 * self.screen.1)
     }
 
     /// Copies RGBA pixels into the atlas. Quads queued before this call never
@@ -988,7 +1063,9 @@ impl Gfx {
             self.gl.delete_texture(self.atlas);
             self.gl.delete_buffer(self.vbo);
             self.gl.delete_buffer(self.ibo);
-            self.gl.delete_program(self.program);
+            for p in &self.programs {
+                self.gl.delete_program(p.program);
+            }
         }
     }
 }
@@ -998,11 +1075,12 @@ fn as_bytes<T: Copy>(items: &[T]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(items.as_ptr().cast(), std::mem::size_of_val(items)) }
 }
 
-unsafe fn link_program(gl: &glow::Context) -> Result<glow::Program, String> {
+unsafe fn link_program(gl: &glow::Context, main: &str) -> Result<Program, String> {
     unsafe {
         let program = gl.create_program()?;
         let mut shaders = Vec::new();
-        for (kind, source) in [(glow::VERTEX_SHADER, VERTEX_SHADER), (glow::FRAGMENT_SHADER, FRAGMENT_SHADER)] {
+        let fragment = format!("{FRAGMENT_HEAD}{main}");
+        for (kind, source) in [(glow::VERTEX_SHADER, VERTEX_SHADER), (glow::FRAGMENT_SHADER, &fragment)] {
             let shader = gl.create_shader(kind)?;
             gl.shader_source(shader, source);
             gl.compile_shader(shader);
@@ -1025,7 +1103,14 @@ unsafe fn link_program(gl: &glow::Context) -> Result<glow::Program, String> {
             gl.detach_shader(program, shader);
             gl.delete_shader(shader);
         }
-        Ok(program)
+        gl.use_program(Some(program));
+        if let Some(texture) = gl.get_uniform_location(program, "u_tex") {
+            gl.uniform_1_i32(Some(&texture), 0);
+        }
+        let u_screen = gl.get_uniform_location(program, "u_screen");
+        let u_edge = gl.get_uniform_location(program, "u_edge");
+        // Nothing is set yet: values no screen has.
+        Ok(Program { program, u_screen, u_edge, screen: (0.0, 0.0), edge: [f32::MAX; 4] })
     }
 }
 

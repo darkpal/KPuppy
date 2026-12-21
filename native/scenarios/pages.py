@@ -22,7 +22,7 @@ TV's own keyboard for voice input (proposal 16).
     python3 scenarios/pages.py --host 127.0.0.1 \\
         --code-file ~/.local/share/KPuppy/native/control-code --kinopub fake
 
---parts picks some of: watching, history, bookmarks, collections, search,
+--parts picks some of: menu, watching, history, bookmarks, collections, search,
 settings, live, voice (all by default), and tvplayer — only when named,
 with the owner's leave: «Native (webOS)» in the settings hands a made-up
 film to the TV's «Photo & Video» app, which is closed after. The same
@@ -46,7 +46,7 @@ from player import FREE_TO_USE, START_FREE_MB, STOP_FREE_MB, Stop, element, pair
 from smoke import Scenario  # noqa: E402
 from tv import APP_ID, TV, TV_PLAYER  # noqa: E402
 
-PARTS = ("watching", "history", "bookmarks", "collections", "search", "settings", "live", "voice", "tvplayer")
+PARTS = ("menu", "watching", "history", "bookmarks", "collections", "search", "settings", "live", "voice", "tvplayer")
 # tvplayer opens another app: only when asked for by name.
 DEFAULT_PARTS = PARTS[:-1]
 
@@ -109,6 +109,35 @@ class PagesRun(Scenario):
             self.check("picture " + name, False, str(e)[:200])
 
     # ---- Pages ----
+
+    def menu(self):
+        """Six sections and the profile; a section's pages as tabs."""
+        self.c.screen("home", pause=0.8)
+        self.press("Left", times=2)
+        self.check("menu: Left opens it", self.page("menu").get("open") is True)
+        seen = [self.page("menu").get("focus")]
+        for _ in range(6):
+            self.press("Down")
+            seen.append(self.page("menu").get("focus"))
+        want = ["home", "search", "catalog", "mine", "live", "settings", "profile"]
+        self.check("menu: six sections and the profile", seen == want, " ".join(map(str, seen)))
+        self.press("Up", times=4)
+        self.press("Right")
+        e = self.page("menu")
+        self.check("menu: Right goes to the section's pages", e.get("in_pages") and e.get("focus") == "catalog", str(e.get("page")))
+        self.press("Down")
+        page = self.page("menu").get("page")
+        self.press("Ok", pause=1.0)
+        e = self.page("menu")
+        self.check("menu: OK opens the page", not e.get("open") and e.get("selected") == page, str(e.get("selected")))
+        self.press("Up", times=3)
+        self.check("tabs: Up from the page reaches them", self.page("menu").get("tabs") is True)
+        self.press("Right", pause=0.8)
+        e = self.page("menu")
+        self.check("tabs: Right opens the neighbour", e.get("tabs") and e.get("selected") != page, str(e.get("selected")))
+        self.snapshot("tabs", self.info)
+        self.press("Down")
+        self.check("tabs: Down returns to the page", self.page("menu").get("tabs") is False)
 
     def watching(self):
         e = self.open("watching", "watching", lambda e: not e.get("grid", {}).get("loading", True))
@@ -233,24 +262,34 @@ class PagesRun(Scenario):
         self.press("Ok", pause=1.0)
         card = self.wait("card", lambda c: c.get("loaded") or c.get("failed"))
         self.check("search: a result opens its card", card.get("loaded") is True)
-        # The card's first actor: a search for them over the card.
+        # The people of the card, its two directors first: a search over the
+        # card.
         for _ in range(4):
             if self.page("card").get("focus") == "cast":
                 break
-            self.press("Down")
-        if self.page("card").get("focus") == "cast":
+            self.press("Down", pause=0.6)
+        for field in ("director", "actor"):
+            if self.page("card").get("focus") != "cast":
+                break
             self.press("Ok", pause=1.2)
             e = self.wait("search", lambda e: e.get("searched"))
             self.check(
-                "search: an actor of the card is searched for",
-                e.get("over_card") and e.get("field") == "actor" and e.get("grid", {}).get("items", 0) > 0,
+                "search: the {} of the card is searched for".format(field),
+                e.get("over_card") and e.get("field") == field and e.get("grid", {}).get("items", 0) > 0,
                 json.dumps({k: e.get(k) for k in ("over_card", "field", "area")}),
             )
-            self.snapshot("search-person", self.info)
+            self.snapshot("search-" + field, self.info)
             self.press("Back", pause=0.6)
             self.check("search: Back returns to the card", self.c.tree().get("screen") == "card")
+            self.press("Down", times=2)
+        # Back from the full information, then from the card.
+        self.press("Back", pause=0.6)
         self.press("Back", times=2, pause=0.5)
         self.check("search: and Back again to the search", self.c.tree().get("focus") == "search")
+        # What was searched for waits beside the empty keyboard, on this TV only.
+        self.c.screen("home", pause=0.4)
+        self.c.screen("search", pause=0.6)
+        self.check("search: the search is remembered", self.page("search").get("recent", 0) > 0)
 
     def settings(self):
         e = self.open("settings", "settings", lambda e: not e.get("loading", True))
@@ -267,7 +306,7 @@ class PagesRun(Scenario):
         self.press("Ok", pause=0.8)
         self.check("settings: and back", list(self.fake().get("device_toggles", [])) == before)
         # The server list.
-        self.press("Down", times=5)
+        self.to_row("server")
         self.press("Ok", pause=0.4)
         e = self.page("settings")
         self.check("settings: the server list opens", (e.get("dropdown") or {}).get("row") == "server")
@@ -281,9 +320,7 @@ class PagesRun(Scenario):
         self.press("Ok", pause=0.8)
         self.check("settings: and the first one again", self.fake().get("server") == server)
         # «Continue watching» off hides the home row; on again.
-        self.press("Up", times=5)
-        self.press("Right")
-        self.press("Down", times=2)
+        self.to_row("continue")
         self.press("Ok", pause=0.5)
         self.c.screen("home", pause=0.8)
         rows = element(self.c.tree(), "rows").get("rows", [])
@@ -293,13 +330,12 @@ class PagesRun(Scenario):
             ", ".join(r.get("key", "") for r in rows)[:200],
         )
         self.c.screen("settings", pause=0.8)
-        self.press("Right")
-        self.press("Down", times=2)
+        self.to_row("continue")
         self.press("Ok", pause=0.5)
         # The menu kept open: a picture, then back.
-        self.press("Down")
+        self.to_row("pin")
         self.press("Ok", pause=0.6)
-        self.check("settings: the menu stays open", self.page("settings").get("focus") == "pin")
+        self.check("settings: the menu stays open", self.row_value("pin") is True, str(self.row_value("pin")))
         self.snapshot("settings-pinned", self.info)
         self.press("Ok", pause=0.4)
         self.c.screen("home", pause=0.8)
@@ -409,8 +445,7 @@ class PagesRun(Scenario):
             return
         self.open("settings", "settings", lambda e: not e.get("loading", True))
         before = self.row_value("player")
-        self.press("Right")
-        self.press("Down")
+        self.to_row("player")
         self.check("TV player: the player's row", self.page("settings").get("focus") == "player")
         self.press("Ok", pause=0.4)
         self.press("Up")
@@ -462,12 +497,24 @@ class PagesRun(Scenario):
         tree = self.c.tree()
         self.check("TV player: the app's own player stayed shut", tree.get("screen") == "card", "screen {}".format(tree.get("screen")))
         self.open("settings", "settings", lambda e: not e.get("loading", True))
-        self.press("Right")
-        self.press("Down")
+        self.to_row("player")
         self.press("Ok", pause=0.4)
         self.press("Down")
         self.press("Ok", pause=0.6)
         self.check("TV player: the built-in player again", self.row_value("player") == before, str(self.row_value("player")))
+
+    def to_row(self, name):
+        """Moves the focus of the settings to a line, wherever it is."""
+        for way in ("Down", "Up"):
+            for _ in range(24):
+                at = self.page("settings")
+                if at.get("focus") == name:
+                    return True
+                self.press(way, pause=0.12)
+                after = self.page("settings")
+                if (after.get("col"), after.get("row")) == (at.get("col"), at.get("row")):
+                    break
+        return False
 
     def row_value(self, name):
         rows = {r["name"]: r["value"] for r in self.page("settings").get("rows", [])}

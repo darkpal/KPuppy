@@ -53,6 +53,9 @@ pub struct View {
     pub images: Vec<String>,
     /// Rows of the glyph atlas in use, and whether a glyph did not fit.
     pub atlas: (i32, bool),
+    /// How many times over the last frame painted the screen, and its draw
+    /// calls.
+    pub painted: (f32, u32),
     /// Test builds: the text of the yellow banner shown on every screen
     /// (build marking and control-channel pairing code). None in releases.
     pub test_banner: Option<String>,

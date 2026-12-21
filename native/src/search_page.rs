@@ -748,7 +748,7 @@ impl SearchPage {
             Area::Recent(_) => "recent",
         };
         format!(
-            "{{\"role\":\"search\",\"area\":\"{area}\",\"keyboard\":\"{}\",\"layout\":\"{}\",\"query_chars\":{},\"field\":\"{}\",\"type_set\":{},\"types\":{},\"dropdown\":{},\"searching\":{},\"searched\":{},\"failed\":{},\"sort\":\"{:?}\",\"over_card\":{},\"grid\":{}}}",
+            "{{\"role\":\"search\",\"area\":\"{area}\",\"keyboard\":\"{}\",\"layout\":\"{}\",\"query_chars\":{},\"field\":\"{}\",\"type_set\":{},\"types\":{},\"dropdown\":{},\"searching\":{},\"searched\":{},\"failed\":{},\"sort\":\"{:?}\",\"over_card\":{},\"recent\":{},\"grid\":{}}}",
             self.keyboard.focus_name(),
             self.keyboard.layouts[self.keyboard.layout].name(),
             self.query.chars().count(),
@@ -761,6 +761,7 @@ impl SearchPage {
             self.failed,
             self.sort,
             self.over_card,
+            self.recent.borrow().words.len(),
             self.grid.tree()
         )
     }

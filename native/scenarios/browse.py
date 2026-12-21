@@ -41,12 +41,18 @@ from kpuppy_control import PORT, Control, ControlError  # noqa: E402
 from smoke import Scenario  # noqa: E402
 from tv import TV  # noqa: E402
 
-# Layout of the web app (native/src/browse.rs): the focused card of a row
-# sits in a fixed slot once the row has scrolled.
-ROW_LEFT = 128
-FOCUS_SLOT_X = 118 + 84
-CARD_STEP = 262
-ROW_CARDS_Y = 34
+# The home screen's layout (native/src/browse.rs), base units: the focus
+# goes to the fourth poster, then the row runs under it, until its last
+# poster ends at the right margin.
+ROW_LEFT = 144
+CARD_STEP = 272
+FOCUS_SLOT_X = ROW_LEFT + 3 * CARD_STEP
+ROW_END_X = 1920 - 90 - 240
+
+
+def near(x, want):
+    """Springs come to rest on the pixel; the reply may catch the last ones."""
+    return x is not None and abs(x - want) <= 3
 
 
 def element(tree, role):
@@ -191,20 +197,21 @@ def run(args):
         tree = s.phase("row: Right to the last card, 0.15 s apart", ["Right"] * (n - 1), 0.15, slow)
         rows = element(tree, "rows")
         s.check(
-            "last card in the focus slot",
-            rows.get("column") == n - 1 and rows.get("card_x") == FOCUS_SLOT_X,
+            "last card at the right margin",
+            rows.get("column") == n - 1 and near(rows.get("card_x"), ROW_END_X),
             "column {} of {}, card at x {}".format(rows.get("column"), n, rows.get("card_x")),
         )
         s.snapshot("row-end", info)
         tree = s.phase("row: Left back to the first card", ["Left"] * (n - 1), 0.15, slow)
         rows = element(tree, "rows")
-        s.check("first card at the row's edge", rows.get("column") == 0 and rows.get("card_x") == ROW_LEFT, "card at x {}".format(rows.get("card_x")))
+        s.check("first card at the row's edge", rows.get("column") == 0 and near(rows.get("card_x"), ROW_LEFT), "card at x {}".format(rows.get("card_x")))
 
-        # Holding a key: presses faster than the 140 ms glide.
-        tree = s.phase("row: held Right, 20 cards 0.05 s apart", ["Right"] * 20, 0.05, slow)
+        # Holding a key: presses faster than the row glides.
+        far = min(20, n - 1 - 4)
+        tree = s.phase("row: held Right, {} cards 0.05 s apart".format(far), ["Right"] * far, 0.05, slow)
         rows = element(tree, "rows")
-        s.check("held Right lands in the slot", rows.get("column") == 20 and rows.get("card_x") == FOCUS_SLOT_X, "column {}, x {}".format(rows.get("column"), rows.get("card_x")))
-        s.phase("row: held Left back", ["Left"] * 20, 0.05, slow)
+        s.check("held Right lands in the slot", rows.get("column") == far and near(rows.get("card_x"), FOCUS_SLOT_X), "column {}, x {}".format(rows.get("column"), rows.get("card_x")))
+        s.phase("row: held Left back", ["Left"] * far, 0.05, slow)
 
         # Rows down to the last and back up; each row keeps its column.
         control.press("Right", pause=0.2)
@@ -234,7 +241,7 @@ def run(args):
         s.phase("grid: held Down, 20 rows 0.05 s apart", ["Down"] * 20, 0.05, slow)
         s.phase("grid: held Right, 30 cards 0.05 s apart", ["Right"] * 30, 0.05, slow)
 
-        # The menu: Left from the first column, down to Series, OK.
+        # The menu: Left from the first column, the catalogue's pages, Series.
         control.screen("movies")
         tree = s.settle()
         grid = element(tree, "grid")
@@ -246,6 +253,7 @@ def run(args):
         tree = control.tree()
         s.check("Left from the first column opens the menu", tree.get("focus") == "menu", "focus {}".format(tree.get("focus")))
         s.snapshot("menu", info)
+        control.press("Right", pause=0.15)
         control.press("Down", pause=0.15)
         control.press("Ok", pause=0.3)
         tree = s.settle()
@@ -259,7 +267,7 @@ def run(args):
         rows = element(tree, "rows")
         target = rows["rows"][1]
         x = ROW_LEFT + 3 * CARD_STEP - target["scroll_x"] + 100
-        y = target["y"] + ROW_CARDS_Y + 150
+        y = target["y"] + 150
         control.call("POINTER {},{}".format(x - 300, y))
         control.call("POINTER {},{}".format(x, y))
         rows = element(control.tree(), "rows")
@@ -270,7 +278,12 @@ def run(args):
         s.check("Down after the pointer lands under it", rows.get("row") == 2 and abs(rows.get("card_x", 0) - before_x) < CARD_STEP / 2, "row {}, x {} (was {})".format(rows.get("row"), rows.get("card_x"), before_x))
         control.press("Right", pause=0.3)
         rows2 = element(s.settle(), "rows")
-        s.check("Right after the pointer does not jump", rows2.get("card_x") == rows.get("card_x") + CARD_STEP, "x {} → {}".format(rows.get("card_x"), rows2.get("card_x")))
+        s.check(
+            "Right after the pointer does not jump",
+            rows2.get("column") == rows.get("column") + 1
+            and (near(rows2.get("card_x"), rows.get("card_x")) or near(rows2.get("card_x"), rows.get("card_x") + CARD_STEP)),
+            "column {} → {}, x {} → {}".format(rows.get("column"), rows2.get("column"), rows.get("card_x"), rows2.get("card_x")),
+        )
         control.call("POINTER {},{}".format(x + 12, y + 9))
         rows3 = element(control.tree(), "rows")
         s.check("a trembling pointer leaves the focus", rows3.get("column") == rows2.get("column") and rows3.get("row") == rows2.get("row"), "column {} → {}".format(rows2.get("column"), rows3.get("column")))
@@ -289,6 +302,8 @@ def run(args):
         control.press("Back", pause=0.3)
         tree = control.tree()
         s.check("Back deep in a grid opens the menu", tree.get("focus") == "menu", "focus {}".format(tree.get("focus")))
+        # Over the catalogue's pages back to the grid.
+        control.press("Right", pause=0.2)
         control.press("Right", pause=0.3)
         grid = element(s.settle(), "grid")
         s.check("Right returns to the same card", grid.get("index") == deep.get("index") and grid.get("scroll_y") == deep.get("scroll_y"), "index {} → {}".format(deep.get("index"), grid.get("index")))
