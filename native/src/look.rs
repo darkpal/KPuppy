@@ -492,7 +492,9 @@ pub fn draw_frame(p: &mut Painter, f: &Frame, id: u64, rect: [f32; 4], focused: 
                 1.0
             };
             let shown = (age / FADE_IN).min(1.0) * a;
-            p.gfx.round_rect(px[0], px[1], px[2], px[3], r, Color([10, 11, 14, (255.0 * shown) as u8]));
+            if light < 1.0 {
+                p.gfx.round_rect(px[0], px[1], px[2], px[3], r, Color([10, 11, 14, (255.0 * shown) as u8]));
+            }
             p.gfx.image(&t, px[0], px[1], px[2], px[3], r, (shown * light * 255.0) as u8);
         }
         None => {

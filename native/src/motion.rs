@@ -55,8 +55,10 @@ impl Spring {
             self.speed += (stiffness * (self.target - self.value) - friction * self.speed) * h;
             self.value += self.speed * h;
         }
-        // Close enough for the eye, for values from 0..1 to pixels.
-        if (self.target - self.value).abs() < 0.0015 && self.speed.abs() < 0.02 {
+        // Close enough for the eye, for values from 0..1 to pixels; a large
+        // one stops where its last digits end.
+        let near = (self.target.abs() * 4e-6).max(0.0015);
+        if (self.target - self.value).abs() < near && self.speed.abs() < near * 14.0 {
             self.value = self.target;
             self.speed = 0.0;
         }
@@ -264,6 +266,20 @@ mod tests {
                 m.to(K, target, way)
             })
             .collect()
+    }
+
+    #[test]
+    fn every_way_comes_to_rest_at_its_end() {
+        for way in [FOCUS, SCROLL, LAYER, FADE, LIGHT] {
+            for (from, to) in [(0.0, 1.0), (840.0, 1920.0), (12_000.0, 24_500.0), (0.3, 0.0)] {
+                let mut s = Spring::new(from, way);
+                s.target = to;
+                for _ in 0..240 {
+                    s.step(1.0 / 60.0);
+                }
+                assert!(s.at_rest(), "{from} → {to}: still at {} after 4 s", s.value);
+            }
+        }
     }
 
     #[test]

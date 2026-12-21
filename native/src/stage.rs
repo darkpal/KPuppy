@@ -197,12 +197,14 @@ pub fn wide(url: &str, width: u32, height: u32) -> Option<Picture> {
 pub fn covers(p: &Painter, view: (f32, f32)) -> bool {
     let at = |i: u64| p.motion.peek(Key("wide", i, 0)).unwrap_or(0.0);
     let whole = p.stage.wide.layers.iter().any(|l| l.ready && l.shown.value > 0.999);
+    // A sliver narrower than this has no pixel of its own.
+    let sliver = 0.05;
     whole
         && at(5) > 0.999
-        && at(0) <= 0.0
-        && at(1) <= 0.0
-        && at(0) + at(2) >= view.0
-        && at(1) + at(3) >= view.1
+        && at(0) <= sliver
+        && at(1) <= sliver
+        && at(0) + at(2) >= view.0 - sliver
+        && at(1) + at(3) >= view.1 - sliver
         && p.gfx.alpha >= 1.0
 }
 
@@ -322,8 +324,12 @@ pub fn draw_tint(p: &mut Painter, tint: Option<([u8; 3], f32, f32)>, strength: f
     p.gfx.glow((x - 1200.0) * s, (y - 820.0) * s, 2400.0 * s, 1640.0 * s, c(1.0));
 }
 
-/// The ground under everything.
+/// The ground under everything. The frame was cleared with it already,
+/// unless a video is to be seen through it.
 pub fn draw_ground(p: &mut Painter) {
+    if !p.gfx.transparent && p.gfx.alpha >= 1.0 {
+        return;
+    }
     let (w, h) = p.gfx.size();
     p.gfx.rect(0.0, 0.0, w, h, theme::BG);
 }

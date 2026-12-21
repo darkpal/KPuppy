@@ -217,8 +217,11 @@ impl Covers {
                 let c = Color([glow[0], glow[1], glow[2], (140.0 * held.min(1.0) * a) as u8]);
                 p.gfx.shadow(px[0] + 8.0 * s, px[1] + 14.0 * s, px[2] - 16.0 * s, px[3], 44.0 * s, c);
             }
-            let ground = Color([tone[0], tone[1], tone[2], (255.0 * a) as u8]);
-            p.gfx.round_rect(px[0], px[1], px[2], px[3], r, ground);
+            // Its ground, until the posters hide it.
+            if !fan_covers(p, items, a) {
+                let ground = Color([tone[0], tone[1], tone[2], (255.0 * a) as u8]);
+                p.gfx.round_rect(px[0], px[1], px[2], px[3], r, ground);
+            }
             poster_fan(p, items, body, a);
         } else {
             let wave = if posters.is_some() { 0.5 } else { (p.now * 2.4 - x as f64 / 420.0).sin() as f32 * 0.5 + 0.5 };
@@ -240,12 +243,29 @@ impl Covers {
     }
 }
 
+/// The pictures of the posters in a fan have all come in, opaque.
+fn fan_covers(p: &mut Painter, items: &[Item], a: f32) -> bool {
+    let size = fan_size(p);
+    a >= 1.0
+        && items.len() >= 3
+        && items[..3].iter().all(|item| {
+            let key = ImageKey { id: item.id, width: size.0, height: size.1 };
+            let picture = p.images.get(key, 20, || Source::Url(item.poster.clone()));
+            picture.is_some_and(|(_, age)| age >= look::FADE_IN)
+        })
+}
+
+/// A poster's picture in a fan, pixels.
+fn fan_size(p: &Painter) -> (u32, u32) {
+    (p.px(200.0) as u32, p.px(300.0) as u32)
+}
+
 /// Up to three posters side by side, each lying on the one to its right.
 fn poster_fan(p: &mut Painter, items: &[Item], body: [f32; 4], a: f32) {
     let s = p.s;
     let k = body[2] / 540.0;
     let (step, width) = (171.0 * k, 200.0 * k);
-    let size = (p.px(200.0) as u32, p.px(300.0) as u32);
+    let size = fan_size(p);
     let n = items.len().min(3);
     for (j, item) in items.iter().enumerate().take(n).rev() {
         let x = body[0] + j as f32 * step;
