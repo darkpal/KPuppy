@@ -810,6 +810,8 @@ fn run_luna(
         Ok(media) => media,
         Err(e) => return fail(e),
     };
+    // Queued until the server names the stream, as its own client does.
+    media.play();
     let started = Instant::now();
     let mut checked = Instant::now();
     let mut seen: Vec<String> = Vec::new();
@@ -832,10 +834,7 @@ fn run_luna(
         }
         for event in media.poll() {
             match event {
-                Event::Loaded => {
-                    note(&mut seen, &state, "event loadCompleted".into());
-                    media.play();
-                }
+                Event::Loaded => note(&mut seen, &state, "event loadCompleted".into()),
                 Event::Playing => update(&state, |s| s.stage = "playing".into()),
                 Event::Paused => update(&state, |s| s.stage = "paused".into()),
                 Event::SeekDone => note(&mut seen, &state, "event seekDone".into()),

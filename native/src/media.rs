@@ -84,10 +84,19 @@ impl Media {
     pub fn load(uri: &str, window: &str, app_id: &str) -> Result<Media, String> {
         let bus = bus()?;
         let (tx, rx) = channel();
+        // The pipeline follows the transport type: HLS for playlists, URI
+        // for plain files (KinoPub's `http` streams). Without it the TV
+        // loads the stream and fails with "Playing error".
+        let transport = if uri.split('?').next().unwrap_or(uri).ends_with(".m3u8") { "HLS" } else { "URI" };
         let payload = serde_json::json!({
             "uri": uri,
             "type": "media",
-            "payload": { "option": { "appId": app_id, "windowId": window } },
+            "payload": { "option": {
+                "appId": app_id,
+                "windowId": window,
+                "mediaTransportType": transport,
+                "needAudio": true,
+            } },
         });
         let load_call = bus.call(&format!("{SERVICE}/load"), &payload.to_string(), false, tx.clone())?;
         Ok(Media { tx, rx, load_call: Some(load_call), subscribe_call: None, media_id: None, waiting: Vec::new() })
@@ -193,9 +202,14 @@ fn number(v: &Value, keys: &[&str]) -> Option<i64> {
 pub fn parse_events(value: &Value) -> Vec<Event> {
     let Some(map) = value.as_object() else { return Vec::new() };
     let mut events = Vec::new();
+    // Errors also come as top-level fields: {"errorCode": 300, "errorText": "…"}.
+    if let Some(code) = map.get("errorCode").and_then(Value::as_i64).filter(|c| *c != 0) {
+        let text = error_text(value, "playback error");
+        events.push(Event::Error(format!("{code}: {text}")));
+    }
     for (key, v) in map {
         match key.as_str() {
-            "returnValue" | "subscribed" | "mediaId" => {}
+            "returnValue" | "subscribed" | "subscription" | "mediaId" | "errorCode" | "errorText" => {}
             "loadCompleted" => events.push(Event::Loaded),
             "playing" => events.push(Event::Playing),
             "paused" => events.push(Event::Paused),
@@ -274,5 +288,10 @@ mod tests {
         let Event::AudioTracks(tracks) = &info[1] else { panic!("{info:?}") };
         assert_eq!((tracks.len(), tracks[1].language.as_str(), tracks[1].channels), (2, "eng", Some(6)));
         assert_eq!(parse(r#"{"someNewThing":{"uri":"https://secret"}}"#), vec![Event::Other("someNewThing".into())]);
+        assert_eq!(
+            parse(r#"{"errorCode":300,"errorText":"Playing error","mediaId":"_x"}"#),
+            vec![Event::Error("300: Playing error".into())]
+        );
+        assert_eq!(parse(r#"{"errorCode":0,"errorText":"No Error","subscription":true}"#), vec![]);
     }
 }
