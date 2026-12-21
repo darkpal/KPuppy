@@ -798,6 +798,7 @@ fn main() {
             }
         }
         let t_draw = Instant::now();
+        app.stats.record_work(now, t_draw.duration_since(t_input).as_secs_f32() * 1000.0);
         sdl.gl_swap_window(window);
         view.frames += 1;
 
@@ -1138,12 +1139,16 @@ mod test_build {
     pub fn stats(app: &App, view: &ui::View, images: &ImageStats, now: f64) -> String {
         let (avg2, max2) = app.stats.frame_ms(now, 2.0).unwrap_or((0.0, 0.0));
         let (avg10, max10) = app.stats.frame_ms(now, 10.0).unwrap_or((0.0, 0.0));
+        let (work_avg, work_max) = app.stats.work_ms(now, 2.0).unwrap_or((0.0, 0.0));
+        let (work_avg10, work_max10) = app.stats.work_ms(now, 10.0).unwrap_or((0.0, 0.0));
         let (rss, peak) = control::memory_kb();
         let opt = |v: Option<u64>| v.map_or("null".to_owned(), |v| v.to_string());
         let presented = app.stats.presented_hz().map_or("null".to_owned(), |hz| format!("{hz:.0}"));
         format!(
             "{{\"ok\":true,\"uptime_s\":{now:.1},\"frames\":{},\"presented_hz\":{presented},\"fps\":{:.1},\"frame_avg_ms_2s\":{avg2:.2},\
              \"frame_max_ms_2s\":{max2:.2},\"frame_avg_ms_10s\":{avg10:.2},\"frame_max_ms_10s\":{max10:.2},\
+             \"work_avg_ms_2s\":{work_avg:.2},\"work_max_ms_2s\":{work_max:.2},\"work_avg_ms_10s\":{work_avg10:.2},\
+             \"work_max_ms_10s\":{work_max10:.2},\
              \"slow_frames_10s\":{},\"slow_frames_total\":{},\"texture_bytes\":{},\"rss_kb\":{},\"rss_peak_kb\":{},\
              \"journal_entries\":{},\"atlas_rows\":{},\"atlas_full\":{},\"posters\":{{\"textures\":{},\"bytes\":{},\"decoded\":{},\"decode_ms_avg\":{:.2},\
              \"decode_ms_max\":{:.2},\"uploaded\":{},\"reused\":{},\"upload_ms_avg\":{:.3},\"upload_ms_max\":{:.2},\"evicted\":{},\

@@ -84,6 +84,8 @@ class Browse(Scenario):
             "slow_frames": slow,
             "max_frame_ms_2s": after["frame_max_ms_2s"],
             "max_frame_ms_10s": after["frame_max_ms_10s"],
+            "work_avg_ms_10s": after.get("work_avg_ms_10s"),
+            "work_max_ms_10s": after.get("work_max_ms_10s"),
             "posters_decoded": posters["decoded"] - before["posters"]["decoded"],
             "posters_uploaded": posters["uploaded"] - before["posters"]["uploaded"],
             "texture_mb": round(posters["bytes"] / 1048576, 1),
@@ -93,8 +95,15 @@ class Browse(Scenario):
         self.check(
             "no dropped frames: " + name,
             slow <= allowed_slow,
-            "{} of {} frames slow (allowed {}), slowest {} ms; {} posters decoded, {} MB of textures".format(
-                slow, frames, allowed_slow, after["frame_max_ms_10s"], result["posters_decoded"], result["texture_mb"]
+            "{} of {} frames slow (allowed {}), slowest {} ms, work {}/{} ms avg/max; {} posters decoded, {} MB of textures".format(
+                slow,
+                frames,
+                allowed_slow,
+                after["frame_max_ms_10s"],
+                after.get("work_avg_ms_10s"),
+                after.get("work_max_ms_10s"),
+                result["posters_decoded"],
+                result["texture_mb"],
             ),
         )
         return tree

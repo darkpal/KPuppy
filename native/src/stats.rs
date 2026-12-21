@@ -20,6 +20,8 @@ const COMMON_RATES: [f32; 13] = [24.0, 25.0, 30.0, 48.0, 50.0, 60.0, 72.0, 75.0,
 pub struct FrameStats {
     /// (time of frame end, interval since the previous frame in ms)
     recent: VecDeque<(f64, f32)>,
+    /// (time, ms the app worked on the frame before handing it over)
+    work: VecDeque<(f64, f32)>,
     last: Option<f64>,
     pub frames: u64,
     pub long_frames: u64,
@@ -94,6 +96,25 @@ impl FrameStats {
     /// Long frames during the last [`KEEP_SECONDS`] seconds.
     pub fn long_recent(&self) -> usize {
         self.long_times.len()
+    }
+
+    /// Records how long the app worked on a frame (events, drawing, uploads;
+    /// not the wait for the display): the headroom left in the interval.
+    pub fn record_work(&mut self, now: f64, ms: f32) {
+        self.work.push_back((now, ms));
+        while self.work.front().is_some_and(|&(t, _)| now - t > KEEP_SECONDS) {
+            self.work.pop_front();
+        }
+    }
+
+    /// Average and maximum work per frame over the last `seconds`.
+    pub fn work_ms(&self, now: f64, seconds: f64) -> Option<(f32, f32)> {
+        let window: Vec<f32> = self.work.iter().filter(|&&(t, _)| now - t <= seconds).map(|&(_, ms)| ms).collect();
+        if window.is_empty() {
+            return None;
+        }
+        let avg = window.iter().sum::<f32>() / window.len() as f32;
+        Some((avg, window.iter().cloned().fold(0.0, f32::max)))
     }
 
     /// The last `n` frame intervals in ms, oldest first.

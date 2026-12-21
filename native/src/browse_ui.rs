@@ -460,17 +460,17 @@ impl Hud {
         }
         self.updated = now;
         let expected = stats.presented_ms().unwrap_or(1000.0 / 60.0);
-        self.line = match stats.frame_ms(now, 2.0) {
-            Some((avg, max)) => {
+        self.line = match (stats.frame_ms(now, 2.0), stats.work_ms(now, 2.0)) {
+            (Some((avg, max)), Some((work, _))) => {
                 let hz = stats.presented_hz().map_or("?".to_owned(), |h| format!("{h:.0}"));
                 format!(
-                    "{:.0} из {hz} кадр/с · кадр {avg:.1} мс (макс. {max:.0}) · пропусков {} за 10 с, {} всего",
+                    "{:.0} из {hz} кадр/с · кадр {avg:.1} мс (макс. {max:.0}, работа {work:.1}) · пропусков {} за 10 с, {} всего",
                     stats.fps(now),
                     stats.long_recent(),
                     stats.long_frames
                 )
             }
-            None => "измеряю…".to_owned(),
+            _ => "измеряю…".to_owned(),
         };
         let st = &images.stats;
         let waiting = st.queued + st.busy + st.pending;
