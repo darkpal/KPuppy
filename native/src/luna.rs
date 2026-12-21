@@ -227,13 +227,14 @@ unsafe extern "C" fn drain(_data: *mut c_void) -> c_int {
 static SHARED: std::sync::OnceLock<Arc<Shared>> = std::sync::OnceLock::new();
 
 impl Luna {
-    /// Connects to the bus as an anonymous client of this app (its
-    /// permissions come from the app's own ones, `public`).
-    pub fn start() -> Result<Luna, String> {
+    /// Connects to the bus under `name` (anonymously without one). The
+    /// bus gives a client its permissions by name.
+    pub fn start(name: Option<&str>) -> Result<Luna, String> {
         if SHARED.get().is_some() {
             return Err("the bus connection is already open".into());
         }
         let lib = Lib::load()?;
+        let name = name.map(CString::new).transpose().map_err(|_| "bad name".to_owned())?;
         let (ready_tx, ready_rx) = channel::<Result<Arc<Shared>, String>>();
         let thread = std::thread::Builder::new()
             .name("luna".into())
@@ -242,7 +243,8 @@ impl Luna {
                 let main_loop = (lib.loop_new)(context, 0);
                 let mut handle: *mut c_void = std::ptr::null_mut();
                 let mut err = LsError::new(&lib);
-                if !(lib.register)(std::ptr::null(), &mut handle, &mut err) {
+                let name_ptr = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
+                if !(lib.register)(name_ptr, &mut handle, &mut err) {
                     let _ = ready_tx.send(Err(format!("LSRegister: {}", err.text(&lib))));
                     return;
                 }

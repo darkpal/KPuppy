@@ -21,8 +21,14 @@ const SERVICE: &str = "luna://com.webos.media";
 /// The bus connection, opened once for the app's life.
 static BUS: OnceLock<Result<Luna, String>> = OnceLock::new();
 
+/// Connects as a media server client: the TV gives clients named
+/// `com.webos.media.client.*` the media server's permissions (that is how
+/// its own client library registers; an anonymous client's calls are
+/// refused with "Message status unknown").
 pub fn bus() -> Result<&'static Luna, String> {
-    BUS.get_or_init(Luna::start).as_ref().map_err(|e| e.clone())
+    BUS.get_or_init(|| Luna::start(Some(&format!("com.webos.media.client.kpuppy-{}", std::process::id()))))
+        .as_ref()
+        .map_err(|e| e.clone())
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
