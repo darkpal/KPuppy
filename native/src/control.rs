@@ -70,9 +70,25 @@ pub enum Command {
     Click,
     /// Wheel notches where the pointer is; positive scrolls the content up.
     Wheel(i32),
-    /// Player research (stage 3): plays an address one way
-    /// (`PLAY gst https://…`), or stops (`PLAY stop`).
-    Play(Option<(String, String)>),
+    /// Player research: plays an address one way (`PLAY luna https://…`),
+    /// acts on what plays (`PLAY seek 120`, `PLAY pause`, `PLAY resume`,
+    /// `PLAY audio 1`) or stops (`PLAY stop`).
+    Play(PlayCommand),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlayCommand {
+    Start {
+        way: String,
+        address: String,
+    },
+    Stop,
+    Pause,
+    Resume,
+    /// Seconds from the start.
+    Seek(f64),
+    /// Audio track index.
+    Audio(usize),
 }
 
 /// Parses one command line, e.g. `PRESS Up` or `SCREEN diagnostics`.
@@ -85,10 +101,20 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
         if words.next().is_some() {
             return Err("too many arguments".into());
         }
-        return match (way.as_str(), address) {
-            ("stop", None) => Ok(Command::Play(None)),
-            ("stop", Some(_)) => Err("PLAY stop takes nothing more".into()),
-            (_, Some(address)) => Ok(Command::Play(Some((way, address)))),
+        let number = |a: &Option<String>| a.as_deref().and_then(|a| a.parse::<f64>().ok()).filter(|n| n.is_finite());
+        return match (way.as_str(), &address) {
+            ("stop", None) => Ok(Command::Play(PlayCommand::Stop)),
+            ("pause", None) => Ok(Command::Play(PlayCommand::Pause)),
+            ("resume", None) => Ok(Command::Play(PlayCommand::Resume)),
+            ("seek", Some(_)) => Ok(Command::Play(PlayCommand::Seek(
+                number(&address).filter(|s| *s >= 0.0).ok_or("PLAY seek needs seconds")?,
+            ))),
+            ("audio", Some(_)) => Ok(Command::Play(PlayCommand::Audio(
+                number(&address).filter(|n| *n >= 0.0 && n.fract() == 0.0).ok_or("PLAY audio needs a track number")?
+                    as usize,
+            ))),
+            ("stop" | "pause" | "resume", Some(_)) => Err(format!("PLAY {way} takes nothing more")),
+            (_, Some(address)) => Ok(Command::Play(PlayCommand::Start { way, address: address.clone() })),
             (_, None) => Err(format!("PLAY {way} needs an address")),
         };
     }
@@ -456,6 +482,18 @@ mod tests {
         assert_eq!(parse_command("STATS"), Ok(Command::Stats));
         assert_eq!(parse_command("TREE"), Ok(Command::Tree));
         assert_eq!(parse_command("PLAYER"), Ok(Command::Player));
+        assert_eq!(parse_command("PLAY stop"), Ok(Command::Play(PlayCommand::Stop)));
+        assert_eq!(parse_command("PLAY pause"), Ok(Command::Play(PlayCommand::Pause)));
+        assert_eq!(parse_command("PLAY seek 90.5"), Ok(Command::Play(PlayCommand::Seek(90.5))));
+        assert_eq!(parse_command("PLAY audio 1"), Ok(Command::Play(PlayCommand::Audio(1))));
+        assert_eq!(
+            parse_command("PLAY luna https://example.com/a.m3u8"),
+            Ok(Command::Play(PlayCommand::Start { way: "luna".into(), address: "https://example.com/a.m3u8".into() }))
+        );
+        assert!(parse_command("PLAY seek -3").is_err());
+        assert!(parse_command("PLAY audio 1.5").is_err());
+        assert!(parse_command("PLAY luna").is_err());
+        assert!(parse_command("PLAY stop now").is_err());
         assert!(parse_command("PRESS Power").is_err());
         assert_eq!(parse_command("PRESS ChannelUp"), Ok(Command::Press(Button::ChannelUp)));
         assert_eq!(parse_command("POINTER 914,520.5"), Ok(Command::Pointer(914.0, 520.5)));

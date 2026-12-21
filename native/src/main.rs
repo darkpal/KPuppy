@@ -24,6 +24,8 @@ mod input;
 mod journal;
 mod kinopub;
 mod locale;
+mod luna;
+mod media;
 mod net;
 mod probe;
 mod report;
@@ -1187,6 +1189,17 @@ mod test_build {
         }
     }
 
+    /// Hands an action to the running player research.
+    fn act(channel: &Channel, action: crate::video_probe::Action) -> String {
+        match &channel.video {
+            Some(probe) => {
+                probe.act(action);
+                "{\"ok\":true}".to_owned()
+            }
+            None => "{\"ok\":false,\"error\":\"nothing plays\"}".to_owned(),
+        }
+    }
+
     /// Lines for the panel over the video while the player research runs.
     pub fn video_lines(channel: &Channel) -> Option<Vec<String>> {
         channel.video.as_ref().map(|p| p.lines())
@@ -1210,7 +1223,7 @@ mod test_build {
             note.push_str(&format!("; sink {sink}"));
         }
         if let Some(e) = &s.error {
-            note.push_str(&format!("; error {}", crate::video_probe::without_urls(e)));
+            note.push_str(&format!("; error {}", crate::media::without_urls(e)));
         }
         if note != channel.video_noted {
             app.journal.log(uptime_ms(), "play", &note);
@@ -1562,7 +1575,7 @@ mod test_build {
                     ),
                     None => "{\"ok\":true,\"player\":null}".to_owned(),
                 },
-                Command::Play(None) => {
+                Command::Play(control::PlayCommand::Stop) => {
                     if channel.video.take().is_some() {
                         app.journal.log(uptime_ms(), "play", "video probe stopped");
                     }
@@ -1572,7 +1585,11 @@ mod test_build {
                     }
                     "{\"ok\":true}".to_owned()
                 }
-                Command::Play(Some((way, address))) => {
+                Command::Play(control::PlayCommand::Pause) => act(channel, crate::video_probe::Action::Pause),
+                Command::Play(control::PlayCommand::Resume) => act(channel, crate::video_probe::Action::Resume),
+                Command::Play(control::PlayCommand::Seek(s)) => act(channel, crate::video_probe::Action::Seek(s)),
+                Command::Play(control::PlayCommand::Audio(i)) => act(channel, crate::video_probe::Action::Audio(i)),
+                Command::Play(control::PlayCommand::Start { way, address }) => {
                     channel.video = None;
                     channel.video_noted.clear();
                     if let Some(id) = channel.video_window.take() {

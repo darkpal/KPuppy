@@ -48,16 +48,27 @@ pub struct State {
 /// The ways the probe knows. GStreamer: `gst` with an exported window and
 /// native-video flags, `gst-native` and `gst-plain` without a window, with
 /// native-video or playbin's default flags. `ums`: the TV's media server
-/// (uMediaServer, the Starfish pipeline) loads the address itself.
+/// (uMediaServer, the Starfish pipeline) loads the address itself, through
+/// its C client; `luna`: the same through the system bus, with its events
+/// (the way the player uses).
 ///
 /// Not offered: the exported window with playbin's default flags. On the
 /// owner's TV it crashed the app, and the memory it held stayed taken
 /// until the TV restarted itself.
-pub const WAYS: [&str; 4] = ["gst", "gst-native", "gst-plain", "ums"];
+pub const WAYS: [&str; 5] = ["gst", "gst-native", "gst-plain", "ums", "luna"];
 
 /// Whether a way shows its picture through a webOS exported window.
 pub fn wants_window(method: &str) -> bool {
-    matches!(method, "gst" | "ums")
+    matches!(method, "gst" | "ums" | "luna")
+}
+
+/// What can be done to a stream while it plays (the `luna` way only).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    Pause,
+    Resume,
+    Seek(f64),
+    Audio(usize),
 }
 
 /// The probe does not start with less available memory than this.
@@ -93,11 +104,12 @@ fn memory_ok(state: &Mutex<State>) -> bool {
     }
 }
 
-/// A way of playing: address, exported window, shared state, stop flag.
-type Runner = fn(CString, Option<CString>, Arc<Mutex<State>>, Arc<AtomicBool>);
+/// A way of playing: address, exported window, shared state, actions, stop.
+type Runner = fn(CString, Option<CString>, Arc<Mutex<State>>, std::sync::mpsc::Receiver<Action>, Arc<AtomicBool>);
 
 pub struct Probe {
     state: Arc<Mutex<State>>,
+    actions: std::sync::mpsc::Sender<Action>,
     stop: Arc<AtomicBool>,
     /// Set by the thread once the pipeline is torn down.
     done: Arc<AtomicBool>,
@@ -121,19 +133,26 @@ impl Probe {
         let run: Runner = match method {
             "gst" | "gst-native" | "gst-plain" => run_gst,
             "ums" => run_ums,
+            "luna" => run_luna,
             other => return Err(format!("unknown way {other}: {}", WAYS.join(", "))),
         };
         let window = window.and_then(|w| CString::new(w).ok());
         let done = Arc::new(AtomicBool::new(false));
+        let (actions, actions_rx) = std::sync::mpsc::channel();
         let (s, t, d) = (state.clone(), stop.clone(), done.clone());
         std::thread::Builder::new()
             .name(format!("probe-{method}"))
             .spawn(move || {
-                run(uri, window, s, t);
+                run(uri, window, s, actions_rx, t);
                 d.store(true, Ordering::Release);
             })
             .map_err(|e| e.to_string())?;
-        Ok(Probe { state, stop, done })
+        Ok(Probe { state, actions, stop, done })
+    }
+
+    /// Pause, resume, seek or audio track; only the `luna` way acts on it.
+    pub fn act(&self, action: Action) {
+        let _ = self.actions.send(action);
     }
 
     pub fn state(&self) -> State {
@@ -167,6 +186,7 @@ pub fn screen_lines(s: &State) -> Vec<String> {
         "gst-native" => "GStreamer без окна",
         "gst-plain" => "GStreamer без окна, флаги по умолчанию",
         "ums" => "медиасервер webOS (Starfish)",
+        "luna" => "медиасервер webOS через luna",
         other => other,
     };
     let mut lines =
@@ -231,11 +251,7 @@ fn clock(ms: i64) -> String {
     }
 }
 
-/// Error texts can carry the stream's address; the journal and the screen
-/// get them without it.
-pub fn without_urls(text: &str) -> String {
-    text.split_whitespace().map(|w| if w.contains("://") { "<address>" } else { w }).collect::<Vec<_>>().join(" ")
-}
+pub use crate::media::without_urls;
 
 /// Element factories that decode video, and whether one is the TV's
 /// hardware decoder (LG's `lx…` elements, or OMX or V4L2 ones elsewhere).
@@ -527,7 +543,13 @@ unsafe extern "C" fn release_state(data: *mut c_void, _closure: *mut c_void) {
 /// read the hardware decoder's buffers).
 const PLAY_FLAGS: c_uint = 0x01 | 0x02 | 0x04 | 0x10 | 0x40;
 
-fn run_gst(uri: CString, window: Option<CString>, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
+fn run_gst(
+    uri: CString,
+    window: Option<CString>,
+    state: Arc<Mutex<State>>,
+    _actions: std::sync::mpsc::Receiver<Action>,
+    stop: Arc<AtomicBool>,
+) {
     let gst = match Gst::get() {
         Ok(gst) => gst,
         Err(e) => {
@@ -689,7 +711,13 @@ struct Ums {
 /// `AudioStreamClass` kMedia.
 const UMS_MEDIA: c_int = 1;
 
-fn run_ums(uri: CString, window: Option<CString>, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
+fn run_ums(
+    uri: CString,
+    window: Option<CString>,
+    state: Arc<Mutex<State>>,
+    _actions: std::sync::mpsc::Receiver<Action>,
+    stop: Arc<AtomicBool>,
+) {
     let fail = |e: String| {
         update(&state, |s| {
             s.stage = "failed".into();
@@ -750,6 +778,100 @@ fn run_ums(uri: CString, window: Option<CString>, state: Arc<Mutex<State>>, stop
         (ums.unload)(client);
         (ums.destroy)(client);
     }
+    update(&state, |s| {
+        if s.stage != "failed" {
+            s.stage = "stopped".into();
+        }
+    });
+}
+
+// --- uMediaServer over the system bus (the player's way) -----------------
+
+fn run_luna(
+    uri: CString,
+    window: Option<CString>,
+    state: Arc<Mutex<State>>,
+    actions: std::sync::mpsc::Receiver<Action>,
+    stop: Arc<AtomicBool>,
+) {
+    use crate::media::{Event, Media};
+    let fail = |e: String| {
+        update(&state, |s| {
+            s.stage = "failed".into();
+            s.error = Some(e);
+        })
+    };
+    let Some(window) = window else { return fail("no exported window".into()) };
+    update(&state, |s| {
+        s.library = Some("uMediaServer, luna".into());
+        s.stage = "loading".into();
+    });
+    let mut media = match Media::load(&uri.to_string_lossy(), &window.to_string_lossy(), crate::APP_ID) {
+        Ok(media) => media,
+        Err(e) => return fail(e),
+    };
+    let started = Instant::now();
+    let mut checked = Instant::now();
+    let mut seen: Vec<String> = Vec::new();
+    let note = |seen: &mut Vec<String>, state: &Mutex<State>, text: String| {
+        if !seen.contains(&text) && seen.len() < 30 {
+            seen.push(text.clone());
+            update(state, |s| s.notes.push(text));
+        }
+    };
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(100));
+        while let Ok(action) = actions.try_recv() {
+            match action {
+                Action::Pause => media.pause(),
+                Action::Resume => media.play(),
+                Action::Seek(s) => media.seek((s * 1000.0) as i64),
+                Action::Audio(i) => media.select_audio(i),
+            }
+            note(&mut seen, &state, format!("asked: {action:?}"));
+        }
+        for event in media.poll() {
+            match event {
+                Event::Loaded => {
+                    note(&mut seen, &state, "event loadCompleted".into());
+                    media.play();
+                }
+                Event::Playing => update(&state, |s| s.stage = "playing".into()),
+                Event::Paused => update(&state, |s| s.stage = "paused".into()),
+                Event::SeekDone => note(&mut seen, &state, "event seekDone".into()),
+                Event::Time(ms) => update(&state, |s| s.position_ms = Some(ms)),
+                Event::Duration(ms) => update(&state, |s| s.duration_ms = Some(ms)),
+                Event::Buffering(on) => update(&state, |s| s.buffering = Some(if on { 0 } else { 100 })),
+                Event::BufferedAhead(ms) => {
+                    note(&mut seen, &state, format!("event bufferRange ({} s ahead)", ms / 1000));
+                }
+                Event::Ended => update(&state, |s| s.stage = "ended".into()),
+                Event::AudioTracks(tracks) => {
+                    let list: Vec<String> = tracks
+                        .iter()
+                        .map(|t| format!("{} {} {}ch", t.language, t.codec, t.channels.unwrap_or(0)))
+                        .collect();
+                    note(&mut seen, &state, format!("audio tracks: {}", list.join(", ")));
+                }
+                Event::Video { width, height, codec, hdr, fps } => {
+                    note(&mut seen, &state, format!("video {width}x{height} {codec} {hdr} {fps:.2} fps"));
+                }
+                Event::Error(e) => update(&state, |s| {
+                    s.stage = "failed".into();
+                    s.error.get_or_insert(e);
+                }),
+                Event::Other(name) => note(&mut seen, &state, format!("event {name}")),
+            }
+        }
+        if checked.elapsed() >= Duration::from_millis(500) {
+            checked = Instant::now();
+            update(&state, |s| s.seconds = started.elapsed().as_secs_f32());
+            if !memory_ok(&state) {
+                break;
+            }
+        }
+    }
+    drop(media);
     update(&state, |s| {
         if s.stage != "failed" {
             s.stage = "stopped".into();

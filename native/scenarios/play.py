@@ -65,8 +65,16 @@ def run(args):
         control.call("PLAY {} {}".format(args.way, address))
         started = time.time()
         last = None
+        actions = []
+        for part in filter(None, (a.strip() for a in args.actions.split(";"))):
+            at, what = part.split(":", 1)
+            actions.append((float(at), what.strip()))
         while time.time() - started < args.seconds:
             time.sleep(1.0)
+            while actions and time.time() - started >= actions[0][0]:
+                at, what = actions.pop(0)
+                control.call("PLAY {}".format(what))
+                print("{:5.1f} s  asked: {}".format(time.time() - started, what), flush=True)
             p = control.player().get("player") or {}
             last = p
             sample = {
@@ -111,13 +119,16 @@ def run(args):
         ("the stream played", any(s["stage"] == "playing" for s in summary["samples"]), last.get("stage")),
         ("no error", not last.get("error") and "error" not in summary, last.get("error") or summary.get("error")),
     ]
-    if args.way.startswith("gst"):
+    if args.way.startswith("gst") or args.way == "luna":
         # The media server (ums) plays in its own process: no position or
         # decoder reaches the app through the C client.
         checks[1:1] = [
             ("the position moved", moved >= min(5.0, args.seconds / 4), "{:.1f} s".format(moved)),
-            ("the video decoder is the TV's hardware one", last.get("hardware") is True, last.get("video_decoder")),
         ]
+        if args.way.startswith("gst"):
+            checks[2:2] = [
+                ("the video decoder is the TV's hardware one", last.get("hardware") is True, last.get("video_decoder")),
+            ]
     summary["checks"] = [{"name": n, "passed": bool(ok), "detail": d} for n, ok, d in checks]
     summary["cpu_percent_avg"] = round(sum(cpu) / len(cpu), 1) if cpu else None
     print()
@@ -143,7 +154,12 @@ def main():
     p.add_argument("--tv-ssh", help="user@host of the TV's root SSH, to read the code file there")
     p.add_argument("--code-path", help="path of control-code on the TV")
     p.add_argument("--tv-key", help="SSH key for the TV")
-    p.add_argument("--way", default="gst", help="how to play: gst, gst-native, gst-plain or ums")
+    p.add_argument("--way", default="gst", help="how to play: gst, gst-native, gst-plain, ums or luna")
+    p.add_argument(
+        "--actions",
+        default="",
+        help="luna only: what to do and when, e.g. '10:seek 120;20:pause;25:resume;30:audio 1' (seconds into the run)",
+    )
     p.add_argument("--stream", default="bbb", help="bbb, bipbop or an address")
     p.add_argument("--seconds", type=float, default=40, help="how long to watch")
     p.add_argument("--keep-playing", action="store_true", help="leave the stream playing at the end")

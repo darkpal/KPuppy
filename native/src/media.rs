@@ -1,0 +1,272 @@
+// The player screen (stage 4) is the user; until then only the test
+// build's player research calls this module.
+#![cfg_attr(not(feature = "test-channel"), allow(dead_code))]
+
+//! The player's link to the TV's media server (uMediaServer and its
+//! Starfish pipeline) over the system bus: load an address into a webOS
+//! exported window, play, pause, seek, choose an audio track, unload, and
+//! the events the server sends back (native/SPEC.md section 7; the owner
+//! chose this way in stage 3).
+
+use std::sync::OnceLock;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::luna::{Luna, Reply};
+
+const SERVICE: &str = "luna://com.webos.media";
+
+/// The bus connection, opened once for the app's life.
+static BUS: OnceLock<Result<Luna, String>> = OnceLock::new();
+
+pub fn bus() -> Result<&'static Luna, String> {
+    BUS.get_or_init(Luna::start).as_ref().map_err(|e| e.clone())
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Track {
+    pub index: usize,
+    pub language: String,
+    pub codec: String,
+    pub channels: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// The server took the address: playing can start.
+    Loaded,
+    Playing,
+    Paused,
+    SeekDone,
+    /// Position, milliseconds.
+    Time(i64),
+    /// Length, milliseconds (0 for live streams).
+    Duration(i64),
+    Buffering(bool),
+    /// How much is buffered ahead, milliseconds.
+    BufferedAhead(i64),
+    Ended,
+    AudioTracks(Vec<Track>),
+    Video {
+        width: u32,
+        height: u32,
+        codec: String,
+        hdr: String,
+        fps: f32,
+    },
+    Error(String),
+    /// An event the player does not use yet, by name (for the journal).
+    Other(String),
+}
+
+/// One stream in the media server.
+pub struct Media {
+    tx: Sender<Reply>,
+    rx: Receiver<Reply>,
+    load_call: Option<u64>,
+    subscribe_call: Option<u64>,
+    media_id: Option<String>,
+    /// Commands given before the server named the stream.
+    waiting: Vec<(String, Value)>,
+}
+
+impl Media {
+    /// Asks the media server to load `uri`, its picture in the exported
+    /// window `window`. Events follow through [`Media::poll`].
+    pub fn load(uri: &str, window: &str, app_id: &str) -> Result<Media, String> {
+        let bus = bus()?;
+        let (tx, rx) = channel();
+        let payload = serde_json::json!({
+            "uri": uri,
+            "type": "media",
+            "payload": { "option": { "appId": app_id, "windowId": window } },
+        });
+        let load_call = bus.call(&format!("{SERVICE}/load"), &payload.to_string(), false, tx.clone())?;
+        Ok(Media { tx, rx, load_call: Some(load_call), subscribe_call: None, media_id: None, waiting: Vec::new() })
+    }
+
+    fn command(&mut self, method: &str, mut args: Value) {
+        let Some(id) = &self.media_id else {
+            self.waiting.push((method.to_owned(), args));
+            return;
+        };
+        args["mediaId"] = Value::String(id.clone());
+        if let Ok(bus) = bus() {
+            let _ = bus.call(&format!("{SERVICE}/{method}"), &args.to_string(), false, self.tx.clone());
+        }
+    }
+
+    pub fn play(&mut self) {
+        self.command("play", serde_json::json!({}));
+    }
+
+    pub fn pause(&mut self) {
+        self.command("pause", serde_json::json!({}));
+    }
+
+    /// Seeks to `ms` milliseconds.
+    pub fn seek(&mut self, ms: i64) {
+        self.command("seek", serde_json::json!({ "position": ms.max(0) }));
+    }
+
+    pub fn select_audio(&mut self, index: usize) {
+        self.command("selectTrack", serde_json::json!({ "type": "audio", "index": index }));
+    }
+
+    /// The events that arrived since the last call.
+    pub fn poll(&mut self) -> Vec<Event> {
+        let mut events = Vec::new();
+        while let Ok(reply) = self.rx.try_recv() {
+            let Ok(value) = serde_json::from_str::<Value>(&reply.payload) else { continue };
+            if Some(reply.call) == self.load_call {
+                self.load_call = None;
+                match value.get("mediaId").and_then(Value::as_str) {
+                    Some(id) if value.get("returnValue") != Some(&Value::Bool(false)) => {
+                        self.media_id = Some(id.to_owned());
+                        if let Ok(bus) = bus() {
+                            let args = serde_json::json!({ "mediaId": id }).to_string();
+                            self.subscribe_call =
+                                bus.call(&format!("{SERVICE}/subscribe"), &args, true, self.tx.clone()).ok();
+                        }
+                        for (method, args) in std::mem::take(&mut self.waiting) {
+                            self.command(&method, args);
+                        }
+                    }
+                    _ => events.push(Event::Error(error_text(&value, "the media server refused the stream"))),
+                }
+            } else if Some(reply.call) == self.subscribe_call {
+                events.extend(parse_events(&value));
+            } else if value.get("returnValue") == Some(&Value::Bool(false)) {
+                events.push(Event::Error(error_text(&value, "a command failed")));
+            }
+        }
+        events
+    }
+}
+
+impl Drop for Media {
+    /// Unloads the stream, so the server frees the decoder at once.
+    fn drop(&mut self) {
+        let Ok(bus) = bus() else { return };
+        if let Some(call) = self.subscribe_call.take() {
+            bus.cancel(call);
+        }
+        if let Some(id) = &self.media_id {
+            let args = serde_json::json!({ "mediaId": id }).to_string();
+            let _ = bus.call_wait(&format!("{SERVICE}/unload"), &args, Duration::from_secs(3));
+        }
+    }
+}
+
+fn error_text(value: &Value, default: &str) -> String {
+    value.get("errorText").and_then(Value::as_str).map(without_urls).unwrap_or_else(|| default.to_owned())
+}
+
+/// Error texts can carry the stream's address; the journal and the screen
+/// get them without it.
+pub fn without_urls(text: &str) -> String {
+    text.split_whitespace().map(|w| if w.contains("://") { "<address>" } else { w }).collect::<Vec<_>>().join(" ")
+}
+
+fn number(v: &Value, keys: &[&str]) -> Option<i64> {
+    if let Some(n) = v.as_i64() {
+        return Some(n);
+    }
+    if let Some(n) = v.as_f64() {
+        return Some(n as i64);
+    }
+    keys.iter().find_map(|k| v.get(*k).and_then(|n| n.as_i64().or_else(|| n.as_f64().map(|f| f as i64))))
+}
+
+/// The media server's subscription replies: one event per key (it sends
+/// `{"currentTime": …}`, `{"loadCompleted": …}`, `{"endOfStream": …}` and
+/// so on). Unknown keys come back by name only: their values can hold the
+/// stream's address.
+pub fn parse_events(value: &Value) -> Vec<Event> {
+    let Some(map) = value.as_object() else { return Vec::new() };
+    let mut events = Vec::new();
+    for (key, v) in map {
+        match key.as_str() {
+            "returnValue" | "subscribed" | "mediaId" => {}
+            "loadCompleted" => events.push(Event::Loaded),
+            "playing" => events.push(Event::Playing),
+            "paused" => events.push(Event::Paused),
+            "seekDone" => events.push(Event::SeekDone),
+            "endOfStream" => events.push(Event::Ended),
+            "bufferingStart" => events.push(Event::Buffering(true)),
+            "bufferingEnd" => events.push(Event::Buffering(false)),
+            "currentTime" => {
+                if let Some(ms) = number(v, &["currentTime"]) {
+                    events.push(Event::Time(ms));
+                }
+            }
+            "bufferRange" => {
+                if let Some(ms) = number(v, &["remainingTime"]) {
+                    events.push(Event::BufferedAhead(ms));
+                }
+            }
+            "sourceInfo" => {
+                let program = v.get("programInfo").and_then(|p| p.get(0)).unwrap_or(v);
+                if let Some(ms) = number(program, &["duration"]).or_else(|| number(v, &["duration"])) {
+                    events.push(Event::Duration(ms));
+                }
+                let tracks = program
+                    .get("audioTrackInfo")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .enumerate()
+                            .map(|(index, t)| Track {
+                                index,
+                                language: t.get("language").and_then(Value::as_str).unwrap_or("").to_owned(),
+                                codec: t.get("codec").and_then(Value::as_str).unwrap_or("").to_owned(),
+                                channels: t.get("channels").and_then(Value::as_u64).map(|c| c as u32),
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                if !tracks.is_empty() {
+                    events.push(Event::AudioTracks(tracks));
+                }
+            }
+            "videoInfo" => events.push(Event::Video {
+                width: v.get("width").and_then(Value::as_u64).unwrap_or(0) as u32,
+                height: v.get("height").and_then(Value::as_u64).unwrap_or(0) as u32,
+                codec: v.get("codec").and_then(Value::as_str).unwrap_or("").to_owned(),
+                hdr: v.get("hdrType").and_then(Value::as_str).unwrap_or("").to_owned(),
+                fps: v.get("frameRate").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+            }),
+            "error" => events.push(Event::Error(error_text(v, "playback error"))),
+            other => events.push(Event::Other(other.to_owned())),
+        }
+    }
+    events
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_media_server_s_events() {
+        let parse = |s: &str| parse_events(&serde_json::from_str(s).unwrap());
+        assert_eq!(parse(r#"{"subscribed":true,"returnValue":true}"#), vec![]);
+        assert_eq!(parse(r#"{"loadCompleted":{"mediaId":"_x"}}"#), vec![Event::Loaded]);
+        assert_eq!(parse(r#"{"currentTime":{"currentTime":12345,"mediaId":"_x"}}"#), vec![Event::Time(12345)]);
+        assert_eq!(parse(r#"{"currentTime":678}"#), vec![Event::Time(678)]);
+        assert_eq!(parse(r#"{"endOfStream":{"mediaId":"_x"}}"#), vec![Event::Ended]);
+        assert_eq!(
+            parse(r#"{"error":{"errorCode":3,"errorText":"cannot open https://cdn.example/a.m3u8"}}"#),
+            vec![Event::Error("cannot open <address>".into())]
+        );
+        let info = parse(
+            r#"{"sourceInfo":{"programInfo":[{"duration":634000,"audioTrackInfo":[{"language":"rus","codec":"AAC","channels":2},{"language":"eng","codec":"AC3","channels":6}]}]}}"#,
+        );
+        assert_eq!(info[0], Event::Duration(634000));
+        let Event::AudioTracks(tracks) = &info[1] else { panic!("{info:?}") };
+        assert_eq!((tracks.len(), tracks[1].language.as_str(), tracks[1].channels), (2, "eng", Some(6)));
+        assert_eq!(parse(r#"{"someNewThing":{"uri":"https://secret"}}"#), vec![Event::Other("someNewThing".into())]);
+    }
+}
