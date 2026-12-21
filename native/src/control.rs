@@ -57,6 +57,8 @@ pub enum Command {
     Pair(String),
     Ping,
     Info,
+    /// A key kept down (true) or let go: HOLD and RELEASE.
+    Hold(Button, bool),
     Press(Button),
     Screen(Target),
     Snapshot,
@@ -155,13 +157,16 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
                 _ => return Err(format!("FAKE {other}: next, off, state or slow:<ms>")),
             },
         },
-        "PRESS" => {
+        "PRESS" | "HOLD" | "RELEASE" => {
             let name = need("a button")?;
             let button = Button::ALL
                 .into_iter()
                 .find(|b| b.label().eq_ignore_ascii_case(name))
                 .ok_or_else(|| format!("unknown button {name}"))?;
-            Command::Press(button)
+            match verb.as_str() {
+                "PRESS" => Command::Press(button),
+                v => Command::Hold(button, v == "HOLD"),
+            }
         }
         "POINTER" => {
             let point = need("x,y in 1920×1080 units")?;
@@ -513,6 +518,8 @@ mod tests {
         assert_eq!(parse_command("STATS"), Ok(Command::Stats));
         assert_eq!(parse_command("TREE"), Ok(Command::Tree));
         assert_eq!(parse_command("PLAYER"), Ok(Command::Player));
+        assert_eq!(parse_command("HOLD right"), Ok(Command::Hold(Button::Right, true)));
+        assert_eq!(parse_command("RELEASE Right"), Ok(Command::Hold(Button::Right, false)));
         assert_eq!(parse_command("FAKE slow:1500"), Ok(Command::Fake(FakeCommand::Slow(1500))));
         assert_eq!(parse_command("PLAY stop"), Ok(Command::Play(PlayCommand::Stop)));
         assert_eq!(parse_command("PLAY pause"), Ok(Command::Play(PlayCommand::Pause)));

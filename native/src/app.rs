@@ -1155,6 +1155,7 @@ impl App {
                         p.hover_item(i);
                     }
                     p.bar_hover = (hit == Some(crate::player_ui::Hit::Bar)).then_some(x);
+                    p.point_at(hit);
                 }
             }
             _ => {}
@@ -1211,6 +1212,16 @@ impl App {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// The control channel's HOLD and RELEASE: a key kept down, let go.
+    #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
+    pub fn hold_key(&mut self, b: Button, down: bool, now: f64) {
+        if down {
+            self.act(b, false, now);
+        } else {
+            self.release(b, now);
         }
     }
 
@@ -1346,6 +1357,7 @@ impl App {
                 self.cursor_visible = Some(false);
                 if let Some(p) = &mut self.player {
                     p.bar_hover = None;
+                    p.hover = None;
                 }
             }
             _ => {}

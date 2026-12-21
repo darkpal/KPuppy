@@ -112,7 +112,8 @@ pub fn draw(p: &mut Painter, pl: &Player, view: (f32, f32)) {
         draw_error(p, pl, problem, view);
         return;
     }
-    if !started || pl.buffering {
+    let seeking = draw_seek_time(p, pl, view);
+    if !started || (pl.buffering && !seeking) {
         draw_spinner(p, view.0 / 2.0, view.1 / 2.0, 26.0);
     }
     if pl.info {
@@ -151,6 +152,32 @@ pub fn draw(p: &mut Painter, pl: &Player, view: (f32, f32)) {
     if let Some((at, focus)) = pl.next_card {
         draw_next_card(p, pl, at, focus, view);
     }
+}
+
+/// While a seek is held (and a moment after): the time large in the middle
+/// of the screen, where it does not run away with the bar's thumb.
+fn draw_seek_time(p: &mut Painter, pl: &Player, view: (f32, f32)) -> bool {
+    let (from, at, speed, alpha) = match (pl.hold, pl.seek_note) {
+        (Some(h), _) => (h.from, h.target, h.speed, 1.0),
+        (None, Some((from, to, when))) if p.now - when < crate::player::SEEK_NOTE => {
+            let left = crate::player::SEEK_NOTE - (p.now - when);
+            (from, to, 0.0, (left / 0.25).min(1.0) as f32)
+        }
+        _ => return false,
+    };
+    let time = clock(crate::player::readable_time(at, speed));
+    let delta = crate::player::readable_time(at - from, speed);
+    let sub = format!("{}{}", if delta >= 0.0 { "+" } else { "−" }, clock(delta.abs()));
+    // As wide as the longest time of the film, so it does not twitch.
+    let w = p.measure(BOLD, 72.0, &clock(pl.duration.max(at))).max(p.measure(BOLD, 72.0, &time)) + 96.0;
+    let (h, cx, cy) = (152.0, view.0 / 2.0, view.1 / 2.0);
+    let before = p.gfx.alpha;
+    p.gfx.alpha = before * alpha;
+    p.round_rect(cx - w / 2.0, cy - h / 2.0, w, h, 16.0, Color([17, 17, 19, 217]));
+    p.text_centred(BOLD, 72.0, 80.0, cx, cy - h / 2.0 + 18.0, &time, WHITE);
+    p.text_centred(MEDIUM, 26.0, 32.0, cx, cy - h / 2.0 + 102.0, &sub, theme::TEXT_2);
+    p.gfx.alpha = before;
+    true
 }
 
 fn draw_controls(p: &mut Painter, pl: &Player, view: (f32, f32), now: f64, lang: crate::i18n::Lang) {
@@ -215,12 +242,6 @@ fn draw_controls(p: &mut Painter, pl: &Player, view: (f32, f32), now: f64, lang:
         let x = bx + bw * share(h.target);
         p.round_rect(x - 11.0, ty - 5.0, 22.0, 22.0, 11.0, WHITE);
         p.round_rect(x - 8.0, ty - 2.0, 16.0, 16.0, 8.0, RED);
-        let delta = h.target - t;
-        let label = format!("{}{} · {}", if delta >= 0.0 { "+" } else { "−" }, clock(delta.abs()), clock(h.target));
-        let lw = p.measure(MEDIUM, 20.0, &label) + 24.0;
-        let lx = (x - lw / 2.0).clamp(bx, bx + bw - lw);
-        p.round_rect(lx, by - 34.0, lw, 36.0, 6.0, Color([0, 0, 0, 217]));
-        p.text_box(MEDIUM, 20.0, 36.0, lx + 12.0, by - 34.0, &label, WHITE, lw);
     }
     // Times: current on the left; the end time and the length on the right
     // (proposal 1).
@@ -245,17 +266,18 @@ fn draw_controls(p: &mut Painter, pl: &Player, view: (f32, f32), now: f64, lang:
     // Episode buttons and play/pause.
     let cy = view.1 - PAD_Y - 64.0;
     let mut x = PAD_X;
-    let primary = pl.primary;
+    // The remote's choice, or the button under the pointer.
+    let lit = |b: Primary| pl.primary == Some(b) || pl.hover == Some(Hit::Primary(b));
     if pl.previous.is_some() {
-        square_button(p, x, cy, primary == Some(Primary::Previous), Glyph::Previous);
+        square_button(p, x, cy, lit(Primary::Previous), Glyph::Previous);
         hit([x, cy, 64.0, 64.0], Hit::Primary(Primary::Previous));
         x += 64.0 + 28.0;
     }
-    square_button(p, x, cy, primary == Some(Primary::Play), if pl.playing { Glyph::Pause } else { Glyph::Play });
+    square_button(p, x, cy, lit(Primary::Play), if pl.playing { Glyph::Pause } else { Glyph::Play });
     hit([x, cy, 64.0, 64.0], Hit::Primary(Primary::Play));
     x += 64.0 + 28.0;
     if pl.next.is_some() {
-        square_button(p, x, cy, primary == Some(Primary::Next), Glyph::Next);
+        square_button(p, x, cy, lit(Primary::Next), Glyph::Next);
         hit([x, cy, 64.0, 64.0], Hit::Primary(Primary::Next));
     }
     // Colour hints with the current choice (proposal 3), right-aligned.
@@ -294,9 +316,12 @@ fn draw_controls(p: &mut Painter, pl: &Player, view: (f32, f32), now: f64, lang:
     let mut hx = view.0 - PAD_X - total_w;
     for ((panel, dots, text, bg, fg), w) in hints.iter().zip(&widths) {
         let (hy, hh) = (cy + 8.0, 48.0);
-        let active = pl.panel == *panel;
+        let active = pl.panel == *panel || pl.hover == Some(Hit::Hint(*panel));
         if active {
-            p.bordered(hx, hy, *w, hh, 10.0, 2.0, WHITE, *bg);
+            // Lit: a white frame and the key's colour a sixth lighter.
+            let [r, g, b, a] = bg.0;
+            let up = |c: u8| c + (255 - c) / 6;
+            p.bordered(hx, hy, *w, hh, 10.0, 2.0, WHITE, Color([up(r), up(g), up(b), a]));
         } else {
             p.round_rect(hx, hy, *w, hh, 10.0, *bg);
         }
@@ -511,7 +536,13 @@ fn draw_episodes_panel(p: &mut Painter, pl: &Player, view: (f32, f32)) {
                 cx = x + pad;
                 y += 44.0;
             }
-            let bg = if i == fs { RED } else { Color([255, 255, 255, 20]) };
+            let bg = if i == fs {
+                RED
+            } else if pl.hover == Some(Hit::Season(i)) {
+                Color([255, 255, 255, 51])
+            } else {
+                Color([255, 255, 255, 20])
+            };
             p.round_rect(cx, y, w, 36.0, 4.0, bg);
             p.text_box(MEDIUM, 18.0, 36.0, cx + 14.0, y, &text, WHITE, w);
             hit([cx, y, w, 36.0], Hit::Season(i));

@@ -40,12 +40,13 @@ pub const NEXT_CARD_BEFORE: f64 = 20.0;
 pub const NEXT_COUNTDOWN: f64 = 10.0;
 /// The pause screen comes after this long paused (proposal 5).
 pub const PAUSE_SCREEN_AFTER: f64 = 5.0;
-/// Held seeking (proposal 6): after the first 10 s, 5 s every 0.1 s; from
-/// 0.9 s held the speed doubles every 0.3 s, up to a third of the film a
-/// second — the middle of a two-hour film in about 3.5 s (the owner found
-/// the old 10/30/60 s steps too slow, 21 Dec 2026).
+/// Held seeking (proposal 6): after the first 10 s the target glides every
+/// frame, 50 s a second; from 0.9 s held the speed doubles every 0.3 s, up
+/// to a third of the film a second — the middle of a two-hour film in about
+/// 3.5 s. Steps every 0.1 s looked jerky (the owner, 21 Dec 2026).
 const HOLD_DELAY: f64 = 0.4;
-const HOLD_EVERY: f64 = 0.1;
+/// The time stays on screen this long after the key goes up.
+pub const SEEK_NOTE: f64 = 0.9;
 const HOLD_FINE_UNTIL: f64 = 0.9;
 const HOLD_DOUBLING: f64 = 0.3;
 const HOLD_BASE_SPEED: f64 = 50.0;
@@ -271,19 +272,33 @@ pub struct Hold {
     pub button: Button,
     pub forward: bool,
     pub since: f64,
-    pub next_step: f64,
+    /// The last frame that moved the target, and the speed it had.
+    pub moved_at: f64,
+    pub speed: f64,
+    pub from: f64,
     pub target: f64,
 }
 
-/// How far one step of a held seek goes, `held` seconds into the hold.
-fn hold_step(held: f64, duration: f64) -> f64 {
+/// How fast a held seek goes `held` seconds into the hold, seconds of the
+/// film a second.
+fn hold_speed(held: f64, duration: f64) -> f64 {
+    if held < HOLD_DELAY {
+        return 0.0;
+    }
     let speed = if held < HOLD_FINE_UNTIL {
         HOLD_BASE_SPEED
     } else {
         HOLD_BASE_SPEED * 2f64.powf((held - HOLD_FINE_UNTIL) / HOLD_DOUBLING)
     };
     let cap = if duration > 0.0 { (duration / 3.0).max(HOLD_BASE_SPEED) } else { 300.0 };
-    speed.min(cap) * HOLD_EVERY
+    speed.min(cap)
+}
+
+/// The time shown while seeking: rounded so that it changes at most eight
+/// times a second and stays readable at full speed.
+pub fn readable_time(t: f64, speed: f64) -> f64 {
+    let step = [1.0, 5.0, 10.0, 30.0, 60.0, 300.0].into_iter().find(|s| speed / s <= 8.0).unwrap_or(600.0);
+    (t / step).round() * step
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -346,6 +361,10 @@ pub struct Player {
     pub audio_focus: usize,
     /// The pointer over the progress bar (base x): its time shows above it.
     pub bar_hover: Option<f32>,
+    /// The button or hint under the pointer: it lights up.
+    pub hover: Option<crate::player_ui::Hit>,
+    /// A seek just done: from, to, when (its time stays up a moment).
+    pub seek_note: Option<(f64, f64, f64)>,
     /// Kept by the drawing: the controls shown or not and since when (they
     /// fade), the panel and since when (it slides in).
     pub controls_anim: std::cell::Cell<(bool, f64)>,
@@ -428,6 +447,8 @@ impl Player {
             primary: None,
             audio_focus: 0,
             bar_hover: None,
+            hover: None,
+            seek_note: None,
             controls_anim: std::cell::Cell::new((false, f64::NEG_INFINITY)),
             panel_anim: std::cell::Cell::new((Panel::None, f64::NEG_INFINITY)),
             cues: Vec::new(),
@@ -773,14 +794,13 @@ impl Player {
         {
             self.resume_prompt = None;
         }
-        // Held seeking grows its step.
-        if let Some(h) = &mut self.hold
-            && now >= h.next_step
-        {
-            let step = hold_step(now - h.since, self.duration);
+        // Held seeking moves with every frame, by the time that passed.
+        if let Some(h) = &mut self.hold {
+            h.speed = hold_speed(now - h.since, self.duration);
+            let step = h.speed * (now - h.moved_at).clamp(0.0, 0.1);
             let max = if self.duration > 0.0 { self.duration } else { f64::MAX };
             h.target = (h.target + if h.forward { step } else { -step }).clamp(0.0, max);
-            h.next_step = now + HOLD_EVERY;
+            h.moved_at = now;
         }
         // Progress every 10 s while playing.
         if self.playing && now >= self.next_mark {
@@ -1120,6 +1140,7 @@ impl Player {
             && h.button == b
         {
             self.hold = None;
+            self.seek_note = Some((h.from, h.target, now));
             self.seek_to(h.target, now);
             self.show_controls(now);
             self.mark(h.target, store);
@@ -1281,8 +1302,9 @@ impl Player {
                 let forward = matches!(b, Button::Right | Button::Forward);
                 if self.started && self.hold.is_none() {
                     let max = if self.duration > 0.0 { self.duration } else { f64::MAX };
-                    let target = (self.time(now) + if forward { 10.0 } else { -10.0 }).clamp(0.0, max);
-                    self.hold = Some(Hold { button: b, forward, since: now, next_step: now + HOLD_DELAY, target });
+                    let from = self.time(now);
+                    let target = (from + if forward { 10.0 } else { -10.0 }).clamp(0.0, max);
+                    self.hold = Some(Hold { button: b, forward, since: now, moved_at: now, speed: 0.0, from, target });
                 }
             }
             Button::Up => {}
@@ -1500,6 +1522,19 @@ impl Player {
             self.seek_to(t, now);
             self.mark(t, store);
             self.show_controls(now);
+        }
+    }
+
+    /// The pointer over a button: it lights up; in the small dialogs the
+    /// choice goes there, as under the arrows.
+    pub fn point_at(&mut self, hit: Option<crate::player_ui::Hit>) {
+        use crate::player_ui::Hit;
+        self.hover = hit;
+        match hit {
+            Some(Hit::Resume(i)) => self.resume_prompt = self.resume_prompt.map(|(at, _)| (at, i)),
+            Some(Hit::Next(i)) => self.next_card = self.next_card.map(|(at, _)| (at, i)),
+            Some(Hit::Error(i)) => self.error_focus = i,
+            _ => {}
         }
     }
 
@@ -1790,12 +1825,19 @@ mod tests {
         p.playing = false;
         p.press(Button::Right, false, &mut store, &open, 0.0);
         assert_eq!(p.hold.map(|h| h.target), Some(110.0));
-        // 0.4 s delay, 5 s steps to 0.9 s, then faster and faster.
+        // 0.4 s delay, 50 s a second to 0.9 s, then faster and faster, and
+        // every frame moves.
         let mut t = 0.0;
         while t < 2.0 {
-            t += 0.05;
+            t += 1.0 / 60.0;
+            let before = p.hold.unwrap().target;
             p.update(&mut store, &open, t);
+            let step = p.hold.unwrap().target - before;
+            assert!(if t < 0.4 { step == 0.0 } else { step > 0.0 && step < 15.0 }, "{t}: {step}");
         }
+        // At full speed the time shown changes by five minutes at a time.
+        assert_eq!(readable_time(3725.4, 2400.0), 3600.0);
+        assert_eq!(readable_time(3725.4, 0.0), 3725.0);
         let target = p.hold.unwrap().target;
         assert!(target > 300.0 && target < 480.0, "{target}");
         p.release(Button::Right, &mut store, t);

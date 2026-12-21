@@ -1819,6 +1819,10 @@ mod test_build {
                     app.press(button, now);
                     format!("{{\"ok\":true,\"screen\":\"{}\"}}", screen_name(app, app.top()))
                 }
+                Command::Hold(button, down) => {
+                    app.hold_key(button, down, now);
+                    "{\"ok\":true}".to_owned()
+                }
                 Command::Screen(target) => {
                     app.go_to(target, now);
                     format!("{{\"ok\":true,\"screen\":\"{}\"}}", target.name())
