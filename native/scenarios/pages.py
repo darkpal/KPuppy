@@ -302,19 +302,27 @@ class PagesRun(Scenario):
         self.snapshot("livetv", self.info)
         if self.real or not e.get("channels"):
             return
-        self.guard("before live")
+        # The made-up channels: a film as a channel (third), then the
+        # test live stream (first).
+        self.play_channel(2, "a film as a channel plays", "live-film")
+        self.play_channel(0, "the test live stream plays", "live-stream")
+
+    def play_channel(self, index, what, picture):
+        self.guard("before " + picture)
+        e = self.page("livetv")
+        self.press("Left" if e.get("index", 0) > index else "Right", times=abs(e.get("index", 0) - index))
         self.press("Ok", pause=1.0)
-        deadline = time.monotonic() + 25.0
+        deadline = time.monotonic() + 20.0
         p = self.c.player().get("player") or {}
         while p.get("phase") not in ("playing", "paused") and not str(p.get("phase", "")).startswith("failed"):
             if time.monotonic() > deadline:
                 break
             time.sleep(0.5)
             p = self.c.player().get("player") or {}
-        self.check("live TV: a channel plays", p.get("phase") == "playing", "phase {}".format(p.get("phase")))
-        time.sleep(3.0)
-        self.picture("live-playing")
-        self.guard("live playing")
+        self.check("live TV: " + what, p.get("phase") == "playing", "phase {}".format(p.get("phase")))
+        time.sleep(2.0)
+        self.picture(picture)
+        self.guard(picture)
         self.press("Back", pause=0.5)
         if self.c.tree().get("screen") == "player":
             self.press("Back", pause=0.5)
