@@ -181,12 +181,22 @@ impl Text {
     /// once every glyph of `warmup` is in the atlas.
     pub fn warm(&mut self, gfx: &mut Gfx, warmup: &mut Warmup, budget: std::time::Duration) -> bool {
         let started = std::time::Instant::now();
-        while let Some(&(style, ch)) = warmup.queue.get(warmup.next) {
+        while let Some(&item) = warmup.queue.get(warmup.next) {
             warmup.next += 1;
-            let key = self.key(style, ch);
-            if !self.glyphs.contains_key(&key) {
-                self.glyph(key, Some(gfx));
-                warmup.made += 1;
+            match item {
+                Warm::Glyph(style, ch) => {
+                    let key = self.key(style, ch);
+                    if !self.glyphs.contains_key(&key) {
+                        self.glyph(key, Some(gfx));
+                        warmup.made += 1;
+                    }
+                }
+                Warm::Icon(icon, px) => {
+                    if !self.icons.contains_key(&(icon, px)) {
+                        self.icon_texel(gfx, icon, px);
+                        warmup.made += 1;
+                    }
+                }
             }
             if started.elapsed() >= budget {
                 break;
@@ -218,25 +228,28 @@ impl Text {
     /// its alpha.
     pub fn draw_icon(&mut self, gfx: &mut Gfx, icon: Icon, x: f32, y: f32, size: f32, color: Color) {
         let px = size.round().max(1.0) as u32;
-        let texel = match self.icons.get(&(icon, px)) {
-            Some(t) => *t,
-            None => {
-                let rgba = icons::rasterize(icon, px as usize);
-                let place = self.packer.alloc(px as i32, px as i32);
-                match place {
-                    Some((tx, ty)) => gfx.upload_atlas(tx, ty, px as i32, px as i32, &rgba),
-                    None => self.atlas_full = true,
-                }
-                self.rasterized += 1;
-                self.icons.insert((icon, px), place);
-                place
-            }
-        };
-        if let Some((tx, ty)) = texel {
+        if let Some((tx, ty)) = self.icon_texel(gfx, icon, px) {
             let tint = if icon.colored() { Color([255, 255, 255, color.0[3]]) } else { color };
             let p = px as i32;
             gfx.atlas_quad(x.round(), y.round(), px as f32, px as f32, [tx, ty, tx + p, ty + p], tint);
         }
+    }
+
+    /// Where the icon at `px` pixels sits in the atlas, rasterizing it on
+    /// first use.
+    fn icon_texel(&mut self, gfx: &mut Gfx, icon: Icon, px: u32) -> Option<(i32, i32)> {
+        if let Some(texel) = self.icons.get(&(icon, px)) {
+            return *texel;
+        }
+        let rgba = icons::rasterize(icon, px as usize);
+        let place = self.packer.alloc(px as i32, px as i32);
+        match place {
+            Some((tx, ty)) => gfx.upload_atlas(tx, ty, px as i32, px as i32, &rgba),
+            None => self.atlas_full = true,
+        }
+        self.rasterized += 1;
+        self.icons.insert((icon, px), place);
+        place
     }
 
     /// `text` broken into at most `max_lines` lines no wider than
@@ -541,10 +554,11 @@ impl Text {
     }
 }
 
-/// Glyphs to make ahead of need: the characters of Russian and English
-/// titles in the styles the browsing screens draw them in.
+/// Glyphs and icons to make ahead of need: the characters of Russian and
+/// English titles in the styles the browsing screens draw them in, and the
+/// icons at the sizes they are drawn at.
 pub struct Warmup {
-    queue: Vec<(Style, char)>,
+    queue: Vec<Warm>,
     next: usize,
     /// Glyphs made by the warm-up (not already in the atlas).
     pub made: usize,
@@ -554,12 +568,25 @@ const LETTERS: &str = "абвгдеёжзийклмнопрстуфхцчшщъ�
                        abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,:;!?-–—«»()'\"…/&";
 const DIGITS: &str = "0123456789.%— ";
 
+#[derive(Clone, Copy)]
+enum Warm {
+    Glyph(Style, char),
+    Icon(Icon, u32),
+}
+
 impl Warmup {
     /// The browsing screens at `scale` pixels per base unit, most used first.
     pub fn browsing(scale: f32) -> Warmup {
         let style = |font, px: f32| Style { font, px: (px * scale).max(6.0) };
         let mut queue = Vec::new();
-        let mut add = |s: Style, chars: &str| queue.extend(chars.chars().map(|c| (s, c)));
+        // Rating icons of shelf and grid cards (CardStyle::rating_icon); the
+        // menu's icons are drawn in the first frame anyway.
+        for size in [20.0f32, 14.0] {
+            for icon in [Icon::Imdb, Icon::Kinopoisk, Icon::ThumbUp] {
+                queue.push(Warm::Icon(icon, (size * scale).round().max(1.0) as u32));
+            }
+        }
+        let mut add = |s: Style, chars: &str| queue.extend(chars.chars().map(|c| Warm::Glyph(s, c)));
         add(style(BOLD, 18.0), LETTERS); // row card titles
         add(style(BOLD, 22.0), LETTERS); // row titles
         add(style(BOLD, 12.0), DIGITS); // badges

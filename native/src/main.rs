@@ -745,7 +745,7 @@ fn main() {
             warmed = text.warm(&mut gfx, &mut warmup, Duration::from_millis(6));
             if warmed {
                 let line = format!(
-                    "glyph warm-up: {} glyphs made ({} checked) in {warm_frames} frames; atlas rows {} of {}",
+                    "glyph warm-up: {} glyphs and icons made ({} checked) in {warm_frames} frames; atlas rows {} of {}",
                     warmup.made,
                     warmup.total(),
                     text.atlas_used_rows(),
