@@ -99,8 +99,7 @@ pub fn hints_at_right(p: &mut Painter, view_w: f32, mid: f32, hints: &[Hint]) {
 /// A hint, which a click presses too.
 fn hint_at(p: &mut Painter, x: f32, mid: f32, h: &Hint) -> f32 {
     let w = look::hint(p, x, mid, h.0, h.1, h.2, 1.0);
-    let at = [x - 14.0, mid - 32.0, w + 28.0, 64.0];
-    HINTS_AT.with(|c| c.borrow_mut().push((at, h.0)));
+    HINTS_AT.with(|c| c.borrow_mut().push((look::hint_box(x, mid, w), h.0)));
     w
 }
 

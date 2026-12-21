@@ -18,6 +18,8 @@ use crate::theme;
 pub enum Hit {
     Tab(usize),
     Episode(usize),
+    /// What the green key does.
+    Mark,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -316,6 +318,12 @@ impl SeasonsPage {
                     Some((season, e)) => Outcome::Play { season, episode: e.number },
                     None => Outcome::None,
                 }
+            }
+            Some(Hit::Mark) => {
+                if !self.on_tabs {
+                    self.toggle_watched();
+                }
+                Outcome::None
             }
             None => Outcome::None,
         }

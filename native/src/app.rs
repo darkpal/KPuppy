@@ -50,6 +50,8 @@ pub const DEFAULTS_FILE: &str = "device-defaults-applied";
 /// A card's details are fetched once the focus rests on it this long
 /// (proposal 15 of the UX document).
 const PRELOAD_AFTER: f64 = 0.3;
+/// webOS hides the pointer when it has not moved for this long, seconds.
+const POINTER_SHOWS: f64 = 5.0;
 /// The stream is prepared once the focus rests on "Play" this long
 /// (proposal 13 of the player document) …
 const PREPARE_AFTER: f64 = 0.6;
@@ -143,6 +145,8 @@ pub struct App {
     pub held: Vec<Button>,
     /// Last pointer position in window coordinates.
     pub cursor: Option<(i32, i32)>,
+    /// When the pointer moved last, unless a key was pressed since.
+    pointer_moved_at: Option<f64>,
     /// From the webOS cursor show/hide keys, once one arrives.
     pub cursor_visible: Option<bool>,
     pub motion_events: u64,
@@ -267,6 +271,7 @@ impl App {
             held: Vec::new(),
             cursor: None,
             cursor_visible: None,
+            pointer_moved_at: None,
             motion_events: 0,
             wheel: (0, 0),
             visible: true,
@@ -934,6 +939,14 @@ impl App {
         }
     }
 
+    /// Where the pointer is on the screen, base units, while it leads: until
+    /// a key is pressed or the TV hides it.
+    pub fn pointer(&self, now: f64) -> Option<(f32, f32)> {
+        let fresh = self.pointer_moved_at.is_some_and(|at| now - at < POINTER_SHOWS);
+        let (x, y) = self.cursor.filter(|_| fresh && self.cursor_visible != Some(false))?;
+        Some((x as f32 * self.pointer_scale.0, y as f32 * self.pointer_scale.1))
+    }
+
     /// A pointer position in base units. Beside a menu kept open the
     /// browsing screens and cards use their own units: over the menu, a
     /// point of the folded menu at the same height; beside it, the content's.
@@ -1162,6 +1175,7 @@ impl App {
 
     /// The pointer moved, in base units.
     fn pointer_moved(&mut self, x: f32, y: f32, now: f64) {
+        self.pointer_moved_at = Some(now);
         match self.top() {
             Screen::Browse => self.browse.pointer_moved(x, y, now),
             Screen::Item if !self.menu_over => {
@@ -1389,6 +1403,7 @@ impl App {
         {
             self.hide_pointer = true;
         }
+        self.pointer_moved_at = None;
         self.act(b, repeat, now);
     }
 
@@ -1516,6 +1531,7 @@ impl App {
     pub fn press(&mut self, b: Button, now: f64) {
         self.journal.log(ms(now), "ctrl", &format!("press {}", b.label()));
         self.log.push(now, format!("CONTROL PRESS {}", b.label()));
+        self.pointer_moved_at = None;
         self.act(b, false, now);
         self.release(b, now);
         self.drain_focus_events(now);

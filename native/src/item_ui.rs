@@ -922,6 +922,9 @@ fn draw_season_tabs(p: &mut Painter, page: &SeasonsPage, live: bool, view: (f32,
     let hint_x = view.0 - theme::RIGHT - hint_w;
     let on_episode = p.motion.to(Key("season", page.id, 2), if page.on_tabs { 0.0 } else { 1.0 }, FADE);
     look::hint(p, hint_x, Y + 26.0, 2, hint, false, on_episode.clamp(0.0, 1.0));
+    if live && !page.on_tabs {
+        page.hits.borrow_mut().push((look::hint_box(hint_x, Y + 26.0, hint_w), seasons::Hit::Mark));
+    }
     // The tabs move so that the open season has its neighbours beside it.
     let names: Vec<String> = d.seasons.iter().map(|s| i18n::season_name(s.number, lang)).collect();
     let widths: Vec<f32> = names.iter().map(|n| p.measure(MEDIUM, 32.0, n)).collect();
@@ -940,9 +943,14 @@ fn draw_season_tabs(p: &mut Painter, page: &SeasonsPage, live: bool, view: (f32,
         if edge <= 0.0 || x + widths[i] < LEFT - 62.0 {
             continue;
         }
-        let light = p.motion.to(Key("season-tab", page.id, i as u64), if i == page.row { 1.0 } else { 0.56 }, FADE);
-        p.text_box(MEDIUM, 32.0, 52.0, x, Y, name, alpha(WHITE, light * edge), widths[i] + 4.0);
         let rect = [x - 18.0, Y - 2.0, widths[i] + 36.0, 56.0];
+        let light = match i == page.row {
+            true => 1.0,
+            false if p.pointed(rect) => 0.86,
+            false => 0.56,
+        };
+        let light = p.motion.to(Key("season-tab", page.id, i as u64), light, FADE);
+        p.text_box(MEDIUM, 32.0, 52.0, x, Y, name, alpha(WHITE, light * edge), widths[i] + 4.0);
         if i == page.row && page.on_tabs && live {
             look::focus_button(p, look::name_of("season-tab", page.id, i as u64), rect, theme::BUTTON_RADIUS);
         }

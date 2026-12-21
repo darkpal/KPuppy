@@ -62,12 +62,24 @@ pub struct Painter<'a> {
     /// What is drawn now has the focus: a page that goes keeps its look, but
     /// not the frame of the focus.
     pub live: bool,
+    /// Where the pointer is on the screen while it leads.
+    pub pointer: Option<(f32, f32)>,
 }
 
 impl Painter<'_> {
     /// How far everything drawn now is moved, base units.
     pub(crate) fn shift(&self) -> (f32, f32) {
         (self.gfx.shift_x / self.s, self.gfx.shift_y / self.s)
+    }
+
+    /// The pointer is over `rect` as it is drawn now.
+    pub(crate) fn pointed(&self, rect: [f32; 4]) -> bool {
+        let (sx, sy) = self.shift();
+        let inside = |(x, y): (f32, f32)| {
+            let (x, y) = (x - sx - rect[0], y - sy - rect[1]);
+            x >= 0.0 && x < rect[2] && y >= 0.0 && y < rect[3]
+        };
+        self.live && self.pointer.is_some_and(inside)
     }
 
     pub(crate) fn px(&self, v: f32) -> f32 {

@@ -674,11 +674,26 @@ pub fn key(p: &mut Painter, x: f32, mid: f32, dots: usize, a: f32) {
     }
 }
 
+/// How lit a thing is that takes no focus but answers the pointer, 0 to 1.
+pub fn lit(p: &mut Painter, id: u64, rect: [f32; 4]) -> f32 {
+    let to = if p.pointed(rect) { 1.0 } else { 0.0 };
+    p.motion.to(Key("lit", id, 0), to, FADE).clamp(0.0, 1.0)
+}
+
+/// Where the pointer reaches a key's hint of the width `w`.
+pub fn hint_box(x: f32, mid: f32, w: f32) -> [f32; 4] {
+    [x - 18.0, mid - 30.0, w + 36.0, 60.0]
+}
+
 /// A key and what it does, 26 units high text; returns its width.
 pub fn hint(p: &mut Painter, x: f32, mid: f32, dots: usize, text: &str, on: bool, a: f32) -> f32 {
-    key(p, x, mid, dots, a);
     let (font, color) = if on { (MEDIUM, TEXT) } else { (REGULAR, TEXT_BODY) };
     let w = p.measure(font, 26.0, text);
+    let rect = hint_box(x, mid, KEY_W + 14.0 + w);
+    let lit = lit(p, name_of("hint", crate::images::url_hash(text), dots as u64), rect);
+    p.round_rect(rect[0], rect[1], rect[2], rect[3], theme::BUTTON_RADIUS, alpha(theme::CHIP, a * lit));
+    let color = blend(color, TEXT, lit);
+    key(p, x, mid, dots, a);
     p.text_box(font, 26.0, 40.0, x + KEY_W + 14.0, mid - 20.0, text, alpha(color, a), w + 2.0);
     KEY_W + 14.0 + w
 }

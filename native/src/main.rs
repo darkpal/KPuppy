@@ -1001,6 +1001,7 @@ fn main() {
                 pressed: app.flash(input::Button::Ok, now),
                 starting: false,
                 live: true,
+                pointer: app.pointer(now),
             };
             painter.motion.begin(now);
             #[cfg(feature = "test-channel")]
