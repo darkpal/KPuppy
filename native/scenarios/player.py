@@ -202,11 +202,19 @@ class PlayerRun(Scenario):
         """Opens a panel with a colour key, moves one row down and chooses."""
         p = self.player()
         before, position = p.get(field), p.get("position", 0)
-        self.press(key, pause=0.5)
-        opened = self.player().get("panel") == panel
-        self.press("Down", pause=0.2)
-        self.press("OK", pause=0.5)
-        p = self.wait_player(lambda p: p.get("phase") == "playing" and p.get(field) != before, 15.0, field)
+        opened = False
+        # The list opens on the current choice: one row down, or up when
+        # that is the last one (a voice remembered from an earlier run).
+        for step in ("Down", "Up"):
+            self.press(key, pause=0.5)
+            opened = opened or self.player().get("panel") == panel
+            self.press(step, pause=0.2)
+            self.press("OK", pause=0.5)
+            p = self.wait_player(lambda p: p.get("phase") == "playing" and p.get(field) != before, 15.0 if step == "Up" else 4.0, field)
+            if p.get(field) != before:
+                break
+            if self.player().get("panel") not in (None, "none"):
+                self.press("Back", pause=0.3)
         changed = p.get(field) != before
         near = abs(p.get("position", 0) - position) < 15
         self.check(
