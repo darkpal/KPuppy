@@ -2,6 +2,7 @@
 //! laid out on one line with kerning and optional ellipsis.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::atlas::ShelfPacker;
 use crate::gfx::{ATLAS_SIZE, Color, Gfx, WHITE_BLOCK};
@@ -62,17 +63,73 @@ struct Layout {
 /// every frame (clocks, counters) are dropped after [`KEEP_FRAMES`] frames
 /// instead of piling up until the whole cache has to be cleared, which on
 /// the TV cost a frame of re-layout and grew memory by up to 1 MB per 10 s.
-type LayoutCache = HashMap<(usize, u32, u32), HashMap<String, (Layout, u64)>>;
-type WidthCache = HashMap<(usize, u32), HashMap<String, (f32, u64)>>;
+type LayoutCache = HashMap<(usize, u32, u32), FxMap<String, (Layout, u64)>>;
+type WidthCache = HashMap<(usize, u32), FxMap<String, (f32, u64)>>;
 /// Wrapped lines by (font, size × 4, width × 4, line limit), then by text.
-type WrapCache = HashMap<(usize, u32, u32, usize), HashMap<String, (Vec<String>, u64)>>;
+type WrapCache = HashMap<(usize, u32, u32, usize), FxMap<String, (Vec<String>, u64)>>;
+
+/// The Fx hash (Firefox, rustc): much cheaper than the standard SipHash on
+/// the TV's 32-bit cores, and the keys here are the app's own strings, so
+/// hash flooding is no concern. Every character of every string drawn goes
+/// through these maps.
+#[derive(Clone, Copy, Default)]
+pub struct FxHasher {
+    hash: u64,
+}
+
+impl FxHasher {
+    fn add(&mut self, v: u64) {
+        self.hash = (self.hash.rotate_left(5) ^ v).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+impl Hasher for FxHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            self.add(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
+        }
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            let mut last = [0u8; 8];
+            last[..rest.len()].copy_from_slice(rest);
+            self.add(u64::from_le_bytes(last));
+        }
+    }
+
+    fn write_u8(&mut self, v: u8) {
+        self.add(v as u64);
+    }
+
+    fn write_u16(&mut self, v: u16) {
+        self.add(v as u64);
+    }
+
+    fn write_u32(&mut self, v: u32) {
+        self.add(v as u64);
+    }
+
+    fn write_u64(&mut self, v: u64) {
+        self.add(v);
+    }
+
+    fn write_usize(&mut self, v: usize) {
+        self.add(v as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+}
+
+pub type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 const KEEP_FRAMES: u64 = 120;
 /// Hard cap, in case one screen shows more distinct strings than this.
 const CACHE_LIMIT: usize = 4096;
 
 pub struct Text {
     fonts: Vec<fontdue::Font>,
-    glyphs: HashMap<GlyphKey, Glyph>,
+    glyphs: FxMap<GlyphKey, Glyph>,
     packer: ShelfPacker,
     layouts: LayoutCache,
     widths: WidthCache,
@@ -100,7 +157,7 @@ impl Text {
         debug_assert_eq!(white, Some((0, 0)));
         Ok(Text {
             fonts,
-            glyphs: HashMap::new(),
+            glyphs: FxMap::default(),
             packer,
             layouts: HashMap::new(),
             widths: HashMap::new(),
@@ -319,39 +376,52 @@ impl Text {
 
     #[cfg(test)]
     fn cached_entries(&self) -> usize {
-        self.layouts.values().map(HashMap::len).sum::<usize>() + self.widths.values().map(HashMap::len).sum::<usize>()
+        self.layouts.values().map(FxMap::len).sum::<usize>() + self.widths.values().map(FxMap::len).sum::<usize>()
     }
 
     /// Breaks `text` into lines no wider than `max_width`, at spaces where
     /// possible. Not cached: used once per report.
     pub fn wrap(&mut self, style: Style, text: &str, max_width: f32) -> Vec<String> {
-        let width = |t: &mut Text, s: &str| -> f32 { t.advances(style, s).iter().map(|(_, a)| a).sum() };
-        if text.is_empty() || width(self, text) <= max_width {
+        // One pass over the characters: every advance is looked up once.
+        let chars = self.advances(style, text);
+        let total: f32 = chars.iter().map(|(_, a)| a).sum();
+        if text.is_empty() || total <= max_width {
             return vec![text.to_owned()];
         }
         let mut lines = Vec::new();
-        let mut current = String::new();
-        for word in text.split(' ') {
-            let candidate = if current.is_empty() { word.to_owned() } else { format!("{current} {word}") };
-            if width(self, &candidate) <= max_width {
-                current = candidate;
-                continue;
-            }
-            if !current.is_empty() {
-                lines.push(std::mem::take(&mut current));
-            }
-            // A word wider than the line is split between characters.
-            for ch in word.chars() {
-                current.push(ch);
-                if width(self, &current) > max_width && current.chars().count() > 1 {
-                    current.pop();
-                    lines.push(std::mem::take(&mut current));
-                    current.push(ch);
+        let (mut line, mut line_w) = (String::new(), 0.0f32);
+        let mut i = 0;
+        while i <= chars.len() {
+            // The next word: chars[i..end], then a space (or the end).
+            let end = chars[i..].iter().position(|&(c, _)| c == ' ').map_or(chars.len(), |p| i + p);
+            let word_w: f32 = chars[i..end].iter().map(|(_, a)| a).sum();
+            let space_w = if i > 0 { chars[i - 1].1 } else { 0.0 };
+            let joined = if line.is_empty() { word_w } else { line_w + space_w + word_w };
+            if joined <= max_width {
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.extend(chars[i..end].iter().map(|&(c, _)| c));
+                line_w = joined;
+            } else {
+                if !line.is_empty() {
+                    lines.push(std::mem::take(&mut line));
+                    line_w = 0.0;
+                }
+                // A word wider than the line is split between characters.
+                for &(c, a) in &chars[i..end] {
+                    if line_w + a > max_width && !line.is_empty() {
+                        lines.push(std::mem::take(&mut line));
+                        line_w = 0.0;
+                    }
+                    line.push(c);
+                    line_w += a;
                 }
             }
+            i = end + 1;
         }
-        if !current.is_empty() {
-            lines.push(current);
+        if !line.is_empty() {
+            lines.push(line);
         }
         lines
     }
