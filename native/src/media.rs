@@ -91,16 +91,15 @@ impl Media {
         // for plain files (KinoPub's `http` streams). Without it the TV
         // loads the stream and fails with "Playing error".
         let transport = if uri.split('?').next().unwrap_or(uri).ends_with(".m3u8") { "HLS" } else { "URI" };
-        let payload = serde_json::json!({
-            "uri": uri,
-            "type": "media",
-            "payload": { "option": {
-                "appId": app_id,
-                "windowId": window,
-                "mediaTransportType": transport,
-                "needAudio": true,
-            } },
+        let mut option = serde_json::json!({
+            "appId": app_id,
+            "mediaTransportType": transport,
+            "needAudio": true,
         });
+        if !window.is_empty() {
+            option["windowId"] = Value::String(window.to_owned());
+        }
+        let payload = serde_json::json!({ "uri": uri, "type": "media", "payload": { "option": option } });
         let load_call = bus.call(&format!("{SERVICE}/load"), &payload.to_string(), false, tx.clone())?;
         Ok(Media {
             tx,

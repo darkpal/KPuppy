@@ -55,7 +55,7 @@ pub struct State {
 /// Not offered: the exported window with playbin's default flags. On the
 /// owner's TV it crashed the app, and the memory it held stayed taken
 /// until the TV restarted itself.
-pub const WAYS: [&str; 5] = ["gst", "gst-native", "gst-plain", "ums", "luna"];
+pub const WAYS: [&str; 6] = ["gst", "gst-native", "gst-plain", "ums", "luna", "luna-nowin"];
 
 /// Whether a way shows its picture through a webOS exported window.
 pub fn wants_window(method: &str) -> bool {
@@ -133,7 +133,7 @@ impl Probe {
         let run: Runner = match method {
             "gst" | "gst-native" | "gst-plain" => run_gst,
             "ums" => run_ums,
-            "luna" => run_luna,
+            "luna" | "luna-nowin" => run_luna,
             other => return Err(format!("unknown way {other}: {}", WAYS.join(", "))),
         };
         let window = window.and_then(|w| CString::new(w).ok());
@@ -801,7 +801,9 @@ fn run_luna(
             s.error = Some(e);
         })
     };
-    let Some(window) = window else { return fail("no exported window".into()) };
+    // `luna-nowin` loads without a window (sound only), to tell a window
+    // problem from a pipeline one.
+    let window = window.unwrap_or_default();
     update(&state, |s| {
         s.library = Some("uMediaServer, luna".into());
         s.stage = "loading".into();
