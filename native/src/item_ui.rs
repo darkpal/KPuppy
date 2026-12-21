@@ -226,34 +226,38 @@ fn draw_title(
     let lang = p.lang;
     let title = i18n::card_title(&item.title, lang).to_owned();
     let room = if page.wide().is_empty() || item_plot(page, item).is_empty() { 1140.0 } else { 1056.0 };
-    let lines = p.lines(REGULAR, TITLE.0, &title, room, 2);
+    // A long title is written smaller before it is cut.
+    let sizes = [TITLE, (TOP_TITLE.0, 60.0)];
+    let (size, line_h) = fitting(p, &sizes, &title, room, 2);
+    let lines = p.lines(REGULAR, size, &title, room, 2);
     let a = come.clamp(0.0, 1.0);
     let wide = view.0 - LEFT - theme::RIGHT;
+    let (top_size, top_line) = fitting(p, &[TOP_TITLE, (40.0, 58.0), (34.0, 58.0)], &title, wide, 1);
     let top_y = TOP_TITLE_Y + p.top_inset * 0.5 - scrolled;
     if lines.len() == 1 {
         // One line travels, growing smaller on the way.
         let y = mix(TITLE_Y + 60.0 * (1.0 - come), top_y, up);
         if up > 0.998 {
-            p.text_box(REGULAR, TOP_TITLE.0, TOP_TITLE.1, LEFT, y, &title, WHITE, wide);
+            p.text_box(REGULAR, top_size, top_line, LEFT, y, &title, WHITE, wide);
         } else {
-            let k = mix(1.0, TOP_TITLE.0 / TITLE.0, up);
+            let k = mix(1.0, top_size / size, up);
             let (px, py) = (p.px(LEFT), p.px(y));
             p.gfx.zoom(Some((k, px, py)));
-            look::text_over(p, REGULAR, TITLE.0, TITLE.1, LEFT, y, &title, alpha(WHITE, a), room + 60.0);
+            look::text_over(p, REGULAR, size, line_h, LEFT, y, &title, alpha(WHITE, a), room + 60.0);
             p.gfx.zoom(None);
         }
     } else {
         // Two lines cannot become one on the way: one goes, one comes.
         let below = a * (1.0 - up * 2.4).clamp(0.0, 1.0);
-        let y = TITLE_Y - TITLE.1 + 60.0 * (1.0 - come) - 150.0 * up;
+        let y = TITLE_Y + TITLE.1 - 2.0 * line_h + 60.0 * (1.0 - come) - 150.0 * up;
         for (i, line) in lines.iter().enumerate().filter(|_| below > 0.0) {
-            let y = y + TITLE.1 * i as f32;
-            look::text_over(p, REGULAR, TITLE.0, TITLE.1, LEFT, y, line, alpha(WHITE, below), room + 60.0);
+            let y = y + line_h * i as f32;
+            look::text_over(p, REGULAR, size, line_h, LEFT, y, line, alpha(WHITE, below), room + 60.0);
         }
         let above = (up * 1.8 - 0.8).clamp(0.0, 1.0);
         if above > 0.0 {
             let y = top_y + 60.0 * (1.0 - up);
-            p.text_box(REGULAR, TOP_TITLE.0, TOP_TITLE.1, LEFT, y, &title, alpha(WHITE, above), wide);
+            p.text_box(REGULAR, top_size, top_line, LEFT, y, &title, alpha(WHITE, above), wide);
         }
     }
     // The title in the other language, beside it.
@@ -261,13 +265,20 @@ fn draw_title(
     if beside > 0.0
         && let Some(other) = other_title(&item.title, lang)
     {
-        let w = p.measure(REGULAR, TOP_TITLE.0, &title);
+        let w = p.measure(REGULAR, top_size, &title);
         let x = LEFT + w + 24.0;
         if x < view.0 - 500.0 {
             let c = alpha(theme::TEXT_2, beside);
             p.text_box(REGULAR, 28.0, 40.0, x, top_y + 14.0, other, c, view.0 - theme::RIGHT - x);
         }
     }
+}
+
+/// The first of `sizes` (letters, line) in which `text` fits into `most`
+/// lines `room` wide; the last one if none does.
+fn fitting(p: &mut Painter, sizes: &[(f32, f32)], text: &str, room: f32, most: usize) -> (f32, f32) {
+    let fits = |p: &mut Painter, size: f32| p.lines(REGULAR, size, text, room, most + 1).len() <= most;
+    sizes.iter().copied().find(|s| fits(p, s.0)).unwrap_or(sizes[sizes.len() - 1])
 }
 
 /// "Local / Original": the one the card does not show, if they differ.
@@ -567,8 +578,9 @@ fn draw_details(
     let mut facts_h = 0.0;
     let fact_lines: Vec<Vec<String>> = facts
         .iter()
-        .map(|(_, value)| {
-            let lines = p.lines(REGULAR, 26.0, value, w - 194.0, 2);
+        .map(|(name, value)| {
+            let most = if *name == "factGenres" { 1 } else { 2 };
+            let lines = p.lines(REGULAR, 26.0, value, w - 194.0, most);
             facts_h += 38.0 * lines.len().max(1) as f32 + 6.0;
             lines
         })
@@ -796,8 +808,7 @@ fn draw_episodes(p: &mut Painter, page: &SeasonsPage, live: bool, view: (f32, f3
     }
     let (went, stuck) = if live { (page.went.take(), page.stuck.take()) } else { Default::default() };
     p.motion.nudge(stuck.0 * 300.0, stuck.1 * 260.0);
-    let hint_x = draw_season_tabs(p, page, live, view);
-    let _ = hint_x;
+    draw_season_tabs(p, page, live, view);
 
     // Another season comes in from its side.
     let slide = Key("season", page.id, 0);
@@ -876,10 +887,7 @@ fn draw_tile(p: &mut Painter, page: &SeasonsPage, d: &details::Details, t: &Tile
     };
     let body = look::draw_frame(p, &frame, id, [t.x, t.y, t.w, t.h], t.focused, t.shown);
     if t.focused && p.starting {
-        // The episode is being started.
-        let (cx, cy) = (body[0] + body[2] / 2.0, body[1] + body[3] / 2.0);
-        p.round_rect(cx - 44.0, cy - 44.0, 88.0, 88.0, 44.0, Color([0, 0, 0, 150]));
-        look::waiting(p, cx, cy, 24.0, WHITE);
+        look::starting(p, body);
     }
     let held = look::held(p, id, t.focused).clamp(0.0, 1.0);
     let y = t.y + t.h + 12.0 + 5.0 * held;
@@ -904,10 +912,10 @@ fn draw_tile(p: &mut Painter, page: &SeasonsPage, d: &details::Details, t: &Tile
 }
 
 /// The seasons in a row, and what the green button does at its right end.
-fn draw_season_tabs(p: &mut Painter, page: &SeasonsPage, live: bool, view: (f32, f32)) -> f32 {
+fn draw_season_tabs(p: &mut Painter, page: &SeasonsPage, live: bool, view: (f32, f32)) {
     const Y: f32 = 142.0;
     let lang = p.lang;
-    let Some(d) = page.details.as_ref() else { return view.0 };
+    let Some(d) = page.details.as_ref() else { return };
     let watched = page.episode().is_some_and(|(_, e)| e.finished());
     let hint = tr(lang, if watched { "markUnwatched" } else { "markWatched" });
     let hint_w = look::hint_width(p, hint, false);
@@ -923,11 +931,13 @@ fn draw_season_tabs(p: &mut Painter, page: &SeasonsPage, live: bool, view: (f32,
     let whole = place(names.len()) - gap;
     let to = (place(page.row) + widths[page.row] / 2.0 - room / 2.0).clamp(0.0, (whole - room).max(0.0));
     let scroll = p.motion.to(Key("season", page.id, 3), to, SCROLL);
+    p.beside(LEFT);
     for (i, name) in names.iter().enumerate() {
         let x = LEFT + place(i) - scroll;
-        // Out of sight at both ends.
-        let edge = ((x + widths[i] - LEFT + 60.0) / 60.0).min((LEFT + room + 60.0 - x) / 60.0).clamp(0.0, 1.0);
-        if edge <= 0.0 {
+        // Out of sight before the hint; on the other side the edge
+        // dissolves.
+        let edge = ((LEFT + room + 20.0 - x - widths[i]) / 60.0).clamp(0.0, 1.0);
+        if edge <= 0.0 || x + widths[i] < LEFT - 62.0 {
             continue;
         }
         let light = p.motion.to(Key("season-tab", page.id, i as u64), if i == page.row { 1.0 } else { 0.56 }, FADE);
@@ -940,7 +950,7 @@ fn draw_season_tabs(p: &mut Painter, page: &SeasonsPage, live: bool, view: (f32,
             page.hits.borrow_mut().push((rect, seasons::Hit::Tab(i)));
         }
     }
-    hint_x
+    p.whole();
 }
 
 /// The card's tree for the test channel: positions and states only.

@@ -608,6 +608,14 @@ pub fn waiting(p: &mut Painter, cx: f32, cy: f32, radius: f32, color: Color) {
     }
 }
 
+/// The picture in `body` was chosen and is being started: a ring over it.
+pub fn starting(p: &mut Painter, body: [f32; 4]) {
+    let (cx, cy) = (body[0] + body[2] / 2.0, body[1] + body[3] / 2.0);
+    let a = appear(p, "starting", 0);
+    p.round_rect(cx - 44.0, cy - 44.0, 88.0, 88.0, 44.0, Color([0, 0, 0, (165.0 * a) as u8]));
+    waiting(p, cx, cy, 24.0, alpha(TEXT, a));
+}
+
 // ---------- The remote's colour keys ----------
 
 pub const KEY_W: f32 = 40.0;

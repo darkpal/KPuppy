@@ -828,7 +828,9 @@ impl App {
         };
         self.journal.log(ms(now), "play", if season.is_some() { "next episode" } else { "another version" });
         self.finish_player(old, now);
-        self.player = Some(Player::new(request, now, &self.store));
+        let mut player = Player::new(request, now, &self.store);
+        player.on_screen = true;
+        self.player = Some(player);
     }
 
     /// Closes every card, the seasons and the player (back to browsing).

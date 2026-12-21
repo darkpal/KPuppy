@@ -357,6 +357,9 @@ pub struct Player {
     pub playing: bool,
     pub buffering: bool,
     pub started: bool,
+    /// The player has taken the screen: its picture was there, or it goes on
+    /// from another episode. A stream asked for anew does not give it back.
+    pub on_screen: bool,
     pub ended: bool,
     paused_since: Option<f64>,
     pub video_info: Option<VideoInfo>,
@@ -448,6 +451,7 @@ impl Player {
             buffered: 0.0,
             playing: false,
             buffering: false,
+            on_screen: false,
             started: false,
             ended: false,
             paused_since: None,
@@ -859,6 +863,7 @@ impl Player {
             Event::Playing => {
                 if !self.started {
                     self.started = true;
+                    self.on_screen = true;
                     self.phase = Phase::Playing;
                     self.controls_at = now;
                     if std::mem::take(&mut self.resume_due) {
@@ -1129,7 +1134,7 @@ impl Player {
     /// The picture is there, or the message why it is not: until then the
     /// page the player was opened from stays.
     pub fn shows(&self) -> bool {
-        self.started || matches!(self.phase, Phase::Failed(_))
+        self.on_screen || matches!(self.phase, Phase::Failed(_))
     }
 
     /// The panels there is something to choose in, in the order of their

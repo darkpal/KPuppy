@@ -27,7 +27,9 @@ use crate::theme;
 
 const ITEM_H: f32 = 72.0;
 const ITEM_STEP: f32 = 86.0;
-const LIST_W: f32 = 900.0;
+/// The list's width, and beside a menu kept open; what a line does is told
+/// to the right of it.
+const LIST_W: (f32, f32) = (900.0, 700.0);
 /// A part's name above its lines.
 const PART_H: f32 = 54.0;
 const PART_GAP: f32 = 28.0;
@@ -419,28 +421,30 @@ impl SettingsPage {
             return;
         }
         let scroll = self.scroll.value(p.now).round();
+        let list_w = if view.0 < 1700.0 { LIST_W.1 } else { LIST_W.0 };
         let mut boxes = Vec::new();
+        p.under(top);
         for (c, rows) in self.columns().iter().enumerate() {
             let y = top + self.line_top(c, 0) - PART_H - scroll;
-            let shown = ((y - top + 40.0) / 40.0).clamp(0.0, 1.0);
             let name = tr(lang, if c == 0 { "clientSettings" } else { "localSettings" });
-            p.text_box(MEDIUM, 32.0, 40.0, theme::LEFT, y, name, alpha(theme::TEXT_BODY, shown), LIST_W);
+            p.text_box(MEDIUM, 32.0, 40.0, theme::LEFT, y, name, theme::TEXT_BODY, list_w);
             for (r, row) in rows.iter().enumerate() {
                 let y = top + self.line_top(c, r) - scroll;
-                let shown = ((y - top + 40.0) / 60.0).clamp(0.0, 1.0);
-                if shown <= 0.0 || y > view.1 {
+                if y + ITEM_H < top - 40.0 || y > view.1 {
                     continue;
                 }
                 let here = self.col == c && self.row == r;
-                let rect = [theme::LEFT, y, LIST_W, ITEM_H];
-                self.draw_line(p, *row, rect, here && has_focus && self.dropdown.is_none(), shown);
+                let rect = [theme::LEFT, y, list_w, ITEM_H];
+                self.draw_line(p, *row, rect, here && has_focus && self.dropdown.is_none(), 1.0);
                 boxes.push((c, r, rect));
             }
         }
+        p.whole();
         *self.boxes.borrow_mut() = boxes;
         // What the line in focus does.
         let row = self.focused();
-        let (x, w) = (1150.0, (view.0 - theme::RIGHT - 1150.0).min(660.0));
+        let x = theme::LEFT + list_w + 106.0;
+        let w = (view.0 - theme::RIGHT - x).min(660.0);
         if w > 300.0 {
             let id = look::name_of("about", self.col as u64, self.row as u64);
             let a = look::appear(p, "about", id);

@@ -114,14 +114,22 @@ pub fn draw(p: &mut Painter, pl: &Player, view: (f32, f32), ready: bool) {
     let to = |on: bool| if on && ready { 1.0 } else { 0.0 };
     // The title comes from above, the rest from below; a held seek leaves
     // only the bar and the time.
-    let top = p.motion.from(Key("player", 0, 0), 0.0, to((pl.controls || pause || prompt) && !seeking), LAYER);
-    let low =
-        p.motion.from(Key("player", 1, 0), 0.0, to((pl.controls || seeking) && !panel && !pause && !prompt), LAYER);
+    let titled = (pl.controls || pause || prompt || !pl.started) && !seeking;
+    let top = p.motion.from(Key("player", 0, 0), 0.0, to(titled), LAYER);
+    let below = (pl.controls || seeking) && pl.started && !panel && !pause && !prompt;
+    let low = p.motion.from(Key("player", 1, 0), 0.0, to(below), LAYER);
     let strip = p.motion.from(Key("player", 2, 0), 0.0, to(panel), LAYER);
     let quiet = p.motion.from(Key("player", 3, 0), 0.0, to(seeking), FADE).clamp(0.0, 1.0);
     let rest = p.motion.from(Key("player", 4, 0), 0.0, to(pause), LAYER);
     let ask = p.motion.from(Key("player", 5, 0), 0.0, to(prompt), LAYER);
 
+    // Another episode, or the same one in another quality or voice: until
+    // its picture is there the title's frame stands in for it, dark.
+    let waits = if pl.started { 0.0 } else { 1.0 };
+    let blank = p.motion.from(Key("player", 8, 0), waits, waits, FADE).clamp(0.0, 1.0);
+    if blank > 0.004 {
+        draw_waiting(p, pl, view, blank);
+    }
     if top > 0.004 {
         draw_top(p, pl, view, top);
     }
@@ -132,7 +140,7 @@ pub fn draw(p: &mut Painter, pl: &Player, view: (f32, f32), ready: bool) {
         look::shade(p, [0.0, from, view.0, view.1 - from], Color([0, 0, 0, 255]), &SHADE, under);
     }
     draw_cues(p, pl, view, low.max(strip).max(ask).clamp(0.0, 1.0), from);
-    if pl.buffering && !seeking {
+    if pl.buffering && pl.started && !seeking {
         let a = look::appear(p, "buffering", 0);
         look::waiting(p, view.0 / 2.0 + 1.0, view.1 / 2.0 + 2.0, 36.0, Color([0, 0, 0, (110.0 * a) as u8]));
         look::waiting(p, view.0 / 2.0, view.1 / 2.0, 36.0, alpha(WHITE, a));
@@ -169,6 +177,19 @@ fn episode_line(pl: &Player, lang: crate::i18n::Lang) -> Option<String> {
     let (s, e, title) = pl.episode_line.as_ref()?;
     let place = crate::i18n::episode_place(*s, *e, lang);
     Some(if title.trim().is_empty() { place } else { format!("{place}, {}", title.trim()) })
+}
+
+/// No picture yet: the title's frame, dark, and the ring over it.
+fn draw_waiting(p: &mut Painter, pl: &Player, view: (f32, f32), a: f32) {
+    p.rect(0.0, 0.0, view.0, view.1, alpha(theme::BG, a));
+    let (w, h) = (p.px(view.0), p.px(view.1));
+    if let Some(picture) = crate::stage::wide(&pl.poster, w as u32, h as u32)
+        && let Some((t, age)) = p.images.get(picture.key, 0, || picture.source.clone())
+    {
+        let shown = (age / 0.3).min(1.0) * a * 0.34;
+        p.gfx.image(&t, 0.0, 0.0, w, h, 0.0, (255.0 * shown) as u8);
+    }
+    look::waiting(p, view.0 / 2.0, view.1 / 2.0, 36.0, alpha(WHITE, a));
 }
 
 /// The title in the app's language; a channel's name as it is.

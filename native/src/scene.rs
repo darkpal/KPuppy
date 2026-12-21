@@ -55,7 +55,13 @@ pub fn draw(p: &mut Painter, app: &App, view: (f32, f32)) {
         if let Some(player) = app.player.as_ref().filter(|_| shows) {
             let ready = video > 0.8;
             p.live = ready;
+            if !player.on_screen {
+                // It failed before there was a picture: the message comes in
+                // as the page goes.
+                p.gfx.alpha = video;
+            }
             player_ui::draw(p, player, view, ready);
+            p.gfx.alpha = 1.0;
         }
     }
     p.live = true;
@@ -89,6 +95,9 @@ fn draw_pages(p: &mut Painter, app: &App, view: (f32, f32), live: bool) {
         }
         p.stage.origin = p.stage.origins.iter().find(|o| o.0 == c.serial).and_then(|o| o.1.clone());
     }
+    if new.is_some() {
+        p.stage.over = p.stage.origin.is_some() && !p.stage.wide_on;
+    }
     let mut back = match card {
         Some(card) => item_ui::backdrop(p, card, card.expanded || episodes.is_some(), view),
         None => browse_ui::backdrop(p, b),
@@ -106,11 +115,18 @@ fn draw_pages(p: &mut Painter, app: &App, view: (f32, f32), live: bool) {
     if !hidden {
         stage::draw_tint(p, back.tint, back.tint_strength);
     }
-    stage::draw_wide(p, back.wide, back.place);
-
+    // The home screen's frame grows behind its posters; one that grows out
+    // of a poster goes over the page.
+    let over = p.stage.over && card.is_some() && cover < DONE;
+    if !over {
+        stage::draw_wide(p, back.wide.clone(), back.place);
+    }
     if cover < DONE {
         p.live = live && card.is_none();
         browse_ui::draw(p, b, cover.max(0.0));
+    }
+    if over {
+        stage::draw_wide(p, back.wide, back.place);
     }
 
     // Cards that lie under another one, or were closed, go out.

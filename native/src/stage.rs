@@ -120,7 +120,9 @@ pub struct Stage {
     /// The same of every card in the stack.
     pub origins: Vec<(u64, Option<Poster>)>,
     /// The wide picture was wanted in the frame before.
-    wide_on: bool,
+    pub wide_on: bool,
+    /// It comes in over the page it was opened from, not behind it.
+    pub over: bool,
     /// It grows out of the poster in `origin`, drawn under it meanwhile.
     grows: bool,
     /// The series and the season whose episodes were drawn last: another
@@ -228,7 +230,8 @@ pub fn draw_wide(p: &mut Painter, picture: Option<Picture>, place: Place) {
     let hidden = p.motion.peek(part(5)).is_none_or(|a| a < 0.01);
     let ready = !layers.is_empty();
     let wanted = place.alpha > 0.0;
-    let first = wanted && !std::mem::replace(&mut p.stage.wide_on, wanted);
+    let was_wanted = std::mem::replace(&mut p.stage.wide_on, wanted);
+    let first = wanted && !was_wanted;
     if let Some([x, y, w, h]) = place.rect.filter(|_| hidden && first) {
         // It was not there: it grows out of the poster it belongs to, or
         // comes in at its place a little larger.
@@ -275,8 +278,9 @@ pub fn draw_wide(p: &mut Painter, picture: Option<Picture>, place: Place) {
 fn draw_growing(p: &mut Painter, at: [f32; 4], place: Place) {
     let (Some(o), Some(to)) = (p.stage.origin.clone(), place.rect) else { return };
     let way = ((at[2] - o.rect[2]) / (to[2] - o.rect[2]).max(1.0)).clamp(0.0, 1.0);
-    let a = 1.0 - way * 1.8;
-    if a <= 0.0 || place.alpha <= 0.0 {
+    // Opaque over the page it leaves, then it dissolves into the frame.
+    let a = (1.0 - (way - 0.35) / 0.65).min(1.0);
+    if a <= 0.01 || place.alpha <= 0.0 {
         p.stage.grows = false;
         return;
     }

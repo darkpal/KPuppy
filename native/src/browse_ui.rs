@@ -947,10 +947,11 @@ pub(crate) fn draw_menu(p: &mut Painter, b: &Browse, rail: f32) {
         p.gfx.gradient_x(w * 0.78, 0.0, w * 0.22, h, k(0.72), k(0.34));
         p.gfx.rect(w, 0.0, p.gfx.size().0 - w, h, k(0.34));
     } else if b.pinned {
-        p.rect(0.0, 0.0, MENU_W_OPEN - 30.0, view_h, Color([6, 8, 14, 150]));
+        p.rect(0.0, 0.0, MENU_W_OPEN - 30.0, view_h, alpha(Color([6, 8, 14, 150]), rail));
     }
     let spread = if b.pinned { 1.0 } else { v };
-    let names = if b.pinned { 1.0 } else { ((m - 0.25) / 0.75).max(0.0) };
+    let opened = ((m - 0.25) / 0.75).max(0.0);
+    let names = if b.pinned { opened.max(rail) } else { opened };
     let shown = names.max(rail);
     if shown < 0.004 {
         return;

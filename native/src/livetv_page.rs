@@ -212,6 +212,9 @@ impl LiveTvPage {
             let ty = y + h + 12.0 + 5.0 * held;
             p.text_centred(MEDIUM, 26.0, 34.0, x + w / 2.0, ty, name, alpha(theme::TEXT, a));
         }
+        if focused && p.starting {
+            look::starting(p, body);
+        }
         if focused {
             look::focus_card(p, id, body, 12.0);
         }
