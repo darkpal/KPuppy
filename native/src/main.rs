@@ -50,6 +50,8 @@ mod seasons;
 mod session;
 mod settings;
 mod settings_page;
+#[cfg(feature = "test-channel")]
+mod showcase;
 mod stats;
 mod store;
 mod subtitles;
@@ -541,6 +543,13 @@ fn main() {
     // Test builds: the made-up KinoPub for this launch, with its own folder.
     #[cfg(feature = "test-channel")]
     let fake = test_build::fake_kinopub(&mut app, &mut net_dir);
+    // Pictures of the interface: no banner, no frame-rate line, a fixed clock.
+    #[cfg(feature = "test-channel")]
+    let showcase = fake.as_ref().and_then(|f| f.showcase.as_ref());
+    #[cfg(feature = "test-channel")]
+    if showcase.is_some() {
+        app.hud = false;
+    }
     let (lang, lang_source) = locale::initial(net_dir.as_deref());
     app.set_language(lang, 0.0);
     app.journal.log(uptime_ms(), "info", &format!("interface language {} ({lang_source})", lang.code()));
@@ -894,7 +903,7 @@ fn main() {
                 fake.as_deref(),
                 now,
             ));
-            view.test_banner = Some(test_build::banner(&control, fake.is_some()));
+            view.test_banner = showcase.is_none().then(|| test_build::banner(&control, fake.is_some()));
         }
         if app.report_requested {
             app.report_requested = false;
@@ -955,13 +964,16 @@ fn main() {
             let mut screen = ui::Screen { gfx: &mut gfx, text: &mut text, s: scale, width: draw_w as f32 };
             ui::draw_video_probe(&mut screen, lines);
         } else if matches!(app.top(), Screen::Browse | Screen::Auth | Screen::Item | Screen::Seasons | Screen::Player) {
+            let unix = probe::unix_now() as i64;
+            #[cfg(feature = "test-channel")]
+            let unix = showcase.map_or(unix, |s| s.clock(unix));
             let mut painter = browse_ui::Painter {
                 gfx: &mut gfx,
                 text: &mut text,
                 images: &mut images,
                 s: scale,
                 now,
-                unix: probe::unix_now() as i64,
+                unix,
                 lang: app.lang,
                 clips: Vec::new(),
                 top_inset: if view.test_banner.is_some() { 30.0 } else { 0.0 },
@@ -969,6 +981,10 @@ fn main() {
             match (app.top(), &app.auth) {
                 (Screen::Auth, Some(auth)) => browse_ui::draw_auth(&mut painter, auth, base),
                 (Screen::Item | Screen::Seasons | Screen::Player, _) => {
+                    #[cfg(feature = "test-channel")]
+                    if let Some(player) = app.player.as_ref().filter(|_| showcase.is_some() && player_shows) {
+                        player_ui::draw_still(&mut painter, player, base);
+                    }
                     draw_pages(&mut painter, &app, base);
                 }
                 _ => browse_ui::draw(&mut painter, &app.browse),

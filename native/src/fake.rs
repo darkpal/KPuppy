@@ -10,6 +10,9 @@
 //! and the device's settings live in memory, and `state()` reports them for
 //! the scenarios.
 //!
+//! With KPUPPY_SHOWCASE=<folder> the titles come from that folder
+//! (showcase.rs), for pictures of the interface.
+//!
 //! It is switched on for one launch by the control channel (`FAKE next`)
 //! or by `KPUPPY_FAKE=1`; the app then keeps its session, home screen and
 //! playback file in a separate folder.
@@ -21,6 +24,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::net::{Body, NetError, Request, Response, Transport};
+use crate::showcase::Showcase;
 
 /// Reserved, so nothing that slips past the fake can reach a real server.
 pub const BASE: &str = "https://kinopub.fake.invalid";
@@ -122,6 +126,8 @@ struct Title {
     year: u32,
     poster: String,
     quality: u32,
+    /// The showcase's own data for this title, else null.
+    info: Value,
 }
 
 #[derive(Default)]
@@ -146,6 +152,7 @@ struct State {
 
 pub struct Fake {
     titles: Vec<Title>,
+    pub showcase: Option<Showcase>,
     state: Mutex<State>,
     /// FAKE slow:<ms>: every answer waits this long (on the network thread).
     pub delay_ms: std::sync::atomic::AtomicU64,
@@ -229,6 +236,7 @@ impl Fake {
                     year: (*year + (i as u32 * 13) % 60).min(2026),
                     poster: if embedded { format!("{BASE}/posters/{poster}.jpg") } else { String::new() },
                     quality: [2160, 1080, 1080, 720][i % 4],
+                    info: Value::Null,
                 });
                 id += 1;
             }
@@ -245,7 +253,69 @@ impl Fake {
         for (i, t) in titles.iter().filter(|t| is_series(t.kind)).take(22).enumerate() {
             state.history.insert(i * 2 % (state.history.len() + 1), (t.id, 1 + i as u32 % 2, 1 + i as u32 % 4));
         }
-        Fake { titles, state: Mutex::new(state), delay_ms: Default::default() }
+        let mut fake = Fake { titles, showcase: None, state: Mutex::new(state), delay_ms: Default::default() };
+        if let Some(showcase) = Showcase::from_env() {
+            fake.show(showcase);
+        }
+        fake
+    }
+
+    /// The showcase's titles, positions, folders and history take the place
+    /// of the made-up ones.
+    fn show(&mut self, showcase: Showcase) {
+        let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
+        let kind_of = |k: &str| TYPES.iter().map(|(n, _)| *n).find(|n| *n == k).unwrap_or("movie");
+        self.titles = showcase.data["titles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| Title {
+                id: t["id"].as_u64().unwrap_or(0),
+                kind: kind_of(t["kind"].as_str().unwrap_or("")),
+                title: text(&t["title"]),
+                year: t["year"].as_u64().unwrap_or(0) as u32,
+                poster: format!("{BASE}/posters/{}.jpg", text(&t["slug"])),
+                quality: t["quality"].as_u64().unwrap_or(0) as u32,
+                info: t.clone(),
+            })
+            .collect();
+        let s = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
+        s.history = showcase.data["lists"]["history"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|h| {
+                let n = |i: usize| h[i].as_u64().unwrap_or(0);
+                (n(0), n(1) as u32, n(2) as u32)
+            })
+            .collect();
+        for t in &self.titles {
+            if let Some(time) = t.info["seen"].as_u64() {
+                s.progress.insert((t.id, 0, 1), (time as u32, 0));
+            }
+            for (si, season) in t.info["seasons"].as_array().into_iter().flatten().enumerate() {
+                for (ei, e) in season.as_array().into_iter().flatten().enumerate() {
+                    if let Some(time) = e["seen"].as_u64() {
+                        let status = i32::from(e["done"].as_bool() == Some(true));
+                        s.progress.insert((t.id, si as u32 + 1, ei as u32 + 1), (time as u32, status));
+                    }
+                }
+            }
+        }
+        for (i, f) in showcase.data["folders"].as_array().into_iter().flatten().enumerate() {
+            let id = i as u64 + 1;
+            s.folder_names.insert(id, text(&f["title"]));
+            s.folders.insert(id, f["items"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect());
+        }
+        self.showcase = Some(showcase);
+    }
+
+    /// The titles of a named list of the showcase; without one, all of `kind`.
+    fn listed(&self, name: &str, kind: &str) -> Vec<&Title> {
+        match self.showcase.as_ref().and_then(|s| s.list(name)) {
+            Some(ids) => ids.iter().filter_map(|id| self.title(*id)).collect(),
+            None => self.of_kind(kind),
+        }
     }
 
     fn title(&self, id: u64) -> Option<&Title> {
@@ -253,6 +323,15 @@ impl Fake {
     }
 
     fn card(&self, t: &Title) -> Value {
+        if !t.info.is_null() {
+            let wide = t.info["wide"].as_str().map(|w| format!("{BASE}/files/{w}")).unwrap_or_default();
+            return json!({
+                "id": t.id, "title": t.title, "type": t.kind, "year": t.year,
+                "posters": {"small": "", "medium": t.poster, "big": t.poster, "wide": wide},
+                "imdb_rating": t.info["imdb"], "kinopoisk_rating": t.info["kp"],
+                "rating_percentage": t.info["like"], "quality": t.quality,
+            });
+        }
         json!({
             "id": t.id, "title": t.title, "type": t.kind, "year": t.year,
             "posters": {"small": "", "medium": t.poster, "big": t.poster, "wide": t.poster},
@@ -277,11 +356,22 @@ impl Fake {
     fn video(&self, s: &State, id: u64, season: u32, number: u32, title: &str, links: bool) -> Value {
         let media = id * 100 + season as u64 * 10 + number as u64;
         let (time, status) = s.progress.get(&(id, season, number)).copied().unwrap_or((0, -1));
+        let info = self.title(id).map_or(&Value::Null, |t| &t.info);
         // Films play Big Buck Bunny in three qualities (classic hls, one
         // voice); series with an even id play Apple's stream with two voices
         // (hls4), the others Big Buck Bunny.
         let two_voices = self.title(id).is_some_and(|t| is_series(t.kind)) && id.is_multiple_of(2);
-        let files: Vec<Value> = if two_voices {
+        let files: Vec<Value> = if !info.is_null() {
+            let best = self.title(id).map_or(0, |t| t.quality);
+            [2160, 1080, 720, 480]
+                .iter()
+                .filter(|q| **q <= best)
+                .map(|q| {
+                    let url = format!("{MUX}/x36xhzz.m3u8#{}", info["minutes"].as_u64().unwrap_or(10) * 60);
+                    json!({"quality": format!("{q}p"), "url": {"hls4": url, "hls": url, "http": url}})
+                })
+                .collect()
+        } else if two_voices {
             vec![json!({"quality": "1080p", "url": {"hls4": BIPBOP, "hls2": BIPBOP}})]
         } else {
             MUX_FILES
@@ -292,15 +382,35 @@ impl Fake {
                 })
                 .collect()
         };
+        let episode = &info["seasons"][season.saturating_sub(1) as usize][number.saturating_sub(1) as usize];
+        let title = episode["title"].as_str().unwrap_or(title);
+        let thumbnail = episode["thumb"].as_str().map(|n| format!("{BASE}/files/{n}")).unwrap_or_default();
         let dub = json!({"id": 1, "index": 1, "codec": "aac", "channels": 2, "lang": "rus", "type": {"id": 1, "title": "Дубляж"}, "author": {"id": 5, "title": "Студия"}});
         let original = json!({"id": 2, "index": 2, "codec": "aac", "channels": 2, "lang": "eng", "type": {"id": 3, "title": "Оригинал"}, "author": null});
-        let audios = if two_voices { json!([dub, original]) } else { json!([original]) };
+        let audios = match info["voices"].as_array() {
+            Some(voices) => voices
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let author = if v[1].is_string() { json!({"id": i + 10, "title": v[1]}) } else { Value::Null };
+                    json!({"id": i + 1, "index": i + 1, "codec": v[4], "channels": v[3], "lang": v[2],
+                        "type": {"id": i + 1, "title": v[0]}, "author": author})
+                })
+                .collect(),
+            None if two_voices => json!([dub, original]),
+            None => json!([original]),
+        };
+        let seconds = match info["minutes"].as_u64() {
+            Some(m) => m as u32 * 60,
+            None if two_voices => BIPBOP_SECONDS,
+            None => MUX_SECONDS,
+        };
         // Like nolinks=1: the qualities without their addresses.
         let files: Vec<Value> =
             if links { files } else { files.iter().map(|f| json!({"quality": f["quality"], "url": {}})).collect() };
         json!({
             "id": media, "number": number, "title": title,
-            "thumbnail": "", "duration": if two_voices { BIPBOP_SECONDS } else { MUX_SECONDS },
+            "thumbnail": thumbnail, "duration": seconds,
             "watched": if status == 1 { 1 } else { 0 },
             "watching": {"status": status, "time": time},
             "audios": audios,
@@ -327,11 +437,32 @@ impl Fake {
             json!([{"id": 2, "title": "Драма", "type": "movie"}, {"id": 4, "title": "Фантастика", "type": "movie"}]);
         item["duration"] = json!({"average": if is_series(t.kind) { 2700 } else { 5400 }, "total": 54000});
         item["finished"] = json!(t.id % 2);
+        let info = &t.info;
+        if !info.is_null() {
+            let named = |v: &Value| -> Value {
+                let names = v.as_array().into_iter().flatten().enumerate();
+                names.map(|(i, n)| json!({"id": i + 1, "title": n, "type": "movie"})).collect()
+            };
+            item["plot"] = info["plot"].clone();
+            item["director"] = info["director"].clone();
+            item["cast"] = info["cast"].clone();
+            item["countries"] = named(&info["countries"]);
+            item["genres"] = named(&info["genres"]);
+            let minutes = info["minutes"].as_u64().unwrap_or(90);
+            item["duration"] = json!({"average": minutes * 60, "total": minutes * 60});
+            item["finished"] = json!(u8::from(info["finished"].as_bool() == Some(true)));
+        }
         if t.id.is_multiple_of(2) {
             item["trailer"] = json!({"id": 1, "url": format!("{MUX}/{}", MUX_FILES[1].1)});
         }
         if is_series(t.kind) {
-            let seasons: Vec<Value> = shape(t.id)
+            let own: Vec<u32> = info["seasons"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|s| s.as_array().map_or(0, Vec::len) as u32)
+                .collect();
+            let seasons: Vec<Value> = if own.is_empty() { shape(t.id) } else { own }
                 .iter()
                 .enumerate()
                 .map(|(si, &n)| {
@@ -344,7 +475,7 @@ impl Fake {
             item["seasons"] = Value::Array(seasons);
         } else {
             let mut videos = vec![self.video(s, t.id, 0, 1, "", false)];
-            if t.id.is_multiple_of(5) {
+            if t.id.is_multiple_of(5) && info.is_null() {
                 videos.push(self.video(s, t.id, 0, 2, "Режиссёрская версия", false));
             }
             item["videos"] = Value::Array(videos);
@@ -397,25 +528,38 @@ impl Fake {
     }
 
     fn get(&self, path: &str, url: &str) -> Result<Response, NetError> {
+        if self.showcase.as_ref().is_some_and(|s| s.fail.as_deref() == Some(path)) {
+            return response(502, b"<html>502 Bad Gateway</html>".to_vec());
+        }
         let q = query(url);
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let num = |k: &str| q.get(k).and_then(|v| v.parse::<u64>().ok());
         match path {
             "/v1/items" => {
                 let kind = q.get("type").map_or("movie", String::as_str).to_owned();
-                let items: Vec<Value> = self.of_kind(&kind).into_iter().map(|t| self.card(t)).collect();
+                let list = match q.get("sort").map(String::as_str) {
+                    Some("views-" | "watchers-") => "popular",
+                    _ => "all",
+                };
+                let titles = self.listed(&format!("{list}/{kind}"), &kind);
+                let items: Vec<Value> = titles.into_iter().map(|t| self.card(t)).collect();
                 json_response(self.page(items, &q))
             }
             "/v1/items/fresh" | "/v1/items/hot" | "/v1/items/popular" => {
                 let kind = q.get("type").map_or("movie", String::as_str).to_owned();
-                let items: Vec<Value> = self.of_kind(&kind).into_iter().rev().map(|t| self.card(t)).collect();
+                let mut titles = self.listed(&format!("fresh/{kind}"), &kind);
+                if self.showcase.is_none() {
+                    titles.reverse();
+                }
+                let items: Vec<Value> = titles.into_iter().map(|t| self.card(t)).collect();
                 json_response(self.page(items, &q))
             }
             "/v1/items/similar" => {
                 let id = num("id").unwrap_or(0);
                 let kind = self.title(id).map_or("movie", |t| t.kind);
+                let titles = self.listed("similar", kind);
                 let items: Vec<Value> =
-                    self.of_kind(kind).into_iter().filter(|t| t.id != id).take(10).map(|t| self.card(t)).collect();
+                    titles.into_iter().filter(|t| t.id != id).take(10).map(|t| self.card(t)).collect();
                 json_response(json!({"items": items}))
             }
             "/v1/items/media-links" => {
@@ -426,19 +570,28 @@ impl Fake {
                 json_response(json!({"id": num("mid"), "files": v["files"], "subtitles": v["subtitles"]}))
             }
             "/v1/watching/movies" => {
-                let items: Vec<Value> =
-                    self.of_kind("movie").into_iter().skip(2).take(4).map(|t| self.card(t)).collect();
+                let items: Vec<Value> = match &self.showcase {
+                    Some(_) => self.listed("watching/movie", "movie").into_iter().map(|t| self.card(t)).collect(),
+                    None => self.of_kind("movie").into_iter().skip(2).take(4).map(|t| self.card(t)).collect(),
+                };
                 json_response(json!({"items": items}))
             }
             "/v1/watching/serials" => {
                 let mut items: Vec<Value> = Vec::new();
                 for t in self
-                    .of_kind("serial")
+                    .listed("watching/serial", "serial")
                     .into_iter()
-                    .take(3)
+                    .take(if self.showcase.is_some() { 20 } else { 3 })
                     .chain(self.titles.iter().filter(|t| s.watchlist.contains(&t.id)))
                 {
-                    let total: u32 = shape(t.id).iter().sum();
+                    let own: usize = t.info["seasons"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_array)
+                        .map(Vec::len)
+                        .sum();
+                    let total: u32 = if own > 0 { own as u32 } else { shape(t.id).iter().sum() };
                     let watched =
                         s.progress.iter().filter(|((id, _, _), (_, st))| *id == t.id && *st == 1).count() as u32;
                     let mut c = self.card(t);
@@ -458,7 +611,10 @@ impl Fake {
             "/v1/watching/marktime" => {
                 let (id, time) = (num("id").unwrap_or(0), num("time").unwrap_or(0) as u32);
                 let (video, season) = (num("video").unwrap_or(1) as u32, num("season").unwrap_or(0) as u32);
-                let length = if is_series(self.title(id).map_or("", |t| t.kind)) && id.is_multiple_of(2) {
+                let minutes = self.title(id).and_then(|t| t.info["minutes"].as_u64());
+                let length = if let Some(m) = minutes {
+                    m as u32 * 60
+                } else if is_series(self.title(id).map_or("", |t| t.kind)) && id.is_multiple_of(2) {
                     BIPBOP_SECONDS
                 } else {
                     MUX_SECONDS
@@ -478,6 +634,12 @@ impl Fake {
                 s.toggles += 1;
                 json_response(json!({"status": 200}))
             }
+            "/v1/genres" if self.showcase.as_ref().is_some_and(|s| s.data["genres"].is_array()) => {
+                let own = self.showcase.as_ref().and_then(|s| s.data["genres"].as_array()).cloned().unwrap_or_default();
+                let items: Vec<Value> =
+                    own.iter().enumerate().map(|(i, g)| json!({"id": i + 1, "title": g, "type": "movie"})).collect();
+                json_response(json!({"items": items}))
+            }
             "/v1/genres" => json_response(json!({"items": [
                 {"id": 2, "title": "Драма", "type": "movie"}, {"id": 4, "title": "Фантастика", "type": "movie"},
                 {"id": 3, "title": "Комедия", "type": "movie"},
@@ -486,7 +648,7 @@ impl Fake {
                 json_response(json!({"items": [{"id": 1, "title": "США"}, {"id": 2, "title": "Франция"}]}))
             }
             "/v1/user" => json_response(
-                json!({"user": {"username": "fake", "avatar": "", "subscription": {"active": true, "end_time": 1798761600, "days": 99}}}),
+                json!({"user": {"username": if self.showcase.is_some() { "kpuppy" } else { "fake" }, "avatar": "", "subscription": {"active": true, "end_time": 1798761600, "days": 99}}}),
             ),
             "/v1/bookmarks" => {
                 let items: Vec<Value> = s
@@ -511,8 +673,12 @@ impl Fake {
                     .iter()
                     .filter_map(|&(id, season, episode)| {
                         let t = self.title(id)?;
+                        let own =
+                            &t.info["seasons"][season.saturating_sub(1) as usize][episode.saturating_sub(1) as usize];
                         let media = if is_series(t.kind) {
-                            json!({"snumber": season, "number": episode, "title": format!("Серия номер {episode}"), "thumbnail": t.poster})
+                            let title = own["title"].as_str().map_or(format!("Серия номер {episode}"), str::to_owned);
+                            let thumb = own["thumb"].as_str().map_or(t.poster.clone(), |n| format!("{BASE}/files/{n}"));
+                            json!({"snumber": season, "number": episode, "title": title, "thumbnail": thumb})
                         } else {
                             json!({"number": 1, "title": ""})
                         };
@@ -532,12 +698,21 @@ impl Fake {
                 let field = q.get("field").map(String::as_str);
                 let kind = q.get("type").map(String::as_str);
                 let perpage = q.get("perpage").and_then(|p| p.parse().ok()).unwrap_or(20usize);
+                if let Some(ids) = self.showcase.as_ref().and_then(|s| s.data["search"][&words].as_array()) {
+                    let found = ids.iter().filter_map(Value::as_u64).filter_map(|id| self.title(id));
+                    let items: Vec<Value> = found.map(|t| self.card(t)).collect();
+                    return json_response(json!({"items": items}));
+                }
                 // A person plays in every third title; titles match their words.
                 let items: Vec<Value> = self
                     .titles
                     .iter()
                     .filter(|t| kind.is_none_or(|k| t.kind == k))
                     .filter(|t| match field {
+                        Some("actor") | Some("director") if !t.info.is_null() => {
+                            let people = format!("{}, {}", t.info["cast"], t.info["director"]).to_lowercase();
+                            people.contains(&words)
+                        }
                         Some("actor") | Some("director") => t.id.is_multiple_of(3),
                         _ => t.title.to_lowercase().contains(&words),
                     })
@@ -547,6 +722,12 @@ impl Fake {
                 json_response(json!({"items": items}))
             }
             "/v1/collections" => {
+                if let Some(own) = self.showcase.as_ref().and_then(|s| s.data["collections"].as_array()) {
+                    let items = own.iter().enumerate();
+                    let items =
+                        items.map(|(i, c)| json!({"id": i + 1, "title": c["title"], "count": c["count"]})).collect();
+                    return json_response(self.page(items, &q));
+                }
                 let names =
                     ["Космос", "Монстры", "Классика", "Чёрно-белое", "Приключения", "Ужасы", "Роботы", "Острова"];
                 let items: Vec<Value> = (1..=46u64)
@@ -559,6 +740,12 @@ impl Fake {
             }
             "/v1/collections/view" => {
                 let id = num("id").unwrap_or(0);
+                if let Some(s) = &self.showcase {
+                    let own = &s.data["collections"][id.saturating_sub(1) as usize]["items"];
+                    let ids = own.as_array().into_iter().flatten().filter_map(Value::as_u64);
+                    let items: Vec<Value> = ids.filter_map(|i| self.title(i)).map(|t| self.card(t)).collect();
+                    return json_response(json!({"items": items}));
+                }
                 let items: Vec<Value> = self
                     .titles
                     .iter()
@@ -569,6 +756,13 @@ impl Fake {
                 json_response(json!({"items": items}))
             }
             "/v1/tv" => {
+                if let Some(own) = self.showcase.as_ref().and_then(|s| s.data["channels"].as_array()) {
+                    let items = own.iter().enumerate().map(|(i, c)| {
+                        let logo = c["logo"].as_str().map(|l| format!("{BASE}/files/{l}")).unwrap_or_default();
+                        json!({"id": i + 1, "title": c["title"], "stream": LIVE, "logos": {"s": logo}})
+                    });
+                    return json_response(json!({"channels": items.collect::<Vec<_>>()}));
+                }
                 let items: Vec<Value> = CHANNELS
                     .iter()
                     .enumerate()
@@ -622,6 +816,10 @@ impl Fake {
                     None => response(404, Vec::new()),
                 }
             }
+            p if p.starts_with("/files/") => match self.showcase.as_ref().and_then(|s| s.file(&p[7..])) {
+                Some(bytes) => response(200, bytes),
+                None => response(404, Vec::new()),
+            },
             p if p.starts_with("/subs/") => response(200, Self::subtitles(p)),
             _ => response(404, b"{}".to_vec()),
         }

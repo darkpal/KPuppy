@@ -80,6 +80,20 @@ pub fn bar_share(x: f32, view: (f32, f32)) -> f64 {
     ((x - bx) / bw).clamp(0.0, 1.0) as f64
 }
 
+/// Pictures of the interface off the TV: the title's wide frame stands in
+/// for the video.
+#[cfg(feature = "test-channel")]
+pub fn draw_still(p: &mut Painter, pl: &Player, view: (f32, f32)) {
+    if pl.poster.is_empty() {
+        return;
+    }
+    let (w, h) = (p.px(view.0), p.px(view.1));
+    let key = ImageKey { id: url_hash(&pl.poster) | (1 << 62), width: w as u32, height: h as u32 };
+    if let Some((t, _)) = p.images.get(key, 0, || Source::Url(pl.poster.clone())) {
+        p.gfx.image(&t, 0.0, 0.0, w, h, 0.0, 255);
+    }
+}
+
 /// Draws the player. `unix` gives the clock and the end time.
 pub fn draw(p: &mut Painter, pl: &Player, view: (f32, f32)) {
     HITS.with(|h| h.borrow_mut().clear());
