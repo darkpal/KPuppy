@@ -145,9 +145,12 @@ ares-install --device <tv> com.kpuppy.native_<version>_arm.ipk
 ares-launch --device <tv> com.kpuppy.native
 ```
 
-webOS Dev Manager can install the same file. The test build has the same
-app id, so installing it replaces the release build and the other way round;
-the launcher shows it as "KPuppy Native TEST".
+webOS Dev Manager can install the same file. On the owner's TV with
+Homebrew Channel's SSH server `ares-install` fails right after the upload;
+`scenarios/install-on-tv.sh` installs over root SSH instead (see "Access to
+the TV"). The test build has the same app id, so installing it replaces the
+release build and the other way round; the launcher shows it as
+"KPuppy Native TEST".
 
 ## Pre-releases
 
@@ -227,20 +230,25 @@ control channel: `kpuppy_control.py` (client), `tv.py` (the TV commands
 below, limited in code to what section 9 of the specification allows) and
 `smoke.py`, the stage 0 scenario:
 
-1. pairs, checks it is a test build, reads the player state;
+1. pairs, checks it is a test build, reads the player state, and waits until
+   the app has measured how often frames are presented;
 2. opens diagnostics and the probe screen by name;
 3. opens diagnostics with the key combination, opens the report, turns its
    pages, goes back with Back, taking a snapshot of each screen;
 4. opens and closes diagnostics ten times with keys and checks that no frame
-   was slower than 1.5 refresh intervals and memory grew by at most 1 MiB;
+   was slower than 1.5 presentation intervals and memory grew by at most
+   1 MiB;
 5. checks it ends on the probe screen and that Back twice closes the app.
 
 ```bash
 # against a desktop test build (code file in the SDL pref path)
 python3 scenarios/smoke.py --code-file ~/.local/share/KPuppy/native/control-code
 
-# against the TV (code from the screen, or --tv-ssh root@<tv> --code-path <file>)
-python3 scenarios/smoke.py --host <tv address> --code <code> --out scenario-out
+# against the TV, reading the code over root SSH
+python3 scenarios/smoke.py --host <tv address> --tv-ssh root@<tv address> \
+    --tv-key native/.tv-access/id_ed25519 \
+    --code-path /media/developer/apps/usr/palm/applications/com.kpuppy.native/control-code \
+    --out scenario-out
 ```
 
 It prints each check, writes snapshots and `summary.json` to `--out`, and
@@ -250,29 +258,63 @@ app.
 
 ## Access to the TV
 
-Not verified yet: the first connection waits for the owner's consent to the
-exact commands (native/SPEC.md, section 9); which of them work on the
-owner's model is then recorded here. The commands run on a computer in the
-same network as the TV: the owner's Mac, or the Linux VM of the Claude
-desktop app on it, with an SSH key made for this purpose (kept in
-`native/.tv-access/`, ignored by git) whose public half the owner adds to
-the TV's root account.
+Verified on the owner's TV, an LG OLED55GX3LA with webOS 5.4.1, rooted with
+Homebrew Channel, with the owner's consent to these commands (native/SPEC.md,
+section 9). They run on a computer in the same network: here the Linux VM of
+the Claude desktop app on the owner's Mac, with an SSH key made for this
+purpose (kept in `native/.tv-access/`, ignored by git) whose public half is
+in the TV's `/home/root/.ssh/authorized_keys`.
 
-| Purpose | Command (planned) | Fallback over root SSH |
+| Purpose | Command | On the TV |
 | --- | --- | --- |
-| install | `ares-install com.kpuppy.native_<version>_arm.ipk` | `scp` the IPK to `/tmp`, `luna-send-pub -n 1 luna://com.webos.appInstallService/dev/install '{"id":"com.kpuppy.native","ipkUrl":"/tmp/<ipk>","subscribe":true}'`, then delete the copy |
-| start | `ares-launch com.kpuppy.native` | `luna-send-pub -n 1 luna://com.webos.applicationManager/launch '{"id":"com.kpuppy.native"}'` |
-| stop | `ares-launch --close com.kpuppy.native` | `luna-send-pub -n 1 luna://com.webos.applicationManager/closeByAppId '{"id":"com.kpuppy.native"}'` |
-| remove | `ares-install --remove com.kpuppy.native` | `luna-send-pub -n 1 luna://com.webos.appInstallService/dev/remove '{"id":"com.kpuppy.native"}'` |
-| installed apps (read) | `ares-install --list` | — |
-| pairing code, journal, report (read) | `ssh root@<tv> cat <app data folder>/{control-code,journal.log,journal.prev.log,session,last-report.json}` | — |
-| memory and load (read) | `ssh root@<tv> cat /proc/meminfo`, `ssh root@<tv> cat /proc/loadavg` | — |
-| screen contents | `SNAPSHOT` over the control channel (port 5787) | — |
+| install | `TV=<address> KEY=<key> scenarios/install-on-tv.sh <ipk>`: `scp` to `/media/developer/temp`, `luna-send-pub … appInstallService/dev/install`, delete the copy | works |
+| install with ares | `ares-install <ipk>` | fails: "Unable to exec" right after the upload |
+| start / stop | `luna-send -n 1 luna://com.webos.applicationManager/launch '{"id":"com.kpuppy.native"}' </dev/null`, the same with `closeByAppId` | works |
+| remove | `luna-send -n 1 luna://com.webos.appInstallService/dev/remove '{"id":"com.kpuppy.native"}' </dev/null` | not tried yet |
+| pairing code, journal, report (read) | `ssh root@<tv> cat <app folder>/{control-code,journal.log,journal.prev.log,session,last-report.json}` | works |
+| memory and load (read) | `ssh root@<tv> cat /proc/meminfo`, `ssh root@<tv> cat /proc/loadavg` | works |
+| screen contents | `SNAPSHOT` over the control channel (port 5787) | works; one frame takes about 250 ms |
 
-The app's data folder is shown on the diagnostics screen ("Журнал: …") and
-returned by `INFO`. Nothing else runs on the TV: no system files or
-settings, no other apps or their data, no reboots, no packages or
-services, nothing about root access or the firmware.
+`scenarios/tv.py` wraps exactly these. Things learned on the way:
+
+- In a non-interactive SSH session `luna-send` exits without a reply unless
+  its stdin is `/dev/null`.
+- The app runs in a jail as an unprivileged user (uid 6551) and its data
+  folder is its own install folder,
+  `/media/developer/apps/usr/palm/applications/com.kpuppy.native/` (the SDL
+  pref path and `$HOME` both point there). The journal survived reinstalling
+  the same version.
+- Homebrew Channel's SSH server kept accepting passwords after a key was
+  added and the TV restarted.
+- Nothing else runs on the TV: no system files or settings, no other apps or
+  their data, no reboots, no packages or services, nothing about root access
+  or the firmware.
+
+## What the TV showed
+
+Facts the probe and the scenarios found on the OLED55GX3LA (webOS 5.4.1):
+
+- **System.** Kernel 4.4 aarch64 with a 32-bit userland (glibc 2.28),
+  4 × Cortex-A55 (NEON and VFPv4 in AT_HWCAP; the kernel does not set the
+  VFPD32 bit, which NEON implies), 2.6 GB RAM, about 0.7–0.8 GB available.
+  SDL 2.0.10 with the Wayland driver and LG's extensions, Mali-G51 with
+  OpenGL ES 3.2, a 1920×1080 GUI plane on a 3840×2160 panel.
+- **Key events.** LG's SDL adds an `inputSource` field to
+  `SDL_KeyboardEvent` (also in the sysroot's `SDL_events.h`), so key data
+  sits 4 bytes later than upstream; `sdl.rs` reads that layout when the
+  library has LG's extensions. Magic Remote keys arrive with
+  `inputSource` 2.
+- **Remote (MR20GA).** Colours 486–489, digits 30–39, CH+ 480, CH− 481,
+  arrows 79–82, Back 482, Play 450 (not in `SDL_webOS.h`), Pause 72. The
+  wheel arrives as a mouse click while the pointer is shown and as Return
+  (40) once it has hidden; moving the remote sends 484 (pointer shown); no
+  485 was seen when it hid. Home, settings, volume and the app buttons stay
+  with the system: the app only loses focus.
+- **Frame pacing.** webOS reports the panel's 120 Hz, frames are presented
+  at 60 Hz; the app measures the rate and counts slow frames against it.
+- **Times.** About 0.93 s to the first frame, of which about 0.67 s is font
+  setup; laying out text is slow in the soft-float build (the first opening
+  of diagnostics, 52 layouts and 208 glyphs, takes one 42–45 ms frame).
 
 ## Dependencies and why
 

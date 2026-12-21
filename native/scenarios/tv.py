@@ -2,13 +2,19 @@
 
 Only actions that section 9 allows are possible here: install, launch,
 close and remove com.kpuppy.native, read the app's own files, and read the
-system's memory and load figures. Anything else is refused in code. Which
-commands work on the owner's model is not verified yet; every command is
-printed before it runs, and dry_run=True only prints.
+system's memory and load figures. Anything else is refused in code.
+
+Verified on an LG OLED55GX3LA (webOS 5.4.1) with Homebrew Channel's root
+SSH server (dropbear 2022.83): ares-install fails there right after the
+upload ("Unable to exec"), so everything goes over SSH and luna-send.
+luna-send needs stdin from /dev/null in a non-interactive SSH session, or
+it exits without a reply. Removing the app is not verified yet. Every
+command is printed before it runs; dry_run=True only prints.
 
 Standard library only; Python 3.8+.
 """
 
+import os
 import posixpath
 import shlex
 import subprocess
@@ -17,9 +23,11 @@ APP_ID = "com.kpuppy.native"
 # Files the app writes in its own data folder (native/src/journal.rs,
 # native/src/main.rs); nothing else may be read.
 APP_FILES = ("control-code", "journal.log", "journal.prev.log", "session", "last-report.json")
-# Folder names that mark the app's data folder (see choose_data_dir in main.rs).
+# Folder names that mark the app's data folder (see choose_data_dir in
+# main.rs; on the TV it is the app's own folder).
 APP_FOLDER_MARKS = ("KPuppy", ".kpuppy-native", "kpuppy-native", APP_ID)
 SYSTEM_FILES = ("/proc/meminfo", "/proc/loadavg")
+INSTALL_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "install-on-tv.sh")
 
 
 class NotAllowed(Exception):
@@ -38,62 +46,62 @@ def check_app_file(path):
 
 
 class TV:
-    def __init__(self, device=None, ssh=None, identity=None, dry_run=False):
-        """device: the ares-cli device name; ssh: user@host for the TV's root
-        SSH (Homebrew Channel); identity: the key made for the TV
-        (native/.tv-access/), if not the default one."""
-        self.device = device
+    def __init__(self, ssh, identity=None, dry_run=False):
+        """ssh: root@<address> of the TV's root SSH (Homebrew Channel);
+        identity: the key made for the TV (native/.tv-access/)."""
         self.ssh = ssh
         self.identity = identity
         self.dry_run = dry_run
         self.commands = []
 
-    def _run(self, argv):
+    def _run(self, argv, env=None):
         self.commands.append(" ".join(shlex.quote(a) for a in argv))
         print("$", self.commands[-1], flush=True)
         if self.dry_run:
             return ""
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=180)
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=180, env=env)
         if done.returncode != 0:
             raise RuntimeError("{} failed: {}".format(argv[0], (done.stderr or done.stdout).strip()))
         return done.stdout
 
-    def _ares(self, tool, *args):
-        argv = [tool] + list(args)
-        if self.device:
-            argv += ["--device", self.device]
-        return self._run(argv)
+    def _ssh(self, command):
+        argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+        if self.identity:
+            argv += ["-i", self.identity, "-o", "IdentitiesOnly=yes"]
+        return self._run(argv + [self.ssh, command])
+
+    def _luna(self, uri):
+        message = '{"id":"%s"}' % APP_ID
+        return self._ssh("luna-send -n 1 {} {} </dev/null".format(uri, shlex.quote(message)))
 
     # The app's lifecycle: com.kpuppy.native only.
     def install(self, ipk):
         if not posixpath.basename(ipk).startswith(APP_ID + "_") or not ipk.endswith(".ipk"):
             raise NotAllowed("only com.kpuppy.native packages may be installed")
-        return self._ares("ares-install", ipk)
-
-    def remove(self):
-        return self._ares("ares-install", "--remove", APP_ID)
+        env = dict(os.environ, TV=self.ssh.split("@")[-1])
+        if self.identity:
+            env["KEY"] = self.identity
+        return self._run(["bash", INSTALL_SCRIPT, ipk], env=env)
 
     def launch(self):
-        return self._ares("ares-launch", APP_ID)
+        return self._luna("luna://com.webos.applicationManager/launch")
 
     def close(self):
-        return self._ares("ares-launch", "--close", APP_ID)
+        return self._luna("luna://com.webos.applicationManager/closeByAppId")
 
-    def list_apps(self):
-        """Installed app ids (read-only)."""
-        return self._ares("ares-install", "--list")
+    def remove(self):
+        """Not verified on the TV yet."""
+        return self._luna("luna://com.webos.appInstallService/dev/remove")
+
+    def app_info(self):
+        """Whether, and which version, is installed (read-only)."""
+        return self._luna("luna://com.webos.applicationManager/getAppInfo")
 
     # Reading only: the app's own files and two system figures.
     def _cat(self, path):
-        if not self.ssh:
-            raise NotAllowed("no SSH target given")
         if path not in SYSTEM_FILES:
             path = check_app_file(path)
-        argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
-        if self.identity:
-            argv += ["-i", self.identity, "-o", "IdentitiesOnly=yes"]
-        argv += [self.ssh, "cat " + shlex.quote(path)]
-        return self._run(argv)
+        return self._ssh("cat " + shlex.quote(path))
 
     def read_app_file(self, path):
         return self._cat(path)
