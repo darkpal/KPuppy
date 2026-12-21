@@ -55,8 +55,14 @@ struct Layout {
 /// strings repeat from frame to frame, so a frame costs one lookup per
 /// string instead of kerning and fitting every glyph again (the TV build
 /// has no hardware floating point yet).
-type LayoutCache = HashMap<(usize, u32, u32), HashMap<String, Layout>>;
-type WidthCache = HashMap<(usize, u32), HashMap<String, f32>>;
+/// Each entry remembers the frame it was last used in: strings that change
+/// every frame (clocks, counters) are dropped after [`KEEP_FRAMES`] frames
+/// instead of piling up until the whole cache has to be cleared, which on
+/// the TV cost a frame of re-layout and grew memory by up to 1 MB per 10 s.
+type LayoutCache = HashMap<(usize, u32, u32), HashMap<String, (Layout, u64)>>;
+type WidthCache = HashMap<(usize, u32), HashMap<String, (f32, u64)>>;
+const KEEP_FRAMES: u64 = 120;
+/// Hard cap, in case one screen shows more distinct strings than this.
 const CACHE_LIMIT: usize = 4096;
 
 pub struct Text {
@@ -66,6 +72,7 @@ pub struct Text {
     layouts: LayoutCache,
     widths: WidthCache,
     cached: usize,
+    frame: u64,
     /// Set when a glyph did not fit in the atlas.
     pub atlas_full: bool,
     pub rasterized: usize,
@@ -88,6 +95,7 @@ impl Text {
             layouts: HashMap::new(),
             widths: HashMap::new(),
             cached: 0,
+            frame: 0,
             atlas_full: false,
             rasterized: 0,
         })
@@ -179,13 +187,40 @@ impl Text {
 
     pub fn measure(&mut self, style: Style, text: &str) -> f32 {
         let size = (style.px * 4.0).round() as u32;
-        if let Some(w) = self.widths.get(&(style.font, size)).and_then(|m| m.get(text)) {
+        let frame = self.frame;
+        if let Some((w, used)) = self.widths.get_mut(&(style.font, size)).and_then(|m| m.get_mut(text)) {
+            *used = frame;
             return *w;
         }
         let width = self.advances(style, text).iter().map(|(_, a)| a).sum();
         self.remember();
-        self.widths.entry((style.font, size)).or_default().insert(text.to_owned(), width);
+        self.widths.entry((style.font, size)).or_default().insert(text.to_owned(), (width, frame));
         width
+    }
+
+    /// Ends a frame; every [`KEEP_FRAMES`] frames, drops cached layouts and
+    /// widths that were not used during the last [`KEEP_FRAMES`] frames.
+    pub fn end_frame(&mut self) {
+        self.frame += 1;
+        if !self.frame.is_multiple_of(KEEP_FRAMES) {
+            return;
+        }
+        let oldest = self.frame - KEEP_FRAMES;
+        let mut kept = 0;
+        for m in self.layouts.values_mut() {
+            m.retain(|_, (_, used)| *used >= oldest);
+            kept += m.len();
+        }
+        for m in self.widths.values_mut() {
+            m.retain(|_, (_, used)| *used >= oldest);
+            kept += m.len();
+        }
+        self.cached = kept;
+    }
+
+    #[cfg(test)]
+    fn cached_entries(&self) -> usize {
+        self.layouts.values().map(HashMap::len).sum::<usize>() + self.widths.values().map(HashMap::len).sum::<usize>()
     }
 
     /// Breaks `text` into lines no wider than `max_width`, at spaces where
@@ -317,7 +352,9 @@ impl Text {
     ) -> f32 {
         let key =
             (style.font, (style.px * 4.0).round() as u32, (max_width * 4.0).round().clamp(0.0, u32::MAX as f32) as u32);
-        if let Some(layout) = self.layouts.get(&key).and_then(|m| m.get(text)) {
+        let frame = self.frame;
+        if let Some((layout, used)) = self.layouts.get_mut(&key).and_then(|m| m.get_mut(text)) {
+            *used = frame;
             Self::emit(gfx, layout, x, baseline, color);
             return layout.width;
         }
@@ -327,7 +364,7 @@ impl Text {
         let width = layout.width;
         if complete {
             self.remember();
-            self.layouts.entry(key).or_default().insert(text.to_owned(), layout);
+            self.layouts.entry(key).or_default().insert(text.to_owned(), (layout, frame));
         }
         width
     }
@@ -391,6 +428,22 @@ mod tests {
         }
         assert!(t.cached <= CACHE_LIMIT);
         assert_eq!(t.measure(s, "Нажмите Back ещё раз"), first);
+    }
+
+    #[test]
+    fn drops_strings_not_used_recently() {
+        let mut t = text();
+        let s = Style { font: REGULAR, px: 20.0 };
+        // A counter that changes every frame next to a fixed label.
+        for frame in 0..1000u64 {
+            t.measure(s, "Работает:");
+            t.measure(s, &format!("{frame} кадров"));
+            t.end_frame();
+        }
+        let entries = t.cached_entries();
+        assert!(entries <= 2 * KEEP_FRAMES as usize + 1, "{entries}");
+        assert!(t.widths.values().any(|m| m.contains_key("Работает:")));
+        assert!(!t.widths.values().any(|m| m.contains_key("0 кадров")));
     }
 
     #[test]

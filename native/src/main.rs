@@ -646,6 +646,7 @@ fn main() {
             ui::draw(&mut screen, &app, &view, now, cursor_px);
         }
         gfx.end();
+        text.end_frame();
         #[cfg(feature = "test-channel")]
         if !snapshot_replies.is_empty() {
             let rgba = gfx.read_pixels(draw_w, draw_h);
