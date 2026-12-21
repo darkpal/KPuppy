@@ -407,11 +407,16 @@ pub struct Choice {
     pub selected: bool,
 }
 
+/// The device's on/off settings, in the order of the settings screen.
+pub const TOGGLES: [&str; 5] = ["support4k", "supportHevc", "supportHdr", "supportSsl", "mixedPlaylist"];
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Device {
     pub id: u64,
     pub server_location: Vec<Choice>,
     pub streaming_type: Vec<Choice>,
+    /// The values of TOGGLES.
+    pub toggles: [bool; 5],
 }
 
 impl Device {
@@ -438,6 +443,7 @@ pub fn parse_device(body: &[u8]) -> Result<Device, String> {
         id: num(&d["id"]) as u64,
         server_location: choices("serverLocation"),
         streaming_type: choices("streamingType"),
+        toggles: TOGGLES.map(|key| num(&d["settings"][key]["value"]) != 0.0),
     })
 }
 
@@ -1091,11 +1097,13 @@ pub mod tests {
         assert_eq!(parse_progress(b"oops", None, None), None);
         let device = parse_device(
             r#"{"device":{"id":42,"settings":{"streamingType":{"value":[{"id":1,"label":"HLS","selected":0},{"id":4,"label":"HLS4","selected":1}]},
-                "serverLocation":{"value":[{"id":7,"label":"Германия"},{"id":8,"label":"Нидерланды"}]}}}}"#
+                "serverLocation":{"value":[{"id":7,"label":"Германия"},{"id":8,"label":"Нидерланды"}]},
+                "support4k":{"value":1},"supportHdr":{"value":0},"supportSsl":{"value":"1"}}}}"#
                 .as_bytes(),
         )
         .unwrap();
         assert_eq!((device.id, device.streaming_type().as_deref()), (42, Some("hls4")));
+        assert_eq!(device.toggles, [true, false, false, true, false]);
         let s = preferred_settings(&device);
         assert_eq!(
             (s["streamingType"].as_u64(), s["serverLocation"].as_u64(), s["support4k"].as_u64()),

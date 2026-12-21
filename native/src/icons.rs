@@ -30,11 +30,14 @@ pub enum Icon {
     Play,
     PlayOutline,
     TriangleUp,
+    TriangleDown,
     Star,
     Lines,
     Plus,
     Minus,
     Check,
+    /// The on-screen keyboard's delete key.
+    Backspace,
 }
 
 /// One filled path; `None` colour: white, to be tinted when drawn.
@@ -172,6 +175,7 @@ impl Icon {
             // Outer triangle one way, the hole the other (non-zero winding).
             Icon::PlayOutline => (24.0, &[mono!("M10 8.64 15.27 12 10 15.36V8.64M8 5v14l11-7L8 5z")]),
             Icon::TriangleUp => (24.0, &[mono!("M12 5.5 20 18.5H4z")]),
+            Icon::TriangleDown => (24.0, &[mono!("M12 18.5 4 5.5h16z")]),
             Icon::Star => (
                 24.0,
                 &[mono!("M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z")],
@@ -180,6 +184,12 @@ impl Icon {
             Icon::Plus => (24.0, &[mono!("M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z")]),
             Icon::Minus => (24.0, &[mono!("M19 13H5v-2h14v2z")]),
             Icon::Check => (24.0, &[mono!("M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z")]),
+            Icon::Backspace => (
+                24.0,
+                &[mono!(
+                    "M22 3H7c-.69 0-1.23.35-1.59.88L0 12l5.41 8.11c.36.53.9.89 1.59.89h15c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-3 12.59L17.59 17 14 13.41 10.41 17 9 15.59 12.59 12 9 8.41 10.41 7 14 10.59 17.59 7 19 8.41 15.41 12 19 15.59z"
+                )],
+            ),
             Icon::ThumbUp => (
                 24.0,
                 &[colored!(
@@ -272,7 +282,7 @@ pub fn rasterize(icon: Icon, size: usize) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 26] = [
+    const ALL: [Icon; 28] = [
         Icon::Home,
         Icon::Search,
         Icon::History,
@@ -294,11 +304,13 @@ mod tests {
         Icon::Play,
         Icon::PlayOutline,
         Icon::TriangleUp,
+        Icon::TriangleDown,
         Icon::Star,
         Icon::Lines,
         Icon::Plus,
         Icon::Minus,
         Icon::Check,
+        Icon::Backspace,
     ];
 
     fn alpha(rgba: &[u8], size: usize, x: usize, y: usize) -> u8 {

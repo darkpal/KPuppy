@@ -56,6 +56,8 @@ pub enum Source {
     File(PathBuf),
     /// Downloaded once into the disk cache, then read from there.
     Url(String),
+    /// A logo (live TV): fitted whole into the box, see-through around it.
+    Logo(String),
 }
 
 struct Job {
@@ -538,6 +540,14 @@ fn worker(shared: &Shared, results: &mpsc::Sender<Decoded>, fetcher: Option<&Fet
                 }
                 Err((e, retry)) => (Err(e), Timing::default(), retry),
             },
+            Source::Logo(url) => match fetch(url, fetcher, counters) {
+                Ok((data, read_ms)) => {
+                    let mut timing = Timing { read_ms, ..Timing::default() };
+                    let rgba = decode_contain(&data, job.key.width, job.key.height, &mut timing);
+                    (rgba, timing, false)
+                }
+                Err((e, retry)) => (Err(e), Timing::default(), retry),
+            },
         };
         if results.send(Decoded { key: job.key, rgba, timing, retry }).is_err() {
             return;
@@ -649,6 +659,59 @@ pub fn decode(data: &[u8], width: u32, height: u32, timing: &mut Timing) -> Resu
 /// Larger pictures are refused rather than decoded on the TV.
 const MAX_PIXELS: usize = 24_000_000;
 
+/// A logo: the whole picture fitted into `width` × `height`, centred, see-
+/// through around it and where it is (object-fit: contain over the card).
+pub fn decode_contain(data: &[u8], width: u32, height: u32, timing: &mut Timing) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 {
+        return Err("empty target size".to_owned());
+    }
+    let (rgba, sw, sh) = if data.starts_with(b"\x89PNG") {
+        let (pixels, channels, w, h) = png_pixels(data)?;
+        (to_rgba(&pixels, channels, w * h)?, w, h)
+    } else if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        let (pixels, channels, w, h) = webp_pixels(data)?;
+        (to_rgba(&pixels, channels, w * h)?, w, h)
+    } else {
+        let (rgb, w, h) = decode_jpeg(data, width, height, timing)?;
+        (to_rgba(&rgb, 3, w * h)?, w, h)
+    };
+    timing.source = (sw as u32, sh as u32);
+    let (tw, th) = (width as usize, height as usize);
+    let scale = (tw as f32 / sw as f32).min(th as f32 / sh as f32);
+    let fw = ((sw as f32 * scale).round() as usize).clamp(1, tw);
+    let fh = ((sh as f32 * scale).round() as usize).clamp(1, th);
+    // Colours weighted by their alpha, so see-through pixels do not darken
+    // the edges; the alpha resized the same way.
+    let mut weighted = Vec::with_capacity(sw * sh * 3);
+    let mut alpha = Vec::with_capacity(sw * sh * 3);
+    for p in rgba.chunks_exact(4) {
+        let a = p[3] as u16;
+        weighted.extend_from_slice(&[
+            (p[0] as u16 * a / 255) as u8,
+            (p[1] as u16 * a / 255) as u8,
+            (p[2] as u16 * a / 255) as u8,
+        ]);
+        alpha.extend_from_slice(&[p[3]; 3]);
+    }
+    let colours = cover_resize(&weighted, sw, sh, fw, fh);
+    let alphas = cover_resize(&alpha, sw, sh, fw, fh);
+    let mut out = vec![0u8; tw * th * 4];
+    let (ox, oy) = ((tw - fw) / 2, (th - fh) / 2);
+    for y in 0..fh {
+        for x in 0..fw {
+            let s = (y * fw + x) * 4;
+            let a = alphas[s];
+            let d = ((oy + y) * tw + ox + x) * 4;
+            if a > 0 {
+                let un = |c: u8| ((c as u16 * 255 + a as u16 / 2) / a as u16).min(255) as u8;
+                out[d..d + 4].copy_from_slice(&[un(colours[s]), un(colours[s + 1]), un(colours[s + 2]), a]);
+            }
+        }
+    }
+    timing.decoded = (fw as u32, fh as u32);
+    Ok(out)
+}
+
 fn decode_jpeg(data: &[u8], width: u32, height: u32, timing: &mut Timing) -> Result<(Vec<u8>, usize, usize), String> {
     let mut headers = JpegDecoder::new(ZCursor::new(data));
     headers.decode_headers().map_err(|e| format!("jpeg: {e:?}"))?;
@@ -670,6 +733,17 @@ fn decode_jpeg(data: &[u8], width: u32, height: u32, timing: &mut Timing) -> Res
 }
 
 fn decode_png(data: &[u8]) -> Result<(Vec<u8>, usize, usize), String> {
+    let (pixels, channels, w, h) = png_pixels(data)?;
+    Ok((to_rgb(&pixels, channels, w * h)?, w, h))
+}
+
+fn decode_webp(data: &[u8]) -> Result<(Vec<u8>, usize, usize), String> {
+    let (pixels, channels, w, h) = webp_pixels(data)?;
+    Ok((to_rgb(&pixels, channels, w * h)?, w, h))
+}
+
+/// A PNG's pixels: 1 to 4 channels, 8 bits each.
+fn png_pixels(data: &[u8]) -> Result<(Vec<u8>, usize, usize, usize), String> {
     let options = DecoderOptions::default().png_set_strip_to_8bit(true);
     let mut decoder = zune_png::PngDecoder::new_with_options(ZCursor::new(data), options);
     decoder.decode_headers().map_err(|e| format!("png: {e:?}"))?;
@@ -679,10 +753,11 @@ fn decode_png(data: &[u8]) -> Result<(Vec<u8>, usize, usize), String> {
     }
     let channels = decoder.colorspace().ok_or("png: no colour space")?.num_components();
     let pixels = decoder.decode_raw().map_err(|e| format!("png: {e:?}"))?;
-    Ok((to_rgb(&pixels, channels, w * h)?, w, h))
+    Ok((pixels, channels, w, h))
 }
 
-fn decode_webp(data: &[u8]) -> Result<(Vec<u8>, usize, usize), String> {
+/// A WebP's pixels: RGB, or RGBA when it has alpha.
+fn webp_pixels(data: &[u8]) -> Result<(Vec<u8>, usize, usize, usize), String> {
     let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(data)).map_err(|e| format!("webp: {e}"))?;
     let (w, h) = decoder.dimensions();
     let (w, h) = (w as usize, h as usize);
@@ -692,7 +767,25 @@ fn decode_webp(data: &[u8]) -> Result<(Vec<u8>, usize, usize), String> {
     let channels = if decoder.has_alpha() { 4 } else { 3 };
     let mut pixels = vec![0; decoder.output_buffer_size().ok_or("webp: no output size")?];
     decoder.read_image(&mut pixels).map_err(|e| format!("webp: {e}"))?;
-    Ok((to_rgb(&pixels, channels, w * h)?, w, h))
+    Ok((pixels, channels, w, h))
+}
+
+/// Gray, gray with alpha, RGB or RGBA pixels as RGBA.
+fn to_rgba(pixels: &[u8], channels: usize, count: usize) -> Result<Vec<u8>, String> {
+    if channels == 0 || pixels.len() < count * channels {
+        return Err(format!("{} bytes for {count} pixels of {channels}", pixels.len()));
+    }
+    let mut rgba = Vec::with_capacity(count * 4);
+    for p in pixels.chunks_exact(channels).take(count) {
+        match *p {
+            [l] => rgba.extend_from_slice(&[l, l, l, 255]),
+            [l, a] => rgba.extend_from_slice(&[l, l, l, a]),
+            [r, g, b] => rgba.extend_from_slice(&[r, g, b, 255]),
+            [r, g, b, a, ..] => rgba.extend_from_slice(&[r, g, b, a]),
+            [] => {}
+        }
+    }
+    Ok(rgba)
 }
 
 /// Gray, gray with alpha, RGB or RGBA pixels as RGB; see-through parts
@@ -885,6 +978,25 @@ mod tests {
         }
         assert!(decode(b"RIFF\0\0\0\0WEBPVP8 nonsense", 10, 10, &mut Timing::default()).is_err());
         assert!(decode(b"\x89PNG\r\n\x1a\nnonsense", 10, 10, &mut Timing::default()).is_err());
+    }
+
+    #[test]
+    fn logos_fit_whole_and_stay_see_through() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/formats");
+        // 135×202 into 220×120: 80×120 in the middle, the sides see-through.
+        let data = std::fs::read(dir.join("vertigo.png")).unwrap();
+        let mut timing = Timing::default();
+        let rgba = decode_contain(&data, 220, 120, &mut timing).unwrap();
+        assert_eq!((rgba.len(), timing.decoded), (220 * 120 * 4, (80, 120)));
+        let at = |x: usize, y: usize| &rgba[(y * 220 + x) * 4..(y * 220 + x) * 4 + 4];
+        assert_eq!(at(10, 60)[3], 0);
+        assert_eq!(at(210, 60)[3], 0);
+        assert_eq!(at(110, 60)[3], 255);
+        // The alpha file keeps its see-through top.
+        let data = std::fs::read(dir.join("vertigo-alpha.png")).unwrap();
+        let rgba = decode_contain(&data, 220, 120, &mut Timing::default()).unwrap();
+        assert_eq!(rgba[(220 + 110) * 4 + 3], 0);
+        assert!(rgba[(110 * 220 + 110) * 4 + 3] > 200);
     }
 
     #[test]

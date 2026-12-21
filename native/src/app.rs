@@ -25,10 +25,13 @@ use crate::input::{
 use crate::item::ItemPage;
 use crate::journal::Journal;
 use crate::net::Transport;
+use crate::pages::PageOut;
 use crate::player::{Opener, Player, Stream};
 use crate::sdl::{Event, event_type_name, window_event, window_event_name};
+use crate::search_page::SearchPage;
 use crate::seasons::SeasonsPage;
 use crate::session::Session;
+use crate::settings::Local;
 use crate::stats::FrameStats;
 use crate::store::Store;
 
@@ -61,6 +64,16 @@ const FLASH: f64 = 0.35;
 pub trait KeyNames {
     fn scancode_name(&self, scancode: i32) -> String;
     fn key_name(&self, keycode: i32) -> String;
+}
+
+/// What a search for a person from a card left behind (the web app's
+/// navHistory): Back from the search brings it back as it was.
+pub struct NavEntry {
+    screens: Vec<Screen>,
+    items: Vec<ItemPage>,
+    seasons: Vec<SeasonsPage>,
+    menu: MenuId,
+    search: SearchPage,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -180,6 +193,12 @@ pub struct App {
     prepared: Option<(Player, f64)>,
     /// The device settings step: waiting for the device's details.
     defaults_wanted: bool,
+    /// The app's own settings (settings.json).
+    pub local: Local,
+    /// The screen in base units (the player's), set by the main loop.
+    pub screen_view: (f32, f32),
+    /// Cards left for a person's search, newest last.
+    pub nav: Vec<NavEntry>,
 }
 
 impl Default for App {
@@ -262,6 +281,9 @@ impl App {
             prefetch: Vec::new(),
             prepared: None,
             defaults_wanted: false,
+            local: Local::default(),
+            nav: Vec::new(),
+            screen_view: (1920.0, 1080.0),
         }
     }
 
@@ -272,6 +294,11 @@ impl App {
         let session = Arc::new(Session::open(path));
         let logged_in = session.logged_in();
         self.store = Store::open(network.dir.clone());
+        self.local = Local::load(network.dir.as_ref());
+        if let Some(lang) = self.local.lang() {
+            self.set_language(lang, now);
+        }
+        self.browse_settings(network.dir.clone(), now);
         self.api = Some(Api::new(Arc::clone(&network.transport), session, network.base.clone(), 3));
         if logged_in {
             let saved = network.dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(HOME_FILE)).ok());
@@ -297,6 +324,52 @@ impl App {
         self.network = Some(network);
     }
 
+    /// The browsing screens with the app's settings: the settings page's
+    /// copy, «Continue watching» and the menu kept open.
+    fn browse_settings(&mut self, dir: Option<PathBuf>, now: f64) {
+        self.browse.pages.settings.local = self.local.clone();
+        self.browse.pages.settings.dir = dir;
+        self.browse.pinned = self.local.pin_menu;
+        self.set_view(self.screen_view);
+        self.browse.set_continue_watching(self.local.show_continue, now);
+    }
+
+    fn new_browse(&mut self, now: f64) {
+        self.browse = Browse::new(crate::probe::unix_now() as i64, self.lang);
+        self.nav.clear();
+        let dir = self.network.as_ref().and_then(|n| n.dir.clone());
+        self.browse_settings(dir, now);
+    }
+
+    /// A setting of the app changed on the settings page.
+    fn settings_changed(&mut self, now: f64) {
+        let local = self.browse.pages.settings.local.clone();
+        if local.language != self.local.language
+            && let Some(lang) = local.lang()
+        {
+            self.set_language(lang, now);
+        }
+        let changed = |a: bool, b: bool| if a == b { None } else { Some(b) };
+        if let Some(on) = changed(self.local.show_continue, local.show_continue) {
+            self.journal.log(ms(now), "info", &format!("setting: continue watching on the home screen {on}"));
+        }
+        if let Some(on) = changed(self.local.pin_menu, local.pin_menu) {
+            self.journal.log(ms(now), "info", &format!("setting: side menu kept open {on}"));
+        }
+        if local.quality != self.local.quality {
+            let q = local.quality.as_deref().unwrap_or("auto");
+            self.journal.log(ms(now), "info", &format!("setting: default quality {q}"));
+        }
+        if local.builtin != self.local.builtin {
+            let player = if local.builtin { "built-in" } else { "the TV's" };
+            self.journal.log(ms(now), "info", &format!("setting: player {player}"));
+        }
+        self.local = local;
+        self.browse.pinned = self.local.pin_menu;
+        self.set_view(self.screen_view);
+        self.browse.set_continue_watching(self.local.show_continue, now);
+    }
+
     /// The interface language changed (the TV's setting arrived).
     pub fn set_language(&mut self, lang: Lang, now: f64) {
         if lang != self.lang {
@@ -318,6 +391,9 @@ impl App {
         }
         if self.auth.is_none() {
             self.browse.update(now);
+            for (call, ticket) in self.browse.pages.wanted() {
+                api.request(call, ticket);
+            }
             for (call, ticket) in self.browse.feed.wanted.drain(..) {
                 api.request(call, ticket);
             }
@@ -423,6 +499,27 @@ impl App {
                 Ticket::Row { .. } | Ticket::Meta { .. } | Ticket::Grid { .. } | Ticket::Genres | Ticket::Countries => {
                     changed |= self.browse.feed.answer(&ticket, &answer)
                 }
+                // The settings page: what the server keeps changed.
+                Ticket::SettingsSave { recommended } => {
+                    if answer.is_ok() {
+                        api.invalidate("device:info");
+                        if recommended && let Some(dir) = self.network.as_ref().and_then(|n| n.dir.as_ref()) {
+                            let _ = std::fs::write(dir.join(DEFAULTS_FILE), "1");
+                        }
+                    }
+                    let result = answer.as_ref().map_or_else(|e| e.to_string(), |_| "done".to_owned());
+                    let what = if recommended { "recommended settings" } else { "a device setting" };
+                    self.journal.log(ms(now), "info", &format!("settings page: {what} saved: {result}"));
+                    pages_answered.push((ticket, answer));
+                }
+                Ticket::ClearHistory { .. } if answer.is_ok() => {
+                    api.invalidate("history");
+                    pages_answered.push((ticket, answer));
+                }
+                Ticket::CreateFolder | Ticket::RemoveFolder { .. } if answer.is_ok() => {
+                    api.invalidate("bookmarks");
+                    pages_answered.push((ticket, answer));
+                }
                 _ => pages_answered.push((ticket, answer)),
             }
         }
@@ -451,11 +548,27 @@ impl App {
         }
     }
 
-    /// Hands an answer to the cards, the seasons and the player.
+    /// Hands an answer to the pages of the menu, the cards, the seasons and
+    /// the player.
     fn page_answer(&mut self, ticket: &Ticket, answer: &Answer, now: f64) {
+        for out in self.browse.pages.answer(ticket, answer, now) {
+            let outcome = self.browse.page_outcome(out, now);
+            self.outcome(outcome, now);
+        }
+        let default_quality = self.local.quality.clone();
+        let remembered = |store: &Store, id: u64| store.quality(id).map(str::to_owned).or(default_quality.clone());
+        // Cards left for a person's search take their answers too.
+        for entry in &mut self.nav {
+            entry.search.answer(ticket, answer, now);
+            for page in &mut entry.items {
+                page.answer(ticket, answer, remembered(&self.store, page.id).as_deref(), now);
+            }
+            for page in &mut entry.seasons {
+                page.answer(ticket, answer);
+            }
+        }
         for page in &mut self.items {
-            let remembered = self.store.quality(page.id).map(str::to_owned);
-            page.answer(ticket, answer, remembered.as_deref(), now);
+            page.answer(ticket, answer, remembered(&self.store, page.id).as_deref(), now);
         }
         for page in &mut self.seasons {
             page.answer(ticket, answer);
@@ -484,7 +597,7 @@ impl App {
             }
         }
         self.journal.log(ms(now), "info", "signed in to KinoPub");
-        self.browse = Browse::new(crate::probe::unix_now() as i64, self.lang);
+        self.new_browse(now);
         self.screens = vec![Screen::Browse];
     }
 
@@ -504,7 +617,7 @@ impl App {
             let session = Arc::new(Session::open(network.dir.as_ref().map(|d| d.join(SESSION_FILE))));
             self.api = Some(Api::new(Arc::clone(&network.transport), session, network.base.clone(), 3));
         }
-        self.browse = Browse::new(crate::probe::unix_now() as i64, self.lang);
+        self.new_browse(now);
         self.close_pages(now);
         self.prepared = None;
         let mut auth = Auth::new(now);
@@ -555,8 +668,10 @@ impl App {
     }
 
     /// The remembered quality of a title, for its card.
+    /// The remembered quality of a title, else the default quality of the
+    /// settings (defaultQuality picks the card's first quality).
     fn remembered(&self, id: u64) -> Option<String> {
-        self.store.quality(id).map(str::to_owned)
+        self.store.quality(id).map(str::to_owned).or_else(|| self.local.quality.clone())
     }
 
     /// Opens a title's card over the current screen.
@@ -585,6 +700,15 @@ impl App {
             }
             None => Player::new(request, now, &self.store),
         };
+        self.player = Some(player);
+        self.push(Screen::Player, now);
+    }
+
+    /// A live channel (handlePlayTrailer of the web app's live TV): the
+    /// address alone, no progress.
+    fn play_live(&mut self, url: String, title: String, now: f64) {
+        let mut player = Player::trailer(url, title, now, &self.store);
+        player.log.push("live channel".into());
         self.player = Some(player);
         self.push(Screen::Player, now);
     }
@@ -637,6 +761,7 @@ impl App {
                 page.reload();
             }
             self.browse.feed.refresh_watching();
+            self.browse.pages.stale();
         }
     }
 
@@ -696,10 +821,7 @@ impl App {
                 self.browse.focus_grid(0, now, true);
                 self.journal.log(ms(now), "info", &format!("section {} opened with a genre", menu.name()));
             }
-            O::Person => {
-                let text = tr(self.lang, "searchLater");
-                self.browse.show_toast(text, now);
-            }
+            O::Person { name, director } => self.person_search(&name, director, now),
             O::Trailer { url, title } => self.play_trailer(url, title, now),
         }
     }
@@ -752,8 +874,23 @@ impl App {
         }
     }
 
-    fn base_point(&self, x: i32, y: i32) -> (f32, f32) {
-        (x as f32 * self.pointer_scale.0, y as f32 * self.pointer_scale.1)
+    /// A pointer position in base units. Beside a menu kept open the
+    /// browsing screens and cards use their own units: over the menu, a
+    /// point of the folded menu at the same height; beside it, the content's.
+    pub fn base_point(&self, x: i32, y: i32) -> (f32, f32) {
+        let (bx, by) = (x as f32 * self.pointer_scale.0, y as f32 * self.pointer_scale.1);
+        if self.browse.pinned && matches!(self.top(), Screen::Browse | Screen::Item | Screen::Seasons) {
+            use crate::browse::{MENU_W, MENU_W_OPEN};
+            return if bx < MENU_W_OPEN { (bx * MENU_W / MENU_W_OPEN, by) } else { (bx - (MENU_W_OPEN - MENU_W), by) };
+        }
+        (bx, by)
+    }
+
+    /// The screen's size in base units: the browsing screens get what the
+    /// menu kept open leaves them.
+    pub fn set_view(&mut self, base: (f32, f32)) {
+        self.screen_view = base;
+        self.browse.view = (base.0 - crate::browse_ui::pin_shift(&self.browse), base.1);
     }
 
     fn note_section(&mut self, before: crate::browse::MenuId, now: f64) {
@@ -776,7 +913,58 @@ impl App {
                 self.open_item(id, preview, now);
             }
             Outcome::Logout => self.sign_out(None, now),
+            Outcome::Page(out) => self.page_out(out, now),
         }
+    }
+
+    /// What a page of the menu asked for.
+    fn page_out(&mut self, out: PageOut, now: f64) {
+        match out {
+            PageOut::None | PageOut::Menu => {}
+            PageOut::Open(item) => self.open_item(item.id, Some(*item), now),
+            PageOut::Live { url, title } => self.play_live(url, title, now),
+            PageOut::Toast(text) => self.browse.show_toast(&text, now),
+            PageOut::Settings => self.settings_changed(now),
+            PageOut::Back => self.back_from_search(now),
+        }
+    }
+
+    /// An actor or director on a card (pushPersonSearch): the cards close,
+    /// the search opens for the name, and Back from it brings them back.
+    fn person_search(&mut self, name: &str, director: bool, now: f64) {
+        self.close_player(now);
+        let entry = NavEntry {
+            screens: std::mem::replace(&mut self.screens, vec![Screen::Browse]),
+            items: std::mem::take(&mut self.items),
+            seasons: std::mem::take(&mut self.seasons),
+            menu: self.browse.menu.selected,
+            search: std::mem::take(&mut self.browse.pages.search),
+        };
+        self.nav.push(entry);
+        self.menu_over = false;
+        self.browse.menu.selected = MenuId::Search;
+        self.browse.menu.focus = MenuId::Search.index();
+        self.browse.area = Area::Content;
+        let field = if director { "director" } else { "actor" };
+        self.browse.pages.search = SearchPage::person(name, field, self.lang);
+        // The name is not logged: what the user looks for is private.
+        self.journal.log(ms(now), "info", &format!("search for an {field} opened from a card"));
+    }
+
+    /// Back from a person's search: the cards as they were.
+    fn back_from_search(&mut self, now: f64) {
+        let Some(entry) = self.nav.pop() else {
+            self.browse.open_menu(now);
+            return;
+        };
+        self.browse.pages.search = entry.search;
+        self.browse.menu.selected = entry.menu;
+        self.browse.menu.focus = entry.menu.index();
+        self.browse.area = Area::Content;
+        self.items = entry.items;
+        self.seasons = entry.seasons;
+        self.screens = entry.screens;
+        self.journal.log(ms(now), "info", "search for a person closed: back to the card");
     }
 
     pub fn push(&mut self, screen: Screen, now: f64) {
@@ -992,7 +1180,7 @@ impl App {
     fn player_click(&mut self, x: f32, y: f32, now: f64) {
         use crate::player::{Panel, Primary};
         use crate::player_ui::Hit;
-        let view = self.browse.view;
+        let view = self.screen_view;
         let Some((hit, _)) = crate::player_ui::hit_at(x, y) else {
             // Elsewhere: closes a panel, or pauses and plays (handleSurfaceClick).
             let b =
@@ -1319,6 +1507,12 @@ impl App {
     pub fn update(&mut self, now: f64) {
         if self.hold.should_exit(now) {
             self.request_exit("OK held");
+        }
+        // A section chosen in the menu forgets the cards a person's search
+        // left (handleMenuSelect empties navHistory).
+        if std::mem::take(&mut self.browse.chosen) {
+            self.nav.clear();
+            self.browse.pages.search.over_card = false;
         }
         self.drain_focus_events(now);
         for page in &mut self.items {

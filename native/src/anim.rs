@@ -14,6 +14,12 @@ pub struct Tween {
     duration: f64,
 }
 
+impl Default for Tween {
+    fn default() -> Tween {
+        Tween::new(0.0)
+    }
+}
+
 impl Tween {
     pub fn new(value: f32) -> Tween {
         Tween { from: value, to: value, start: 0.0, duration: 0.0 }

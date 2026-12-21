@@ -320,8 +320,10 @@ fn draw_summary(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
         if !directors.is_empty() {
             let label = format!("{}:", tr(lang, "director"));
             x += p.text_box(REGULAR, 20.0, 26.0, x, y, &label, LABEL, 200.0) + 6.0;
-            for name in &directors {
-                x += p.text_box(REGULAR, 20.0, 26.0, x + 6.0, y, name, GREEN, x0 + width - x) + 18.0;
+            for (i, name) in directors.iter().enumerate() {
+                let w = p.text_box(REGULAR, 20.0, 26.0, x + 6.0, y, name, GREEN, x0 + width - x);
+                page.hits.borrow_mut().push(([x, y, w + 12.0, 26.0], Hit::Director(i)));
+                x += w + 18.0;
             }
         }
         y += 31.0;
@@ -559,8 +561,9 @@ fn draw_full(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
         let lw = label(p, tr(lang, "director"), right_x, ry);
         let names: Vec<String> = d.directors.iter().take(3).cloned().collect();
         let boxes = chip_layout(p, &names, 22.0, 6.0, 30.0, 9.0, right_x + lw, right_w - lw);
-        for (n, b) in names.iter().zip(&boxes) {
+        for (i, (n, b)) in names.iter().zip(&boxes).enumerate() {
             p.text_box(REGULAR, 22.0, 30.0, b[0] + 6.0, ry + b[1], n, GREEN, b[2]);
+            page.hits.borrow_mut().push(([b[0], ry + b[1], b[2], b[3]], Hit::Director(i)));
         }
         ry += boxes.last().map_or(30.0, |b| b[1] + b[3]) + 18.0;
     }
@@ -633,6 +636,8 @@ fn draw_full(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
                 scale: if focused { 1.0 + crate::browse_ui::FOCUS_SCALE } else { 1.0 },
                 poster,
                 focus_age: 0.0,
+                badge: None,
+                hide_year: false,
             });
             page.hits.borrow_mut().push(([cx, cy, card_w, style.height()], Hit::Similar(i)));
         }

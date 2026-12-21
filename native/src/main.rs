@@ -9,8 +9,11 @@ mod api;
 mod app;
 mod atlas;
 mod auth;
+mod bookmarks_page;
 mod browse;
 mod browse_ui;
+mod cardgrid;
+mod collections_page;
 mod compat;
 #[cfg(feature = "test-channel")]
 mod control;
@@ -20,6 +23,7 @@ mod fake;
 mod feed;
 mod fonts;
 mod gfx;
+mod history_page;
 mod i18n;
 mod icons;
 mod images;
@@ -27,18 +31,25 @@ mod input;
 mod item;
 mod item_ui;
 mod journal;
+mod keyboard;
 mod kinopub;
+mod lists;
+mod livetv_page;
 mod locale;
 mod luna;
 mod media;
 mod net;
+mod pages;
 mod player;
 mod player_ui;
 mod probe;
 mod report;
 mod sdl;
+mod search_page;
 mod seasons;
 mod session;
+mod settings;
+mod settings_page;
 mod stats;
 mod store;
 mod subtitles;
@@ -46,6 +57,7 @@ mod text;
 mod ui;
 #[cfg(feature = "test-channel")]
 mod video_probe;
+mod watching_page;
 
 use std::ffi::{CStr, c_void};
 use std::path::{Path, PathBuf};
@@ -774,7 +786,7 @@ fn main() {
         (scale, base, pointer)
     };
     let (_, base, pointer) = scales((draw_w, draw_h), (win_w, win_h));
-    app.browse.view = base;
+    app.set_view(base);
     app.pointer_scale = pointer;
 
     // Test-only: KPUPPY_TEST_CRASH=panic|segv crashes after
@@ -845,7 +857,7 @@ fn main() {
             (draw_w, draw_h) = sdl.drawable_size(window);
         }
         let (scale, base, pointer) = scales((draw_w, draw_h), (win_w, win_h));
-        app.browse.view = base;
+        app.set_view(base);
         app.pointer_scale = pointer;
         // Content scrolling under a still pointer (wheel) moves the hover,
         // as in the browser.
@@ -853,7 +865,8 @@ fn main() {
             && app.browse.pointer_active
             && let Some((cx, cy)) = app.cursor
         {
-            app.browse.hover(cx as f32 * pointer.0, cy as f32 * pointer.1, now);
+            let (x, y) = app.base_point(cx, cy);
+            app.browse.hover(x, y, now);
         }
         #[cfg(feature = "test-channel")]
         {
@@ -1186,15 +1199,19 @@ fn nth_of(app: &App, index: usize, kind: &Screen) -> usize {
 /// Draws a screen of the stack by its index: the browsing screens, a card,
 /// the seasons.
 fn draw_stack_screen(p: &mut browse_ui::Painter, app: &App, index: usize, base: (f32, f32)) {
+    // Beside a menu kept open, cards are drawn further right and narrower.
+    let shift = browse_ui::pin_shift(&app.browse);
+    let view = (base.0 - shift, base.1);
+    p.gfx.shift_x = p.px(shift);
     match &app.screens[index] {
         Screen::Item => {
             if let Some(page) = app.items.get(nth_of(app, index, &Screen::Item)) {
-                item_ui::draw_item(p, page, base);
+                item_ui::draw_item(p, page, view);
             }
         }
         Screen::Seasons => {
             if let Some(page) = app.seasons.get(nth_of(app, index, &Screen::Seasons)) {
-                item_ui::draw_seasons(p, page, base);
+                item_ui::draw_seasons(p, page, view);
             }
         }
         Screen::Browse => {
@@ -1205,9 +1222,13 @@ fn draw_stack_screen(p: &mut browse_ui::Painter, app: &App, index: usize, base: 
     }
     // The side menu (collapsed, or open over the card), the clock and the
     // toast, as over the browsing screens.
+    let shift = p.gfx.shift_x;
+    p.gfx.shift_x = 0.0;
     browse_ui::draw_menu(p, &app.browse);
-    browse_ui::draw_clock(p, base);
+    p.gfx.shift_x = shift;
+    browse_ui::draw_clock(p, view);
     browse_ui::draw_toast(p, &app.browse);
+    p.gfx.shift_x = 0.0;
 }
 
 /// The cards, the seasons and the player.
@@ -1535,6 +1556,7 @@ mod test_build {
                 }
                 _ => "{}".to_owned(),
             },
+            m if crate::pages::Pages::handles(m) => b.pages.tree(m, b.lang),
             m => format!("{{\"role\":\"placeholder\",\"section\":\"{}\"}}", m.name()),
         };
         let focus = match b.area {

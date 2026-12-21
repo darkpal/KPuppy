@@ -135,6 +135,9 @@ pub struct Gfx {
     /// Image textures uploaded during the current frame, and their bytes.
     pub uploads: u32,
     pub upload_bytes: usize,
+    /// Pixels everything drawn moves right, clipping included: the content
+    /// beside a side menu kept open.
+    pub shift_x: f32,
 }
 
 impl Gfx {
@@ -208,6 +211,7 @@ impl Gfx {
                 transparent: false,
                 clip: None,
                 draw_calls: 0,
+                shift_x: 0.0,
                 quads: 0,
                 image_bytes: 0,
                 scrim: None,
@@ -354,6 +358,8 @@ impl Gfx {
     /// Limits drawing to a rectangle in pixels from the top left; `None`
     /// draws everywhere again.
     pub fn clip(&mut self, rect: Option<(i32, i32, i32, i32)>) {
+        let shift = self.shift_x.round() as i32;
+        let rect = rect.map(|(x, y, w, h)| (x + shift, y, w, h));
         if self.clip == rect {
             return;
         }
@@ -511,6 +517,7 @@ impl Gfx {
         if self.vertices.len() + 4 > MAX_QUADS * 4 {
             self.flush();
         }
+        let x = x + self.shift_x;
         let [u0, v0, u1, v1] = uv;
         let (top, bottom) = (colors[0].0, colors[1].0);
         let (hw, hh) = (w / 2.0, h / 2.0);

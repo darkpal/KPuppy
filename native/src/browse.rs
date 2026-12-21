@@ -41,6 +41,7 @@ use crate::i18n::{Lang, tr};
 use crate::icons::Icon;
 use crate::input::Button;
 use crate::kinopub::{Item, User};
+use crate::pages::{PageOut, Pages};
 
 // Side menu (src/styles/sidemenu.css), with items 56 units high instead of
 // the web app's 64, so all fourteen fit on the screen without scrolling (the
@@ -448,6 +449,8 @@ pub enum Outcome {
     Open(u64),
     /// OK on «Logout» on the profile page.
     Logout,
+    /// What a page of stage 5 asks for (a card, a channel, a toast…).
+    Page(PageOut),
 }
 
 /// What the pointer is over.
@@ -525,6 +528,13 @@ pub struct Browse {
     pub wants_user: bool,
     /// Rows shown at the last reconcile.
     last_shown: Vec<usize>,
+    /// Stage 5's pages: search, history, bookmarks and the rest.
+    pub pages: Pages,
+    /// The side menu stays open beside the content (pinSideMenu): the app
+    /// draws the content further right, in a narrower `view`.
+    pub pinned: bool,
+    /// A section was chosen (in the menu or from a card's genre).
+    pub chosen: bool,
 }
 
 impl Browse {
@@ -570,6 +580,23 @@ impl Browse {
             retry_at: f64::INFINITY,
             wants_user: false,
             last_shown: Vec::new(),
+            pages: Pages::default(),
+            pinned: false,
+            chosen: false,
+        }
+    }
+
+    /// «Continue watching» on the home screen, as the settings say.
+    pub fn set_continue_watching(&mut self, on: bool, now: f64) {
+        let mut changed = false;
+        for row in &mut self.feed.rows {
+            if row.source == feed::Source::Watching && row.hidden == on {
+                row.hidden = !on;
+                changed = true;
+            }
+        }
+        if changed {
+            self.reconcile(now);
         }
     }
 
@@ -586,7 +613,7 @@ impl Browse {
     pub fn find_item(&self, id: u64) -> Option<&Item> {
         let rows = self.feed.rows.iter().flat_map(|r| r.items.iter());
         let grids = self.feed.grids.iter().flat_map(|g| g.items.iter());
-        rows.chain(grids).find(|i| i.id == id)
+        rows.chain(grids).find(|i| i.id == id).or_else(|| self.pages.find_item(id))
     }
 
     pub fn grid(&self) -> Option<&GridView> {
@@ -608,7 +635,7 @@ impl Browse {
             MenuId::Home => "home",
             MenuId::Profile => "profile",
             m if m.section().is_some() => "grid",
-            _ => "placeholder",
+            m => m.name(),
         }
     }
 
@@ -631,6 +658,7 @@ impl Browse {
                 }
             }
         }
+        self.pages.search.tick(now);
         let offline = self.feed.rows.iter().any(|r| r.failed.is_some())
             || self.feed.grids.iter().any(|g| g.failed.is_some())
             || self.profile.failed;
@@ -1079,6 +1107,10 @@ impl Browse {
                 MenuId::Home => self.press_home(b, now),
                 MenuId::Profile => self.press_profile(b, now),
                 m if m.section().is_some() => self.press_grid(b, now),
+                m if Pages::handles(m) => {
+                    let out = self.pages.press(m, b, self.view, self.lang, now);
+                    self.page_outcome(out, now)
+                }
                 _ => match b {
                     Button::Left | Button::Back => {
                         self.open_menu(now);
@@ -1090,6 +1122,23 @@ impl Browse {
         };
         self.note_move(&before, &format!("key {}", b.label()), now);
         outcome
+    }
+
+    /// What a page asked for: the menu is the browse screen's business, the
+    /// rest the app's.
+    pub fn page_outcome(&mut self, out: PageOut, now: f64) -> Outcome {
+        match out {
+            PageOut::None => Outcome::None,
+            PageOut::Menu => {
+                self.open_menu(now);
+                Outcome::None
+            }
+            PageOut::Toast(text) => {
+                self.show_toast(&text, now);
+                Outcome::None
+            }
+            other => Outcome::Page(other),
+        }
     }
 
     /// Moves the focus to the menu, on the current section.
@@ -1122,11 +1171,18 @@ impl Browse {
     /// Opens a section from the menu: the focus goes to its content. The
     /// home screen and the grids keep their position when left and reopened.
     pub fn select(&mut self, id: MenuId, now: f64) {
+        // A page chosen from another section starts afresh, as the web
+        // app's screen mounts again; chosen again, it stays as it is.
+        let fresh = self.menu.selected != id;
+        self.chosen = true;
         self.menu.selected = id;
         self.menu.focus = id.index();
         self.area = Area::Content;
         if id == MenuId::Profile && self.profile.user.is_none() && !self.profile.failed {
             self.profile.requested = false;
+        }
+        if Pages::handles(id) {
+            self.pages.opened(id, fresh, self.lang, now);
         }
         self.note_focus(now);
     }
@@ -1445,7 +1501,7 @@ impl Browse {
 
     /// What is under a point (base units) at the current scroll positions.
     pub fn hit(&self, x: f32, y: f32, now: f64) -> Option<Target> {
-        let menu_w = if self.menu_open() { MENU_W_OPEN } else { MENU_W };
+        let menu_w = self.menu_width();
         if x < menu_w {
             if y >= menu_profile_top(self.view.1) && y < menu_profile_top(self.view.1) + MENU_ITEM_H {
                 return Some(Target::MenuItem(MenuId::ALL.len() - 1));
@@ -1553,6 +1609,16 @@ impl Browse {
         }
         let before = self.focus_text();
         let target = self.hit(x, y, now);
+        let page = self.menu.selected;
+        if target.is_none() && Pages::handles(page) && x >= self.menu_width() && self.pages.pointer(page, x, y, now) {
+            self.menu.hover = None;
+            self.area = Area::Content;
+            let after = self.focus_text();
+            if after != before {
+                self.focus_events.push(format!("{after} ← pointer"));
+            }
+            return;
+        }
         self.menu.hover = match target {
             Some(Target::MenuItem(i)) => Some(i),
             _ => None,
@@ -1609,7 +1675,20 @@ impl Browse {
             return self.press(Button::Ok, now);
         }
         let before = self.focus_text();
-        let outcome = match self.hit(x, y, now) {
+        let page = self.menu.selected;
+        let target = self.hit(x, y, now);
+        if target.is_none() && Pages::handles(page) && x >= self.menu_width() {
+            let outcome = if self.pages.pointer(page, x, y, now) {
+                self.area = Area::Content;
+                let out = self.pages.press(page, Button::Ok, self.view, self.lang, now);
+                self.page_outcome(out, now)
+            } else {
+                Outcome::None
+            };
+            self.note_move(&before, "click", now);
+            return outcome;
+        }
+        let outcome = match target {
             Some(Target::MenuItem(i)) => {
                 self.select(MenuId::ALL[i], now);
                 Outcome::None
@@ -1679,7 +1758,7 @@ impl Browse {
     pub fn wheel(&mut self, x: f32, notches: i32, now: f64) {
         const STEP: f32 = 100.0;
         let delta = -(notches as f32) * STEP;
-        let menu_w = if self.menu_open() { MENU_W_OPEN } else { MENU_W };
+        let menu_w = self.menu_width();
         if x < menu_w {
             let visible = menu_list_bottom(self.view.1) - MENU_LIST_TOP;
             let max = (menu_list_height() - visible).max(0.0);
@@ -1692,6 +1771,7 @@ impl Browse {
                 let to = (self.home.scroll_y.target() + delta).clamp(0.0, self.rows_max_scroll());
                 self.home.scroll_y.wheel_to(to, now);
             }
+            m if Pages::handles(m) => self.pages.wheel(m, notches, self.view, now),
             m => {
                 let Some(section) = m.section() else { return };
                 let s = section.index();
@@ -1723,6 +1803,13 @@ impl Browse {
             || self.grids.iter().any(|g| g.scroll_y.moving(now))
             || self.menu.scroll.moving(now)
             || self.toast.as_ref().is_some_and(|(_, t)| now - t < TOAST_SECONDS)
+            || self.pages.moving(self.menu.selected, now)
+    }
+
+    /// The side menu's width now, in the content's units (kept open, it is
+    /// beside the content, which starts at MENU_W in its own units).
+    pub fn menu_width(&self) -> f32 {
+        if self.menu_open() && !self.pinned { MENU_W_OPEN } else { MENU_W }
     }
 
     pub fn show_toast(&mut self, text: &str, now: f64) {

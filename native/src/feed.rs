@@ -106,6 +106,9 @@ pub struct Row {
     pub failed: Option<Failure>,
     /// Shows the last run's cards until its fresh first page arrives.
     pub stale: bool,
+    /// Turned off in the settings («Continue watching» on the home screen):
+    /// neither shown nor asked for.
+    pub hidden: bool,
 }
 
 impl Row {
@@ -122,13 +125,14 @@ impl Row {
             loading_more: false,
             failed: None,
             stale: false,
+            hidden: false,
         }
     }
 
     /// Shown on screen: loading, or with cards. A row that came back empty
     /// or failed takes no space (MovieRow renders nothing).
     pub fn shown(&self) -> bool {
-        self.loading || !self.items.is_empty()
+        !self.hidden && (self.loading || !self.items.is_empty())
     }
 
     /// Cards to draw: the items, or empty cards while the first page loads.
@@ -386,7 +390,7 @@ impl Feed {
     /// loadRowsWithConcurrency (the API runs three requests at once).
     pub fn want_home(&mut self) {
         for (i, row) in self.rows.iter_mut().enumerate() {
-            if !row.requested {
+            if !row.requested && !row.hidden {
                 row.requested = true;
                 self.wanted.push((row.call(row.page), Ticket::Row { row: i, page: row.page }));
             }

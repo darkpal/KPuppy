@@ -287,7 +287,7 @@ fn format_hm(h: u32, m: u32, lang: crate::i18n::Lang) -> String {
 }
 
 /// LG remote's colour keys: one to four dots (RemoteKeyDots).
-fn remote_dots(p: &mut Painter, x: f32, y: f32, count: usize, c: Color) {
+pub(crate) fn remote_dots(p: &mut Painter, x: f32, y: f32, count: usize, c: Color) {
     let d = 7.0;
     let spots: &[(f32, f32)] = match count {
         1 => &[(10.5, 10.5)],

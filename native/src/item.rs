@@ -79,8 +79,11 @@ pub enum Outcome {
         id: u64,
         kind: String,
     },
-    /// An actor or director: the search comes in stage 5.
-    Person,
+    /// An actor or director: a search for them (pushPersonSearch).
+    Person {
+        name: String,
+        director: bool,
+    },
     Trailer {
         url: String,
         title: String,
@@ -104,6 +107,8 @@ pub enum Hit {
     Option(usize),
     Genre(usize),
     Cast(usize),
+    /// A director's name: the pointer only, as in the web app.
+    Director(usize),
     Similar(usize),
     Folder(usize),
     OpenDetails,
@@ -269,6 +274,14 @@ impl ItemPage {
     pub fn cast(&self) -> &[String] {
         let all = self.details.as_ref().map_or(&[][..], |d| &d.actors[..]);
         if self.expanded { all } else { &all[..all.len().min(SUMMARY_CAST)] }
+    }
+
+    /// The search for the actor shown `i`-th.
+    fn person(&self, i: usize) -> Outcome {
+        match self.cast().get(i) {
+            Some(name) => Outcome::Person { name: name.clone(), director: false },
+            None => Outcome::None,
+        }
     }
 
     fn has_trailer(&self) -> bool {
@@ -654,7 +667,7 @@ impl ItemPage {
                     }
                     Outcome::None
                 }
-                Button::Ok => Outcome::Person,
+                Button::Ok => self.person(self.meta_focus),
                 _ => Outcome::None,
             },
             Focus::Similar => {
@@ -914,7 +927,11 @@ impl ItemPage {
                 self.meta_focus = i;
                 self.press(Button::Ok, remembered, now)
             }
-            Hit::Cast(_) => Outcome::Person,
+            Hit::Cast(i) => self.person(i),
+            Hit::Director(i) => match self.details.as_ref().and_then(|d| d.directors.get(i)) {
+                Some(name) => Outcome::Person { name: name.clone(), director: true },
+                None => Outcome::None,
+            },
             Hit::Similar(i) => self.similar.get(i).map_or(Outcome::None, |item| Outcome::Open(item.clone())),
         }
     }

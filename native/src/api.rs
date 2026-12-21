@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::details::{self, Device, Folder, MediaLinks, Watching};
 use crate::kinopub::{self, Country, DeviceCode, Genre, Item, Page, Poll, Query, User};
+use crate::lists;
 use crate::net::{Request, Response, Transport, sanitize_path};
 use crate::session::{AuthError, Session};
 use crate::subtitles::{self, Cue};
@@ -89,6 +90,46 @@ pub enum Ticket {
     },
     /// The device's details, to give it the web app's settings once.
     DeviceDefaults,
+    // Stage 5's screens.
+    History {
+        page: u32,
+    },
+    ClearHistory {
+        id: u64,
+    },
+    BookmarkItems {
+        folder: u64,
+        page: u32,
+    },
+    CreateFolder,
+    RemoveFolder {
+        folder: u64,
+    },
+    Collections {
+        page: u32,
+    },
+    CollectionItems {
+        id: u64,
+    },
+    Types,
+    /// A search; `seq` tells an old answer from the latest.
+    Search {
+        seq: u64,
+    },
+    Tv,
+    /// «I'm watching» page's list, and the card fields of its titles.
+    WatchingPage,
+    PageMeta {
+        id: u64,
+    },
+    /// The settings page's own copy of the device's settings.
+    SettingsDevice,
+    /// The device's settings, to work out the recommended ones from.
+    SettingsRecommend,
+    /// A setting changed on the settings page, or the recommended ones.
+    SettingsSave {
+        recommended: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -144,6 +185,27 @@ pub enum Call {
     },
     /// A subtitle file, read into cues.
     Subtitles(String),
+    History {
+        page: u32,
+    },
+    ClearHistory(u64),
+    BookmarkItems {
+        folder: u64,
+        page: u32,
+    },
+    CreateFolder(String),
+    RemoveFolder(u64),
+    Collections {
+        page: u32,
+    },
+    CollectionItems(u64),
+    Types,
+    Search {
+        q: String,
+        field: Option<&'static str>,
+        kind: Option<String>,
+    },
+    Tv,
 }
 
 /// The cache key of a title's details (the web app's `item:nolinks:<id>`).
@@ -172,6 +234,16 @@ impl Call {
             Call::Folders => Some("bookmarks".into()),
             Call::Device => Some("device:info".into()),
             Call::Subtitles(url) => Some(format!("subtitles:{url}")),
+            Call::History { page } => Some(format!("history:{page}")),
+            Call::BookmarkItems { folder, page } => Some(format!("bookmarks:{folder}:{page}")),
+            Call::Collections { page } => Some(format!("collections:{page}")),
+            Call::CollectionItems(id) => Some(format!("collection:{id}")),
+            Call::Types => Some("types".into()),
+            Call::Search { q, field, kind } => {
+                Some(format!("search:{q}:{}:{}", field.unwrap_or(""), kind.as_deref().unwrap_or("")))
+            }
+            Call::Tv => Some("tv".into()),
+            Call::ClearHistory(_) | Call::CreateFolder(_) | Call::RemoveFolder(_) => None,
             Call::DeviceCode
             | Call::Poll(_)
             | Call::Notify(_)
@@ -213,6 +285,12 @@ pub enum Data {
     Progress(Option<Watching>),
     Device(Device),
     Cues(Vec<Cue>),
+    History(lists::HistoryPage),
+    Collections(lists::CollectionsPage),
+    Types(Vec<lists::ContentType>),
+    Channels(Vec<lists::Channel>),
+    /// A bookmark folder just made.
+    Folder(Folder),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -636,6 +714,54 @@ fn run(call: &Call, transport: &dyn Transport, session: &Session, base: &str, lo
             // A file on KinoPub's servers: no token goes with it.
             let r = ok(send(crate::net::Request::get(url.clone()), false, transport, session, base, log)?)?;
             Data::Cues(subtitles::parse(&r.body))
+        }
+        Call::History { page } => {
+            let r = ok(send(lists::history_request(base, *page, 50), true, transport, session, base, log)?)?;
+            Data::History(lists::parse_history(&r.body).map_err(bad)?)
+        }
+        Call::ClearHistory(id) => {
+            ok(send(lists::clear_history_request(base, *id), true, transport, session, base, log)?)?;
+            Data::Done
+        }
+        Call::BookmarkItems { folder, page } => {
+            let r = ok(send(
+                lists::bookmark_items_request(base, *folder, *page, 50),
+                true,
+                transport,
+                session,
+                base,
+                log,
+            )?)?;
+            Data::Page(lists::parse_bookmark_items(&r.body, *page, 50).map_err(bad)?)
+        }
+        Call::CreateFolder(title) => {
+            let r = ok(send(lists::create_folder_request(base, title), true, transport, session, base, log)?)?;
+            Data::Folder(lists::parse_created_folder(&r.body, title).map_err(bad)?)
+        }
+        Call::RemoveFolder(folder) => {
+            ok(send(lists::remove_folder_request(base, *folder), true, transport, session, base, log)?)?;
+            Data::Done
+        }
+        Call::Collections { page } => {
+            let r = ok(send(lists::collections_request(base, *page, 40), true, transport, session, base, log)?)?;
+            Data::Collections(lists::parse_collections(&r.body).map_err(bad)?)
+        }
+        Call::CollectionItems(id) => {
+            let r = ok(send(lists::collection_items_request(base, *id), true, transport, session, base, log)?)?;
+            Data::Items(details::parse_items(&r.body).map_err(bad)?)
+        }
+        Call::Types => {
+            let r = ok(send(lists::types_request(base), true, transport, session, base, log)?)?;
+            Data::Types(lists::parse_types(&r.body).map_err(bad)?)
+        }
+        Call::Search { q, field, kind } => {
+            let request = lists::search_request(base, q, *field, kind.as_deref(), 48);
+            let r = ok(send(request, true, transport, session, base, log)?)?;
+            Data::Items(details::parse_items(&r.body).map_err(bad)?)
+        }
+        Call::Tv => {
+            let r = ok(send(lists::tv_request(base), true, transport, session, base, log)?)?;
+            Data::Channels(lists::parse_channels(&r.body).map_err(bad)?)
         }
     };
     Ok(Arc::new(data))

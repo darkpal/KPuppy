@@ -4,9 +4,11 @@
 //!
 //! It answers the requests the app makes at `BASE` with titles
 //! from native/testdata, and its streams are public test streams (Big Buck
-//! Bunny at Mux, Apple's bipbop with two voices and subtitles). Positions,
-//! "watched" marks, "I'm watching" and bookmarks live in memory, and
-//! `state()` reports them for the scenarios.
+//! Bunny at Mux, Apple's bipbop with two voices and subtitles; Akamai's and
+//! Unified Streaming's test live streams for the channels). Positions,
+//! "watched" marks, "I'm watching", bookmarks and their folders, the history
+//! and the device's settings live in memory, and `state()` reports them for
+//! the scenarios.
 //!
 //! It is switched on for one launch by the control channel (`FAKE next`)
 //! or by `KPUPPY_FAKE=1`; the app then keeps its session, home screen and
@@ -40,6 +42,33 @@ const MUX_SECONDS: u32 = 634;
 const BIPBOP: &str =
     "https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_16x9/bipbop_16x9_variant.m3u8";
 const BIPBOP_SECONDS: u32 = 1800;
+/// Live TV: public test live streams, and one channel without an address.
+const CHANNELS: [(&str, &str, Option<&str>); 6] = [
+    (
+        "Тестовый канал 1",
+        "https://cph-p2p-msl.akamaized.net/hls/live/2000341/test/master.m3u8",
+        Some("tobor-the-great"),
+    ),
+    ("Тестовый канал 2", "https://demo.unified-streaming.com/k8s/live/stable/scte35.isml/.m3u8", Some("time-machine")),
+    ("Фильм по кругу", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", None),
+    (
+        "Канал с очень длинным названием, которое не помещается в две строки карточки",
+        "https://cph-p2p-msl.akamaized.net/hls/live/2000341/test/master.m3u8",
+        Some("vertigo"),
+    ),
+    ("Без адреса", "", Some("robot-monster")),
+    ("Ёлка", "https://demo.unified-streaming.com/k8s/live/stable/scte35.isml/.m3u8", None),
+];
+/// Content types of the search filter (/v1/types).
+const TYPE_TITLES: [(&str, &str); 7] = [
+    ("movie", "Фильмы"),
+    ("serial", "Сериалы"),
+    ("concert", "Концерты"),
+    ("3D", "3D"),
+    ("documovie", "Документальные фильмы"),
+    ("docuserial", "Документальные сериалы"),
+    ("tvshow", "ТВ шоу"),
+];
 
 const CATALOG: &str = include_str!("../testdata/catalog.tsv");
 const POSTERS: [(&str, &[u8]); 44] = [
@@ -107,10 +136,18 @@ struct State {
     progress: BTreeMap<(u64, u32, u32), (u32, i32)>,
     watchlist: BTreeSet<u64>,
     folders: BTreeMap<u64, BTreeSet<u64>>,
+    folder_names: BTreeMap<u64, String>,
     streaming_type: u64,
+    server: u64,
+    /// support4k, supportHevc, supportHdr, supportSsl, mixedPlaylist.
+    device_toggles: [u8; 5],
     marks: Vec<String>,
     toggles: u32,
     settings_applied: u32,
+    /// What was watched, newest first: (id, season, episode).
+    history: Vec<(u64, u32, u32)>,
+    history_cleared: u32,
+    searches: u32,
 }
 
 pub struct Fake {
@@ -134,6 +171,27 @@ fn response(status: u16, body: Vec<u8>) -> Result<Response, NetError> {
 
 fn json_response(v: Value) -> Result<Response, NetError> {
     response(200, v.to_string().into_bytes())
+}
+
+/// %XX escapes as UTF-8 (the search words).
+fn decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            out.push(hi * 16 + lo);
+            i += 3;
+        } else {
+            out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn query(url: &str) -> BTreeMap<String, String> {
@@ -179,7 +237,18 @@ impl Fake {
                 id += 1;
             }
         }
-        let state = State { streaming_type: 4, ..State::default() };
+        let mut state = State { streaming_type: 4, server: 7, device_toggles: [1, 1, 0, 1, 0], ..State::default() };
+        state.folder_names = [(1u64, "Избранное"), (2, "Посмотреть позже"), (3, "Для детей")]
+            .into_iter()
+            .map(|(id, t)| (id, t.to_owned()))
+            .collect();
+        // A history to start with: films, and episodes of series.
+        for t in titles.iter().filter(|t| t.kind == "movie").skip(5).take(14) {
+            state.history.push((t.id, 0, 1));
+        }
+        for (i, t) in titles.iter().filter(|t| is_series(t.kind)).take(22).enumerate() {
+            state.history.insert(i * 2 % (state.history.len() + 1), (t.id, 1 + i as u32 % 2, 1 + i as u32 % 4));
+        }
         Fake { titles, state: Mutex::new(state) }
     }
 
@@ -319,8 +388,14 @@ impl Fake {
             "toggles": s.toggles,
             "watchlist": s.watchlist.len(),
             "bookmarked": s.folders.values().map(BTreeSet::len).sum::<usize>(),
+            "folders": s.folder_names.len(),
             "settings_applied": s.settings_applied,
             "streaming_type": s.streaming_type,
+            "server": s.server,
+            "device_toggles": s.device_toggles,
+            "history": s.history.len(),
+            "history_cleared": s.history_cleared,
+            "searches": s.searches,
         })
         .to_string()
     }
@@ -395,6 +470,8 @@ impl Fake {
                 let status = if time + 60 >= length { 1 } else { 0 };
                 s.progress.insert((id, season, video), (time, status));
                 s.marks.push(format!("s{season}e{video} {time}"));
+                s.history.retain(|h| h.0 != id);
+                s.history.insert(0, (id, season, video));
                 json_response(json!({"status": 200}))
             }
             "/v1/watching/toggle" => {
@@ -416,11 +493,95 @@ impl Fake {
                 json!({"user": {"username": "fake", "avatar": "", "subscription": {"active": true, "end_time": 1798761600, "days": 99}}}),
             ),
             "/v1/bookmarks" => {
-                let items: Vec<Value> = [(1u64, "Избранное"), (2, "Посмотреть позже"), (3, "Для детей")]
+                let items: Vec<Value> = s
+                    .folder_names
                     .iter()
                     .map(|(id, title)| json!({"id": id, "title": title, "count": s.folders.get(id).map_or(0, BTreeSet::len)}))
                     .collect();
                 json_response(json!({"items": items}))
+            }
+            p if p.starts_with("/v1/bookmarks/") && p[14..].parse::<u64>().is_ok() => {
+                let folder = p[14..].parse::<u64>().unwrap_or(0);
+                if !s.folder_names.contains_key(&folder) {
+                    return response(404, b"{}".to_vec());
+                }
+                let ids = s.folders.get(&folder).cloned().unwrap_or_default();
+                let items: Vec<Value> = ids.iter().filter_map(|id| self.title(*id)).map(|t| self.card(t)).collect();
+                json_response(self.page(items, &q))
+            }
+            "/v1/history" => {
+                let items: Vec<Value> = s
+                    .history
+                    .iter()
+                    .filter_map(|&(id, season, episode)| {
+                        let t = self.title(id)?;
+                        let media = if is_series(t.kind) {
+                            json!({"snumber": season, "number": episode, "title": format!("Серия номер {episode}"), "thumbnail": t.poster})
+                        } else {
+                            json!({"number": 1, "title": ""})
+                        };
+                        Some(json!({"item": self.card(t), "media": media, "last_seen": 1_766_000_000}))
+                    })
+                    .collect();
+                json_response(self.page(items, &q))
+            }
+            "/v1/types" => {
+                let items: Vec<Value> =
+                    TYPE_TITLES.iter().map(|(id, title)| json!({"id": id, "title": title})).collect();
+                json_response(json!({"items": items}))
+            }
+            "/v1/items/search" => {
+                s.searches += 1;
+                let words = decode(q.get("q").map_or("", String::as_str)).to_lowercase();
+                let field = q.get("field").map(String::as_str);
+                let kind = q.get("type").map(String::as_str);
+                let perpage = q.get("perpage").and_then(|p| p.parse().ok()).unwrap_or(20usize);
+                // A person plays in every third title; titles match their words.
+                let items: Vec<Value> = self
+                    .titles
+                    .iter()
+                    .filter(|t| kind.is_none_or(|k| t.kind == k))
+                    .filter(|t| match field {
+                        Some("actor") | Some("director") => t.id.is_multiple_of(3),
+                        _ => t.title.to_lowercase().contains(&words),
+                    })
+                    .take(perpage)
+                    .map(|t| self.card(t))
+                    .collect();
+                json_response(json!({"items": items}))
+            }
+            "/v1/collections" => {
+                let names =
+                    ["Космос", "Монстры", "Классика", "Чёрно-белое", "Приключения", "Ужасы", "Роботы", "Острова"];
+                let items: Vec<Value> = (1..=46u64)
+                    .map(|id| {
+                        let name = names[(id as usize * 5) % names.len()];
+                        json!({"id": id, "title": format!("{name} — подборка {id}"), "count": 6 + id % 9})
+                    })
+                    .collect();
+                json_response(self.page(items, &q))
+            }
+            "/v1/collections/view" => {
+                let id = num("id").unwrap_or(0);
+                let items: Vec<Value> = self
+                    .titles
+                    .iter()
+                    .filter(|t| t.id % 46 == id % 46 || (t.id + id).is_multiple_of(9))
+                    .take(16)
+                    .map(|t| self.card(t))
+                    .collect();
+                json_response(json!({"items": items}))
+            }
+            "/v1/tv" => {
+                let items: Vec<Value> = CHANNELS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (title, url, logo))| {
+                        let logo = logo.map(|l| format!("{BASE}/posters/{l}.jpg")).unwrap_or_default();
+                        json!({"id": i + 1, "title": title, "stream": url, "logos": {"s": logo}})
+                    })
+                    .collect();
+                json_response(json!({"channels": items}))
             }
             "/v1/bookmarks/get-item-folders" => {
                 let item = num("item").unwrap_or(0);
@@ -434,13 +595,21 @@ impl Fake {
             }
             "/v1/device/info" => {
                 let st = s.streaming_type;
+                let server = s.server;
+                let t = s.device_toggles;
                 json_response(json!({"device": {"id": 42, "settings": {
                     "streamingType": {"value": [
                         {"id": 1, "label": "HLS", "selected": u8::from(st == 1)},
                         {"id": 2, "label": "HLS2", "selected": u8::from(st == 2)},
                         {"id": 4, "label": "HLS4", "selected": u8::from(st == 4)},
                     ]},
-                    "serverLocation": {"value": [{"id": 7, "label": "Германия", "selected": 1}, {"id": 8, "label": "Нидерланды", "selected": 0}]},
+                    "serverLocation": {"value": [
+                        {"id": 7, "label": "Германия", "selected": u8::from(server == 7)},
+                        {"id": 8, "label": "Нидерланды", "selected": u8::from(server == 8)},
+                        {"id": 9, "label": "Россия", "selected": u8::from(server == 9)},
+                    ]},
+                    "support4k": {"value": t[0]}, "supportHevc": {"value": t[1]}, "supportHdr": {"value": t[2]},
+                    "supportSsl": {"value": t[3]}, "mixedPlaylist": {"value": t[4]},
                 }}}))
             }
             p if p.starts_with("/v1/items/") => {
@@ -493,7 +662,33 @@ impl Fake {
                 if let Some(t) = json_body["streamingType"].as_u64() {
                     s.streaming_type = t;
                 }
+                if let Some(id) = json_body["serverLocation"].as_u64() {
+                    s.server = id;
+                }
+                for (i, key) in crate::details::TOGGLES.iter().enumerate() {
+                    if let Some(v) = json_body[*key].as_u64() {
+                        s.device_toggles[i] = u8::from(v != 0);
+                    }
+                }
                 s.settings_applied += 1;
+                json_response(json!({"status": 200}))
+            }
+            "/v1/history/clear-for-item" => {
+                let id = field("id");
+                s.history.retain(|h| h.0 != id);
+                s.history_cleared += 1;
+                json_response(json!({"status": 200}))
+            }
+            "/v1/bookmarks/create" => {
+                let title = json_body["title"].as_str().unwrap_or("").to_owned();
+                let id = s.folder_names.keys().max().copied().unwrap_or(0) + 1;
+                s.folder_names.insert(id, title.clone());
+                json_response(json!({"status": 200, "folder": {"id": id, "title": title}}))
+            }
+            "/v1/bookmarks/remove-folder" => {
+                let folder = field("folder");
+                s.folder_names.remove(&folder);
+                s.folders.remove(&folder);
                 json_response(json!({"status": 200}))
             }
             // Signing in: a code that is approved at once.

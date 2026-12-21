@@ -34,3 +34,6 @@ subtitleBackground	Background	Подложка	Підкладка	Hintergrund
 streamInfo	Stream details	Сведения о потоке	Відомості про потік	Stream-Details
 bufferAhead	buffer {n} s	буфер {n} с	буфер {n} с	Puffer {n} s
 searchLater	Search comes in stage 5	Поиск появится на этапе 5	Пошук з'явиться на етапі 5	Die Suche kommt in Phase 5
+keySpace	Space	Пробел	Пробіл	Leerzeichen
+keyClear	Clear	Очистить	Очистити	Löschen
+keyDone	Done	Готово	Готово	Fertig

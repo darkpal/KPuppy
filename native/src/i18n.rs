@@ -11,8 +11,9 @@ use std::sync::OnceLock;
 static TABLE: &str = include_str!("../assets/i18n.tsv");
 static NATIVE: &str = include_str!("../assets/i18n-native.tsv");
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Lang {
+    #[default]
     En,
     Ru,
     Uk,

@@ -30,27 +30,27 @@ use crate::kinopub::Item;
 use crate::stats::FrameStats;
 use crate::text::{BOLD, MEDIUM, REGULAR, Style, Text};
 
-const CARD_BG: Color = Color::rgb(0x1f1f1f);
+pub(crate) const CARD_BG: Color = Color::rgb(0x1f1f1f);
 const SKELETON_LINE: Color = Color::rgb(0x2a2a2a);
-const RED: Color = Color::rgb(0xe50914);
-const WHITE: Color = Color::rgb(0xffffff);
+pub(crate) const RED: Color = Color::rgb(0xe50914);
+pub(crate) const WHITE: Color = Color::rgb(0xffffff);
 const MENU_ICON: Color = Color::rgb(0x888888);
 const MENU_FOCUS: Color = Color::rgb(0x2a2a2a);
 const MENU_LINE: Color = Color::rgb(0x2a2a2a);
 const RATING_TEXT: Color = Color::rgb(0xe5e5e5);
-const FILTER_LABEL: Color = Color::rgb(0xa8a8a8);
-const FILTER_LABEL_FOCUSED: Color = Color::rgb(0xffb3b8);
-const FILTER_VALUE_SET: Color = Color::rgb(0xff8a92);
-const FILTER_FOCUS_BG: Color = Color([229, 9, 20, 46]);
-const FILTER_SET_BG: Color = Color([229, 9, 20, 36]);
-const DROPDOWN_BORDER: Color = Color::rgb(0x333333);
-const MUTED: Color = Color::rgb(0x8c8c8c);
-const GREY: Color = Color::rgb(0x808080);
-const SOFT: Color = Color::rgb(0xb3b3b3);
-const GOOD: Color = Color::rgb(0x46d369);
-const GREEN: Color = Color::rgb(0x2ecc71);
-const YELLOW: Color = Color::rgb(0xe8b020);
-const BADGE_BG: Color = Color([0, 0, 0, 179]);
+pub(crate) const FILTER_LABEL: Color = Color::rgb(0xa8a8a8);
+pub(crate) const FILTER_LABEL_FOCUSED: Color = Color::rgb(0xffb3b8);
+pub(crate) const FILTER_VALUE_SET: Color = Color::rgb(0xff8a92);
+pub(crate) const FILTER_FOCUS_BG: Color = Color([229, 9, 20, 46]);
+pub(crate) const FILTER_SET_BG: Color = Color([229, 9, 20, 36]);
+pub(crate) const DROPDOWN_BORDER: Color = Color::rgb(0x333333);
+pub(crate) const MUTED: Color = Color::rgb(0x8c8c8c);
+pub(crate) const GREY: Color = Color::rgb(0x808080);
+pub(crate) const SOFT: Color = Color::rgb(0xb3b3b3);
+pub(crate) const GOOD: Color = Color::rgb(0x46d369);
+pub(crate) const GREEN: Color = Color::rgb(0x2ecc71);
+pub(crate) const YELLOW: Color = Color::rgb(0xe8b020);
+pub(crate) const BADGE_BG: Color = Color([0, 0, 0, 179]);
 const RATINGS_BG: Color = Color([0, 0, 0, 166]);
 const SHADOW: Color = Color([0, 0, 0, 140]);
 const PROGRESS_BG: Color = Color([255, 255, 255, 64]);
@@ -120,6 +120,34 @@ impl Painter<'_> {
     pub(crate) fn bordered(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, border: Color, fill: Color) {
         self.round_rect(x, y, w, h, r, fill);
         self.outline(x, y, w, h, r, t, border);
+    }
+
+    /// A dashed border (CSS `border: dashed`): dashes three borders long
+    /// along the sides, the rounded corners whole.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn dashed_outline(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, c: Color) {
+        let corner = r.max(t);
+        for (cx, cy) in [(x, y), (x + w - corner, y), (x, y + h - corner), (x + w - corner, y + h - corner)] {
+            self.clip(cx, cy, corner, corner);
+            self.outline(x, y, w, h, r, t, c);
+            self.unclip();
+        }
+        let dash = 3.0 * t;
+        let along = |from: f32, to: f32| {
+            // Whole dashes, spread evenly between the corners.
+            let length = to - from;
+            let n = ((length + dash) / (2.0 * dash)).floor().max(1.0);
+            let gap = if n > 1.0 { (length - n * dash) / (n - 1.0) } else { 0.0 };
+            (0..n as usize).map(move |i| from + i as f32 * (dash + gap)).collect::<Vec<f32>>()
+        };
+        for dx in along(x + corner + t, x + w - corner - t) {
+            self.rect(dx, y, dash, t, c);
+            self.rect(dx, y + h - t, dash, t, c);
+        }
+        for dy in along(y + corner + t, y + h - corner - t) {
+            self.rect(x, dy, t, dash, c);
+            self.rect(x + w - t, dy, t, dash, c);
+        }
     }
 
     /// The border of a rounded box, `t` wide, inside it.
@@ -241,6 +269,11 @@ pub(crate) struct CardDraw<'a> {
     pub(crate) poster: Option<(ImageTexture, f32)>,
     /// Seconds the card has had the focus (for the scrolling title).
     pub(crate) focus_age: f64,
+    /// A red badge in the top right instead of new episodes' «+N» (the
+    /// history's «S2E5», «I'm watching»'s «3 new»).
+    pub(crate) badge: Option<&'a str>,
+    /// No year badge (the history's series cards).
+    pub(crate) hide_year: bool,
 }
 
 impl CardDraw<'_> {
@@ -269,15 +302,35 @@ pub(crate) fn card_scale(b: &Browse, key: FocusKey, now: f64) -> f32 {
 /// Draws the current browsing page, the menu over it, the clock and the
 /// toast.
 pub fn draw(p: &mut Painter, b: &Browse) {
+    let shift = p.px(pin_shift(b));
+    p.gfx.shift_x = shift;
     match b.menu.selected {
         MenuId::Home => draw_home(p, b),
         MenuId::Profile => draw_profile(p, b),
         m if m.section().is_some() => draw_grid(p, b),
+        m if crate::pages::Pages::handles(m) => {
+            {
+                let mut drawn = b.drawn.borrow_mut();
+                drawn.retry = None;
+                drawn.chips.clear();
+                drawn.dropdown = None;
+            }
+            b.pages.draw(m, p, b.view, b.area == browse::Area::Content);
+        }
         m => draw_placeholder(p, b, m),
     }
+    p.gfx.shift_x = 0.0;
     draw_menu(p, b);
+    p.gfx.shift_x = shift;
     draw_clock(p, b.view);
     draw_toast(p, b);
+    p.gfx.shift_x = 0.0;
+}
+
+/// How far right the content is drawn: beside the menu kept open
+/// (pinSideMenu), whose width less the folded menu's it is.
+pub fn pin_shift(b: &Browse) -> f32 {
+    if b.pinned { MENU_W_OPEN - MENU_W } else { 0.0 }
 }
 
 fn draw_home(p: &mut Painter, b: &Browse) {
@@ -341,6 +394,8 @@ fn draw_home(p: &mut Painter, b: &Browse) {
                     scale: card_scale(b, key, now),
                     poster,
                     focus_age: now - b.focus_since,
+                    badge: None,
+                    hide_year: false,
                 });
             } else if let Some(item) = item {
                 p.prefetch(item, &ROW_CARD, 10_000 + priority);
@@ -440,6 +495,8 @@ fn draw_grid(p: &mut Painter, b: &Browse) {
                     scale: card_scale(b, key, now),
                     poster,
                     focus_age: now - b.focus_since,
+                    badge: None,
+                    hide_year: false,
                 });
             } else if let Some(item) = item {
                 p.prefetch(item, &style, 10_000 + priority);
@@ -759,11 +816,13 @@ pub(crate) fn card_overlays(p: &mut Painter, c: &CardDraw, item: &Item) {
     }
     let right = px0 + pw - 8.0;
     let mut y = py0 + 8.0;
-    if item.year > 0 {
+    if item.year > 0 && !c.hide_year {
         y += badge(p, Some(right), 0.0, y, &item.year.to_string(), BOLD, BADGE_BG) + 4.0;
     }
     let episodes = item.episodes.filter(|e| e.total > 0);
-    if let Some(e) = episodes.filter(|e| e.new > 0) {
+    if let Some(text) = c.badge {
+        badge(p, Some(right), 0.0, y, text, BOLD, RED);
+    } else if let Some(e) = episodes.filter(|e| e.new > 0) {
         badge(p, Some(right), 0.0, y, &format!("+{}", e.new), BOLD, RED);
     }
     // Watched episodes, or how much of a film was watched, along the bottom
@@ -818,12 +877,14 @@ pub(crate) fn card_overlays(p: &mut Painter, c: &CardDraw, item: &Item) {
 pub(crate) fn draw_menu(p: &mut Painter, b: &Browse) {
     let view_h = b.view.1;
     let open = b.menu_open();
-    let w = if open { MENU_W_OPEN } else { MENU_W };
+    // Kept open (pinSideMenu), it shows its labels with or without the focus.
+    let labels = open || b.pinned;
+    let w = if labels { MENU_W_OPEN } else { MENU_W };
     // Opaque: the expanded menu covers the content instead of pushing it
     // aside (the web app's 95 % would let posters show through).
     p.rect(0.0, 0.0, w, view_h, Color([20, 20, 20, 255]));
     p.rect(w - 1.0, 0.0, 1.0, view_h, MENU_LINE);
-    let logo = if open { "KPuppy" } else { "K" };
+    let logo = if labels { "KPuppy" } else { "K" };
     let lw = p.measure(BOLD, 20.0, logo);
     p.text_box(BOLD, 20.0, 23.4, (w - lw) / 2.0, MENU_PAD + 10.0, logo, RED, lw + 2.0);
 
@@ -835,7 +896,7 @@ pub(crate) fn draw_menu(p: &mut Painter, b: &Browse) {
         if y + MENU_ITEM_H < MENU_LIST_TOP || y > list_bottom {
             continue;
         }
-        menu_item(p, b, i, y, w, open);
+        menu_item(p, b, i, y, w, open, labels);
         if MenuId::ALL[i].separator_after() {
             p.rect(16.0, y + MENU_ITEM_H + 4.0 + 10.0, w - 32.0, 1.0, MENU_LINE);
         }
@@ -843,10 +904,11 @@ pub(crate) fn draw_menu(p: &mut Painter, b: &Browse) {
     p.unclip();
     let profile_top = browse::menu_profile_top(view_h);
     p.rect(0.0, profile_top - 8.0 - 8.0 - 1.0, w - 1.0, 1.0, MENU_LINE);
-    menu_item(p, b, MenuId::ALL.len() - 1, profile_top, w, open);
+    menu_item(p, b, MenuId::ALL.len() - 1, profile_top, w, open, labels);
 }
 
-pub(crate) fn menu_item(p: &mut Painter, b: &Browse, i: usize, y: f32, w: f32, open: bool) {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn menu_item(p: &mut Painter, b: &Browse, i: usize, y: f32, w: f32, open: bool, labels: bool) {
     let id = MenuId::ALL[i];
     let focused = open && b.menu.focus == i;
     let selected = b.menu.selected == id;
@@ -863,7 +925,7 @@ pub(crate) fn menu_item(p: &mut Painter, b: &Browse, i: usize, y: f32, w: f32, o
     }
     let color = if focused || selected { WHITE } else { MENU_ICON };
     p.icon(id.icon(), 3.0 + 16.0 + 6.0, y + (MENU_ITEM_H - 36.0) / 2.0, 36.0, color);
-    if open {
+    if labels {
         let x = 3.0 + 16.0 + 48.0 + 16.0;
         p.text_box(REGULAR, 18.0, MENU_ITEM_H, x, y, id.label(p.lang), WHITE, w - x - 8.0);
     }
@@ -879,6 +941,15 @@ pub fn clock_text(unix: i64, lang: Lang) -> Option<String> {
     } else {
         format!("{h}:{m:02}")
     })
+}
+
+/// Where the clock in the top right corner begins: what sits at the top of
+/// a page ends before it.
+pub(crate) fn clock_left(p: &mut Painter, view_w: f32) -> f32 {
+    match clock_text(p.unix, p.lang) {
+        Some(text) => view_w - 24.0 - (p.measure(MEDIUM, 26.0, &text) + 28.0),
+        None => view_w - 24.0,
+    }
 }
 
 pub(crate) fn draw_clock(p: &mut Painter, view: (f32, f32)) {
