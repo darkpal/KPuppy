@@ -425,22 +425,27 @@ class PagesRun(Scenario):
         self.guard("before the TV's player")
         time.sleep(1.0)
         self.press("Ok", pause=0.2)
+        # While «Photo & Video» is in front only the TV is asked (the app
+        # is in the background); it is closed whatever happens.
+        opened = False
         front = ""
-        deadline = time.monotonic() + 15.0
-        while time.monotonic() < deadline:
-            front = self.tv.foreground()
-            if front == TV_PLAYER:
-                break
-            time.sleep(0.5)
-        self.check("TV player: «Photo & Video» opens", front == TV_PLAYER, "front {}".format(front))
-        tree = self.c.tree()
-        self.check("TV player: the app's own player stays shut", tree.get("screen") != "player", "screen {}".format(tree.get("screen")))
-        if front == TV_PLAYER:
-            time.sleep(8.0)
-            self.picture("tv-player")
-            self.guard("TV player")
-            self.extra["tvplayer_front_after_8s"] = self.tv.foreground()
-        self.tv.close_tv_player()
+        try:
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                front = self.tv.foreground()
+                if front == TV_PLAYER:
+                    opened = True
+                    break
+                time.sleep(0.5)
+            self.check("TV player: «Photo & Video» opens", opened, "front {}".format(front))
+            if opened:
+                time.sleep(8.0)
+                self.picture("tv-player")
+                self.guard("TV player")
+                self.extra["tvplayer_front_after_8s"] = self.tv.foreground()
+        finally:
+            if opened or self.tv.foreground() == TV_PLAYER:
+                self.tv.close_tv_player()
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
             front = self.tv.foreground()
@@ -453,6 +458,8 @@ class PagesRun(Scenario):
             time.sleep(2.0)
             front = self.tv.foreground()
         self.check("TV player: the app is in front again", front == APP_ID, "front {}".format(front))
+        tree = self.c.tree()
+        self.check("TV player: the app's own player stayed shut", tree.get("screen") == "card", "screen {}".format(tree.get("screen")))
         self.open("settings", "settings", lambda e: not e.get("loading", True))
         self.press("Right")
         self.press("Down")
