@@ -1,0 +1,507 @@
+#!/usr/bin/env python3
+"""Stage 4 scenario (native/SPEC.md): finds a film and a series, opens
+their cards, plays them through the TV's media server and checks what the
+stage promises: start, seek, quality, voice, subtitles, pause, saved
+progress, «Continue» or «From the start», the seasons screen, CH+ and CH−,
+the next episode card and the move to the next episode. It can also watch
+whether the screensaver comes up while a series plays.
+
+    # TV, with the made-up KinoPub of the test build (src/fake.rs): the app
+    # is restarted once in that mode, and again normally at the end
+    python3 scenarios/player.py --host <TV> --tv-ssh root@<TV> --tv-key <key> \\
+        --code-path <app folder>/control-code --kinopub fake
+
+    # TV, the owner's account: only titles rated above 0 and below 5 on
+    # IMDb are opened and played (the owner's rule, 21 Dec 2026)
+    python3 scenarios/player.py ... --kinopub real
+
+    # desktop: KPUPPY_FAKE=1 cargo run --release --features test-channel
+    python3 scenarios/player.py --host 127.0.0.1 \\
+        --code-file ~/.local/share/KPuppy/native/control-code --kinopub fake
+
+Before anything else on the TV it checks that no other app is in front
+(the owner may be watching something) and that the TV has at least 500 MB
+free; it stops if free memory falls below 300 MB. Snapshots and the
+summary (<out>/summary.json) stay on the computer that runs it; the
+summary holds no titles. Exit status: 0 if every check passed, 1
+otherwise, 2 if the app could not be reached or a guard stopped the run.
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from kpuppy_control import PORT, Control, ControlError  # noqa: E402
+from smoke import Scenario  # noqa: E402
+from tv import APP_ID, TV  # noqa: E402
+
+# Apps that may be in front when the run starts: this one, live TV, the
+# home launcher, or nothing.
+FREE_TO_USE = ("", APP_ID, "com.webos.app.livetv", "com.webos.app.home")
+START_FREE_MB = 500
+STOP_FREE_MB = 300
+# The player's progress bar in 1920×1080 units (native/src/player_ui.rs).
+BAR_LEFT, BAR_RIGHT, BAR_Y = 90, 1830, 885
+
+
+class Stop(Exception):
+    """A guard stopped the run."""
+
+
+def element(tree, role):
+    return next((e for e in tree.get("elements", []) if e.get("role") == role), {})
+
+
+class PlayerRun(Scenario):
+    def __init__(self, control, out, tv, real):
+        super().__init__(control, out)
+        self.tv = tv
+        self.real = real
+        self.memory = []
+        self.tried = set()
+
+    # ---- Guards ----
+
+    def guard(self, where):
+        if not self.tv:
+            return
+        free = self.tv.mem_available_mb()
+        self.memory.append({"at": where, "free_mb": free})
+        if free is not None and free < STOP_FREE_MB:
+            raise Stop("{} MB free at {}: below {} MB".format(free, where, STOP_FREE_MB))
+
+    # ---- Reading the app ----
+
+    def player(self):
+        return self.c.player().get("player") or {}
+
+    def wait_player(self, test, timeout, what):
+        deadline = time.monotonic() + timeout
+        p = self.player()
+        while not test(p) and time.monotonic() < deadline:
+            time.sleep(0.2)
+            p = self.player()
+        return p
+
+    def card(self):
+        return element(self.c.tree(), "card")
+
+    def wait_card(self, timeout=10.0):
+        deadline = time.monotonic() + timeout
+        c = self.card()
+        while not (c.get("loaded") or c.get("failed")) and time.monotonic() < deadline:
+            time.sleep(0.2)
+            c = self.card()
+        return c
+
+    def press(self, button, pause=0.25):
+        self.c.press(button, pause=pause)
+
+    # ---- Finding a title ----
+
+    def open_title(self, section):
+        """Opens a card of `section` (movies, series): in the owner's account
+        one rated above 0 and below 5 on IMDb, else the first one. Returns
+        the card element, or None."""
+        self.c.screen(section)
+        deadline = time.monotonic() + 15.0
+        grid = element(self.c.tree(), "grid")
+        while (grid.get("loading") or not grid.get("items")) and time.monotonic() < deadline:
+            time.sleep(0.3)
+            grid = element(self.c.tree(), "grid")
+        if not grid.get("items"):
+            self.check(section + ": the grid loaded", False, json.dumps(grid)[:200])
+            return None
+        target = 0
+        for _ in range(12):
+            low = grid.get("imdb_below_5") or []
+            if low:
+                target = low[0]
+                break
+            if not self.real:
+                break
+            # Further down: more pages load as the focus nears the end.
+            columns = max(1, grid.get("columns", 1))
+            for _ in range(max(1, grid["items"] // columns)):
+                self.press("Down", pause=0.08)
+            time.sleep(1.5)
+            grid = element(self.c.tree(), "grid")
+        else:
+            low = []
+        if self.real and not low:
+            self.check(section + ": a title rated below 5 on IMDb", False, "none among {} titles".format(grid["items"]))
+            return None
+        columns = max(1, grid.get("columns", 1))
+        index = grid.get("index", 0)
+        row, col = divmod(index, columns)
+        to_row, to_col = divmod(target, columns)
+        for _ in range(abs(to_row - row)):
+            self.press("Down" if to_row > row else "Up", pause=0.12)
+        for _ in range(abs(to_col - col)):
+            self.press("Right" if to_col > col else "Left", pause=0.12)
+        time.sleep(0.4)
+        grid = element(self.c.tree(), "grid")
+        if grid.get("index") != target:
+            self.check(section + ": focus on the chosen title", False, "index {} not {}".format(grid.get("index"), target))
+            return None
+        self.press("OK")
+        card = self.wait_card()
+        allowed = card.get("imdb_below_5") is True
+        self.check(
+            section + ": the card opened",
+            card.get("loaded") and (allowed or not self.real),
+            "IMDb below 5: {}".format(card.get("imdb_below_5")),
+        )
+        if self.real and not allowed:
+            raise Stop("the opened card is not rated below 5 on IMDb")
+        return card if card.get("loaded") else None
+
+    def play_allowed(self):
+        """In the owner's account: the card in front must be a title rated
+        below 5 on IMDb before anything plays."""
+        if self.real and self.card().get("imdb_below_5") is not True:
+            raise Stop("refusing to play: the card is not rated below 5 on IMDb")
+
+    # ---- Phases ----
+
+    def start_playing(self, label, focus_wait=1.0):
+        """OK on «Watch» after the focus rested on it (fast start, proposal
+        13); returns seconds to the first picture or None."""
+        self.play_allowed()
+        time.sleep(focus_wait)
+        t0 = time.monotonic()
+        self.press("OK", pause=0.05)
+        p = self.wait_player(lambda p: p.get("phase") in ("playing", "failed"), 30.0, "playing")
+        took = time.monotonic() - t0
+        ok = p.get("phase") == "playing"
+        self.check(label + ": playback started", ok, "{:.1f} s, {} {}".format(took, p.get("stream"), p.get("quality")))
+        return took if ok else None
+
+    def position_moves(self, label, seconds=3.0):
+        a = self.player().get("position", 0)
+        time.sleep(seconds)
+        b = self.player().get("position", 0)
+        return self.check(label + ": the position moves", b - a >= seconds * 0.5, "{:.1f} → {:.1f}".format(a, b))
+
+    def seek_keys(self, label):
+        p = self.player()
+        before = p.get("position", 0)
+        self.press("Right", pause=0.1)
+        p = self.wait_player(lambda p: p.get("position", 0) >= before + 8, 6.0, "seek")
+        self.check(label + ": → seeks 10 s ahead", p.get("position", 0) >= before + 8, "{:.0f} → {:.0f}".format(before, p.get("position", 0)))
+        before = p.get("position", 0)
+        self.press("Left", pause=0.1)
+        p = self.wait_player(lambda p: p.get("position", 0) <= before - 6, 6.0, "seek back")
+        self.check(label + ": ← seeks 10 s back", p.get("position", 0) <= before - 6, "{:.0f} → {:.0f}".format(before, p.get("position", 0)))
+
+    def choose(self, label, key, field, panel):
+        """Opens a panel with a colour key, moves one row down and chooses."""
+        p = self.player()
+        before, position = p.get(field), p.get("position", 0)
+        self.press(key, pause=0.5)
+        opened = self.player().get("panel") == panel
+        self.press("Down", pause=0.2)
+        self.press("OK", pause=0.5)
+        p = self.wait_player(lambda p: p.get("phase") == "playing" and p.get(field) != before, 15.0, field)
+        changed = p.get(field) != before
+        near = abs(p.get("position", 0) - position) < 15
+        self.check(
+            "{}: {} changed in its panel".format(label, field),
+            opened and changed and p.get("phase") == "playing" and near,
+            "panel {}, {} → {}, position {:.0f} → {:.0f}".format(opened, before, p.get(field), position, p.get("position", 0)),
+        )
+        if self.player().get("panel") not in (None, "none"):
+            self.press("Back", pause=0.3)
+        return p
+
+    def try_panels(self, label):
+        """Quality, voice and subtitles, each once in the run, where the
+        title has a choice."""
+        p = self.player()
+        if "quality" not in self.tried and p.get("qualities", 0) > 1:
+            self.tried.add("quality")
+            self.choose(label, "Red", "quality", "quality")
+        if "audio" not in self.tried and p.get("audios", 0) > 1:
+            self.tried.add("audio")
+            p = self.choose(label, "Green", "audio", "audio")
+            print("  {}: {} voices listed, the media server reports {} tracks ({})".format(label, p.get("audios"), p.get("tracks"), p.get("stream")))
+            self.summary["audio_tracks"] = {"listed": p.get("audios"), "media_server": p.get("tracks"), "stream": p.get("stream")}
+        if "subtitles" not in self.tried and p.get("subtitles"):
+            self.tried.add("subtitles")
+            self.subtitles(label)
+
+    def subtitles(self, label):
+        p = self.player()
+        if not p.get("subtitles"):
+            print("  {}: no subtitles".format(label))
+            return
+        self.press("Yellow", pause=0.5)
+        self.press("Down", pause=0.2)
+        self.press("OK", pause=0.3)
+        p = self.wait_player(lambda p: p.get("subtitle") is not None and p.get("cues", 0) > 0, 10.0, "cues")
+        self.check(label + ": subtitles on", p.get("subtitle") is not None and p.get("cues", 0) > 0, "{} cues".format(p.get("cues")))
+        if self.player().get("panel") not in (None, "none"):
+            self.press("Back", pause=0.3)
+
+    def pause_screen(self, label):
+        self.press("Pause", pause=0.3)
+        p = self.wait_player(lambda p: p.get("phase") == "paused", 5.0, "paused")
+        self.check(label + ": Pause pauses", p.get("phase") == "paused", p.get("phase"))
+        p = self.wait_player(lambda p: p.get("pause_screen"), 8.0, "pause screen")
+        self.check(label + ": the pause screen after 5 s", p.get("pause_screen") is True, "")
+        self.snapshot("pause-screen", self.info)
+        self.press("Play", pause=0.3)
+        p = self.wait_player(lambda p: p.get("phase") == "playing", 8.0, "playing")
+        self.check(label + ": Play goes on", p.get("phase") == "playing" and not p.get("pause_screen"), p.get("phase"))
+
+    def info_box(self, label):
+        self.press("0", pause=0.4)
+        shown = self.player().get("info") is True
+        if shown:
+            self.snapshot("stream-info", self.info)
+        self.press("0", pause=0.3)
+        self.check(label + ": 0 shows and hides the stream details", shown and self.player().get("info") is False, "")
+
+    def leave(self, label, screen):
+        self.press("Back", pause=0.6)
+        tree = self.wait_screen(screen, timeout=6.0)
+        return self.check(label + ": Back leaves the player", tree["screen"] == screen, "stack {}".format(tree["stack"]))
+
+    # ---- The film ----
+
+    def film(self):
+        label = "film"
+        if not self.open_title("movies"):
+            return
+        self.snapshot("film-card", self.info)
+        took = self.start_playing(label)
+        if took is None:
+            return
+        self.summary["film_start_s"] = round(took, 1)
+        self.guard("film playing")
+        self.snapshot("film-playing", self.info)
+        self.position_moves(label)
+        time.sleep(6.0)
+        self.check(label + ": the controls hide by themselves", self.player().get("controls") is False, "")
+        self.seek_keys(label)
+        self.try_panels(label)
+        self.pause_screen(label)
+        self.info_box(label)
+        # Somewhere in the middle, so the place is kept.
+        self.c.call("POINTER {},{}".format((BAR_LEFT + BAR_RIGHT) // 2, BAR_Y))
+        self.c.call("CLICK")
+        p = self.wait_player(lambda p: p.get("position", 0) > p.get("duration", 1) * 0.4, 8.0, "middle")
+        place = p.get("position", 0)
+        time.sleep(2.0)
+        self.guard("film before leaving")
+        if not self.leave(label, "card"):
+            return
+        # «Continue from …» or «From the start» (proposal 7).
+        took = self.start_playing(label + " again")
+        if took is None:
+            return
+        p = self.player()
+        self.check(
+            label + ": continues from the place it was left",
+            p.get("resume_prompt") is True and abs(p.get("start", 0) - place) < 15,
+            "start {} after leaving at {:.0f}".format(p.get("start"), place),
+        )
+        self.snapshot("film-resume", self.info)
+        self.press("Right", pause=0.2)
+        self.press("OK", pause=1.0)
+        p = self.player()
+        self.check(label + ": «From the start»", p.get("position", 99) < 10, "position {:.0f}".format(p.get("position", 0)))
+        self.leave(label, "card")
+        self.press("Back", pause=0.5)
+
+    # ---- The series ----
+
+    def series(self, screensaver_minutes):
+        label = "series"
+        card = self.open_title("series")
+        if not card:
+            return
+        self.snapshot("series-card", self.info)
+        # «Seasons» is right of «Watch».
+        self.press("Right", pause=0.3)
+        self.press("OK", pause=0.5)
+        tree = self.wait_screen("seasons", timeout=8.0)
+        seasons = element(tree, "seasons")
+        self.check(label + ": the seasons screen", tree["screen"] == "seasons" and seasons.get("loaded"), json.dumps(seasons))
+        self.snapshot("seasons", self.info)
+        took = self.start_playing(label, focus_wait=0.3)
+        if took is None:
+            return
+        self.guard("series playing")
+        p = self.player()
+        first = (p.get("season"), p.get("video"))
+        if p.get("has_next"):
+            self.press("ChannelUp", pause=0.5)
+            p = self.wait_player(lambda p: (p.get("season"), p.get("video")) != first and p.get("phase") == "playing", 20.0, "CH+")
+            self.check(label + ": CH+ plays the next episode", (p.get("season"), p.get("video")) != first, "{} → {}".format(first, (p.get("season"), p.get("video"))))
+            self.press("ChannelDown", pause=0.5)
+            p = self.wait_player(lambda p: (p.get("season"), p.get("video")) == first and p.get("phase") == "playing", 20.0, "CH−")
+            self.check(label + ": CH− plays the previous one", (p.get("season"), p.get("video")) == first, "")
+        self.try_panels(label)
+        if screensaver_minutes > 0 and self.tv:
+            self.screensaver(label, screensaver_minutes)
+        # The last seconds: the next episode card, then the next episode.
+        if self.player().get("has_next"):
+            self.c.call("POINTER {},{}".format(BAR_LEFT + int((BAR_RIGHT - BAR_LEFT) * 0.975), BAR_Y))
+            self.c.call("CLICK")
+            p = self.wait_player(lambda p: p.get("next_card") is not None, 30.0, "next card")
+            self.check(label + ": the next episode card", p.get("next_card") is not None, "position {:.0f} of {:.0f}".format(p.get("position", 0), p.get("duration", 0)))
+            self.snapshot("next-card", self.info)
+            here = (p.get("season"), p.get("video"))
+            p = self.wait_player(lambda p: (p.get("season"), p.get("video")) != here and p.get("phase") == "playing", 40.0, "next episode")
+            self.check(label + ": on to the next episode", (p.get("season"), p.get("video")) != here, "{} → {}".format(here, (p.get("season"), p.get("video"))))
+        self.guard("series before leaving")
+        self.leave(label, "seasons")
+        self.press("Back", pause=0.4)
+        self.press("Back", pause=0.4)
+
+    def screensaver(self, label, minutes):
+        """Plays without a key for `minutes` and watches the app in front."""
+        print("  {} min of playback without a key: watching for the screensaver".format(minutes), flush=True)
+        seen = set()
+        deadline = time.monotonic() + minutes * 60
+        while time.monotonic() < deadline:
+            time.sleep(20.0)
+            seen.add(self.tv.foreground())
+            self.guard("screensaver watch")
+        p = self.player()
+        others = sorted(a for a in seen if a != APP_ID)
+        self.check(
+            "{}: no screensaver in {} min of playback".format(label, minutes),
+            not others and p.get("phase") == "playing",
+            "in front: {}; {}".format(", ".join(sorted(seen)) or "-", p.get("phase")),
+        )
+
+
+def pair(args, tv, old_code=None, timeout=20.0):
+    """Reads the code (a new one after a restart) and pairs."""
+    deadline = time.monotonic() + timeout
+    while True:
+        code = args.code
+        if not code and args.code_file:
+            with open(os.path.expanduser(args.code_file)) as f:
+                code = f.read().strip()
+        if not code and tv and args.code_path:
+            code = tv.read_app_file(args.code_path).strip()
+        if code and code != old_code:
+            try:
+                control = Control(args.host, args.port)
+                control.call("PING")
+                control.pair(code)
+                return control, code
+            except (OSError, ControlError):
+                if time.monotonic() > deadline:
+                    raise
+        elif time.monotonic() > deadline:
+            raise ControlError("no new pairing code")
+        time.sleep(1.0)
+
+
+def run(args):
+    os.makedirs(args.out, exist_ok=True)
+    tv = TV(ssh=args.tv_ssh, identity=args.tv_key) if args.tv_ssh else None
+    summary = {"kinopub": args.kinopub, "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    if tv:
+        front = tv.foreground()
+        free = tv.mem_available_mb()
+        summary["before"] = {"front": front, "free_mb": free}
+        if front not in FREE_TO_USE:
+            print("another app is in front ({}): not now".format(front), file=sys.stderr)
+            return 2
+        if free is not None and free < START_FREE_MB:
+            print("{} MB free: below {} MB, not now".format(free, START_FREE_MB), file=sys.stderr)
+            return 2
+        if front != APP_ID:
+            tv.launch()
+            time.sleep(3.0)
+    try:
+        control, code = pair(args, tv)
+    except (OSError, ControlError) as e:
+        print("cannot reach or pair with the app: {}".format(e), file=sys.stderr)
+        return 2
+    restarted = False
+    try:
+        fake = control.call("FAKE state").get("fake")
+        if args.kinopub == "fake" and fake is None:
+            if not tv:
+                print("start the desktop app with KPUPPY_FAKE=1", file=sys.stderr)
+                return 2
+            control.call("FAKE next")
+            control.close()
+            tv.close()
+            time.sleep(2.0)
+            tv.launch()
+            restarted = True
+            time.sleep(3.0)
+            control, code = pair(args, tv, old_code=code)
+            fake = control.call("FAKE state").get("fake")
+        if (args.kinopub == "fake") != (fake is not None):
+            print("the app is not in the asked KinoPub mode", file=sys.stderr)
+            return 2
+        s = PlayerRun(control, args.out, tv, real=args.kinopub == "real")
+        s.summary = summary
+        s.info = control.info()
+        summary["info"] = {k: s.info.get(k) for k in ("version", "package_version", "drawable")}
+        s.guard("start")
+        try:
+            if "film" in args.parts:
+                s.film()
+            if "series" in args.parts:
+                s.series(args.screensaver_minutes)
+        except Stop as e:
+            s.check("guard", False, str(e))
+        except ControlError as e:
+            s.check("control channel", False, str(e))
+        for what in ("quality", "audio", "subtitles"):
+            if what not in s.tried:
+                print("  not tried: {} (no title with a choice)".format(what))
+        summary["tried"] = sorted(s.tried)
+        if args.kinopub == "fake":
+            state = control.call("FAKE state").get("fake") or {}
+            summary["fake"] = state
+            s.check("progress reached KinoPub", state.get("marks", 0) > 0, "{} marks".format(state.get("marks")))
+        summary["checks"] = s.checks
+        summary["memory"] = s.memory
+    finally:
+        control.close()
+        if restarted and tv:
+            # Back to the owner's KinoPub: the made-up one lasts one launch.
+            tv.close()
+            time.sleep(2.0)
+            tv.launch()
+    with open(os.path.join(args.out, "summary.json"), "w") as f:
+        json.dump(summary, f, ensure_ascii=False, indent=2)
+    failed = [c for c in summary.get("checks", []) if not c["ok"]]
+    print("\n{} checks, {} failed".format(len(summary.get("checks", [])), len(failed)))
+    return 0 if not failed else 1
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--host", required=True)
+    ap.add_argument("--port", type=int, default=PORT)
+    ap.add_argument("--code")
+    ap.add_argument("--code-file")
+    ap.add_argument("--tv-ssh", help="root@<TV>: guards, restarts and the code over the TV's root SSH")
+    ap.add_argument("--tv-key")
+    ap.add_argument("--code-path", help="the app's control-code file on the TV")
+    ap.add_argument("--kinopub", choices=("fake", "real"), default="fake")
+    ap.add_argument("--parts", default="film,series")
+    ap.add_argument("--screensaver-minutes", type=float, default=0.0)
+    ap.add_argument("--out", default="player-out")
+    args = ap.parse_args()
+    args.parts = set(args.parts.split(","))
+    sys.exit(run(args))
+
+
+if __name__ == "__main__":
+    main()

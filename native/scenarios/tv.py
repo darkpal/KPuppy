@@ -14,6 +14,7 @@ command is printed before it runs; dry_run=True only prints.
 Standard library only; Python 3.8+.
 """
 
+import json
 import os
 import posixpath
 import shlex
@@ -111,3 +112,18 @@ class TV:
 
     def loadavg(self):
         return self._cat("/proc/loadavg")
+
+    def mem_available_mb(self):
+        """MemAvailable of /proc/meminfo in MB, or None."""
+        for line in self.meminfo().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) // 1024
+        return None
+
+    def foreground(self):
+        """The id of the app in front (read-only), "" if none is reported."""
+        out = self._ssh("luna-send -n 1 luna://com.webos.applicationManager/getForegroundAppInfo '{}' </dev/null")
+        try:
+            return json.loads(out).get("appId") or ""
+        except ValueError:
+            return ""

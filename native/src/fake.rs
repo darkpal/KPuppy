@@ -35,8 +35,11 @@ const MUX_FILES: [(&str, &str); 3] = [
     ("480p", "url_6/193039199_mp4_h264_aac_hq_7.m3u8"),
 ];
 const MUX_SECONDS: u32 = 634;
+/// Apple's example with two voices in one group, as KinoPub's hls4 has
+/// them: the media server switches the track itself. 30 minutes.
 const BIPBOP: &str =
-    "https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_ts/master.m3u8";
+    "https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_16x9/bipbop_16x9_variant.m3u8";
+const BIPBOP_SECONDS: u32 = 1800;
 
 const CATALOG: &str = include_str!("../testdata/catalog.tsv");
 const POSTERS: [(&str, &[u8]); 44] = [
@@ -209,8 +212,10 @@ impl Fake {
     fn video(&self, s: &State, id: u64, season: u32, number: u32, title: &str, links: bool) -> Value {
         let media = id * 100 + season as u64 * 10 + number as u64;
         let (time, status) = s.progress.get(&(id, season, number)).copied().unwrap_or((0, -1));
-        // Every fourth title plays Apple's stream, which has two voices.
-        let two_voices = id.is_multiple_of(4);
+        // Films play Big Buck Bunny in three qualities (classic hls, one
+        // voice); series with an even id play Apple's stream with two voices
+        // (hls4), the others Big Buck Bunny.
+        let two_voices = self.title(id).is_some_and(|t| is_series(t.kind)) && id.is_multiple_of(2);
         let files: Vec<Value> = if two_voices {
             vec![json!({"quality": "1080p", "url": {"hls4": BIPBOP, "hls2": BIPBOP}})]
         } else {
@@ -222,18 +227,18 @@ impl Fake {
                 })
                 .collect()
         };
+        let dub = json!({"id": 1, "index": 1, "codec": "aac", "channels": 2, "lang": "rus", "type": {"id": 1, "title": "Дубляж"}, "author": {"id": 5, "title": "Студия"}});
+        let original = json!({"id": 2, "index": 2, "codec": "aac", "channels": 2, "lang": "eng", "type": {"id": 3, "title": "Оригинал"}, "author": null});
+        let audios = if two_voices { json!([dub, original]) } else { json!([original]) };
         // Like nolinks=1: the qualities without their addresses.
         let files: Vec<Value> =
             if links { files } else { files.iter().map(|f| json!({"quality": f["quality"], "url": {}})).collect() };
         json!({
             "id": media, "number": number, "title": title,
-            "thumbnail": "", "duration": MUX_SECONDS,
+            "thumbnail": "", "duration": if two_voices { BIPBOP_SECONDS } else { MUX_SECONDS },
             "watched": if status == 1 { 1 } else { 0 },
             "watching": {"status": status, "time": time},
-            "audios": [
-                {"id": 1, "index": 1, "codec": "aac", "channels": 2, "lang": "rus", "type": {"id": 1, "title": "Дубляж"}, "author": {"id": 5, "title": "Студия"}},
-                {"id": 2, "index": 2, "codec": "ac3", "channels": 6, "lang": "eng", "type": {"id": 3, "title": "Оригинал"}, "author": null},
-            ],
+            "audios": audios,
             "subtitles": [
                 {"lang": "rus", "shift": 0, "embed": false, "forced": false, "file": "rus.srt", "url": format!("{BASE}/subs/{media}-rus.srt")},
                 {"lang": "eng", "shift": 0, "embed": false, "forced": false, "file": "eng.srt", "url": format!("{BASE}/subs/{media}-eng.srt")},
@@ -382,7 +387,12 @@ impl Fake {
             "/v1/watching/marktime" => {
                 let (id, time) = (num("id").unwrap_or(0), num("time").unwrap_or(0) as u32);
                 let (video, season) = (num("video").unwrap_or(1) as u32, num("season").unwrap_or(0) as u32);
-                let status = if time + 60 >= MUX_SECONDS { 1 } else { 0 };
+                let length = if is_series(self.title(id).map_or("", |t| t.kind)) && id.is_multiple_of(2) {
+                    BIPBOP_SECONDS
+                } else {
+                    MUX_SECONDS
+                };
+                let status = if time + 60 >= length { 1 } else { 0 };
                 s.progress.insert((id, season, video), (time, status));
                 s.marks.push(format!("s{season}e{video} {time}"));
                 json_response(json!({"status": 200}))
