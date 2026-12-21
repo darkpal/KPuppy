@@ -502,6 +502,10 @@ impl Warmup {
         add(style(BOLD, 32.0), LETTERS); // category titles
         add(style(REGULAR, 20.0), LETTERS); // filters
         add(style(MEDIUM, 20.0), LETTERS);
+        add(style(MEDIUM, 16.0), LETTERS); // frame counter
+        add(style(REGULAR, 15.0), LETTERS);
+        add(style(REGULAR, 24.0), crate::app::OPEN_LATER); // toast
+        add(style(MEDIUM, 26.0), crate::browse_ui::EXIT_AGAIN);
         Warmup { queue, next: 0, made: 0 }
     }
 

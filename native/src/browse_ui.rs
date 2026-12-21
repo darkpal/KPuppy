@@ -431,15 +431,16 @@ fn draw_toast(p: &mut Painter, b: &Browse) {
     p.text_box(REGULAR, 24.0, h, x + 32.0, y, text, WHITE.with_alpha((255.0 * fade) as u8), tw + 2.0);
 }
 
+pub const EXIT_AGAIN: &str = "Нажмите Back ещё раз, чтобы выйти";
+
 /// The "press Back again" banner over the browsing screens.
 pub fn draw_exit_banner(p: &mut Painter, view: (f32, f32)) {
     let (w, h) = (860.0, 66.0);
     let x = ((view.0 - w) / 2.0).floor();
     let y = view.1 - 130.0;
     p.round_rect(x, y, w, h, 6.0, RED);
-    let text = "Нажмите Back ещё раз, чтобы выйти";
-    let tw = p.measure(MEDIUM, 26.0, text);
-    p.text_box(MEDIUM, 26.0, h, x + (w - tw) / 2.0, y, text, WHITE, tw + 2.0);
+    let tw = p.measure(MEDIUM, 26.0, EXIT_AGAIN);
+    p.text_box(MEDIUM, 26.0, h, x + (w - tw) / 2.0, y, EXIT_AGAIN, WHITE, tw + 2.0);
 }
 
 /// The frame counter over the screens: what the diagnostics screen shows,
