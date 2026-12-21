@@ -193,9 +193,11 @@ class PlayerRun(Scenario):
         return took if ok else None
 
     def position_moves(self, label, seconds=3.0):
+        # A start from a saved place first seeks there, which takes the
+        # media server a few seconds.
         a = self.player().get("position", 0)
-        time.sleep(seconds)
-        b = self.player().get("position", 0)
+        p = self.wait_player(lambda p: p.get("position", 0) - a >= seconds * 0.5, seconds + 10.0, "moving")
+        b = p.get("position", 0)
         return self.check(label + ": the position moves", b - a >= seconds * 0.5, "{:.1f} → {:.1f}".format(a, b))
 
     def seek_keys(self, label):
