@@ -362,6 +362,37 @@ impl Gfx {
         Some(image)
     }
 
+    /// Replaces the pixels of an image texture of the same size: reusing a
+    /// texture saves allocating GPU memory while scrolling.
+    pub fn update_image(&mut self, image: &ImageTexture, rgba: &[u8]) -> bool {
+        let (w, h) = (image.width as usize, image.height as usize);
+        if rgba.len() < w * h * 4 {
+            return false;
+        }
+        if self.bound == image.texture {
+            self.flush();
+        }
+        unsafe {
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(image.texture));
+            self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            self.gl.tex_sub_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                0,
+                0,
+                w as i32,
+                h as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(&rgba[..w * h * 4])),
+            );
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(self.bound));
+        }
+        self.uploads += 1;
+        self.upload_bytes += image.bytes();
+        true
+    }
+
     pub fn delete_image(&mut self, image: ImageTexture) {
         if self.bound == image.texture {
             self.flush();

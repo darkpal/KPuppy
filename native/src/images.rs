@@ -103,6 +103,8 @@ pub struct ImageStats {
     pub dropped: u64,
     pub evicted: u64,
     pub uploaded: u64,
+    /// Uploads into the texture of an evicted poster of the same size.
+    pub reused: u64,
     /// Reading, decoding and scaling one poster, on a worker.
     pub decode_ms: Average,
     pub upload_ms: Average,
@@ -254,7 +256,31 @@ impl Images {
             let d = self.pending.remove(0);
             let Ok(rgba) = d.rgba else { continue };
             let t0 = Instant::now();
-            match gfx.create_image(d.key.width, d.key.height, &rgba) {
+            // With the budget full, the least recently drawn poster of the
+            // same size gives up its texture: its pixels are replaced
+            // instead of freeing and allocating GPU memory.
+            let recycled = if self.ready_bytes() + d.key.bytes() > self.budget {
+                self.least_recent(d.key.width, d.key.height).and_then(|old| match self.slots.remove(&old) {
+                    Some(Slot::Ready { texture, .. }) => Some(texture),
+                    _ => None,
+                })
+            } else {
+                None
+            };
+            let texture = match recycled {
+                Some(t) => {
+                    self.stats.evicted += 1;
+                    if gfx.update_image(&t, &rgba) {
+                        self.stats.reused += 1;
+                        Some(t)
+                    } else {
+                        gfx.delete_image(t);
+                        gfx.create_image(d.key.width, d.key.height, &rgba)
+                    }
+                }
+                None => gfx.create_image(d.key.width, d.key.height, &rgba),
+            };
+            match texture {
                 Some(texture) => {
                     self.stats.upload_ms.add(t0.elapsed().as_secs_f32() * 1000.0);
                     self.stats.uploaded += 1;
@@ -287,6 +313,20 @@ impl Images {
         if !queue.jobs.is_empty() {
             self.shared.wake.notify_all();
         }
+    }
+
+    /// The least recently drawn texture of a size, not drawn this frame.
+    fn least_recent(&self, width: u32, height: u32) -> Option<ImageKey> {
+        self.slots
+            .iter()
+            .filter_map(|(k, s)| match s {
+                Slot::Ready { used, .. } if *used < self.frame && k.width == width && k.height == height => {
+                    Some((*used, *k))
+                }
+                _ => None,
+            })
+            .min_by_key(|(used, _)| *used)
+            .map(|(_, k)| k)
     }
 
     fn ready_bytes(&self) -> usize {

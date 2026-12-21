@@ -331,8 +331,9 @@ fn images_lines(images: &images::Images) -> Vec<String> {
             t.source.0, t.source.1, t.decoded.0, t.decoded.1, t.read_ms, t.decode_ms, t.scale_ms
         ),
         format!(
-            "в GPU {}: {:.2} мс в среднем, худшее {:.1} мс · ждут {}",
+            "в GPU {} (в текстуры вытесненных {}): {:.2} мс в среднем, худшее {:.1} мс · ждут {}",
             st.uploaded,
+            st.reused,
             st.upload_ms.mean(),
             st.upload_ms.max,
             st.queued + st.busy + st.pending
@@ -1138,7 +1139,7 @@ mod test_build {
              \"frame_max_ms_2s\":{max2:.2},\"frame_avg_ms_10s\":{avg10:.2},\"frame_max_ms_10s\":{max10:.2},\
              \"slow_frames_10s\":{},\"slow_frames_total\":{},\"texture_bytes\":{},\"rss_kb\":{},\"rss_peak_kb\":{},\
              \"journal_entries\":{},\"atlas_rows\":{},\"atlas_full\":{},\"posters\":{{\"textures\":{},\"bytes\":{},\"decoded\":{},\"decode_ms_avg\":{:.2},\
-             \"decode_ms_max\":{:.2},\"uploaded\":{},\"upload_ms_avg\":{:.3},\"upload_ms_max\":{:.2},\"evicted\":{},\
+             \"decode_ms_max\":{:.2},\"uploaded\":{},\"reused\":{},\"upload_ms_avg\":{:.3},\"upload_ms_max\":{:.2},\"evicted\":{},\
              \"dropped\":{},\"failed\":{},\"waiting\":{}}}}}",
             view.frames,
             app.stats.fps(now),
@@ -1156,6 +1157,7 @@ mod test_build {
             images.decode_ms.mean(),
             images.decode_ms.max,
             images.uploaded,
+            images.reused,
             images.upload_ms.mean(),
             images.upload_ms.max,
             images.evicted,
