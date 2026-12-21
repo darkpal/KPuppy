@@ -5,9 +5,12 @@ use std::collections::HashMap;
 
 use crate::atlas::ShelfPacker;
 use crate::gfx::{ATLAS_SIZE, Color, Gfx, WHITE_BLOCK};
+use crate::icons::{self, Icon};
 
 pub const REGULAR: usize = 0;
 pub const MEDIUM: usize = 1;
+/// CSS weights 600 and 700 (the web app's titles and badges).
+pub const BOLD: usize = 2;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Style {
@@ -61,6 +64,8 @@ struct Layout {
 /// the TV cost a frame of re-layout and grew memory by up to 1 MB per 10 s.
 type LayoutCache = HashMap<(usize, u32, u32), HashMap<String, (Layout, u64)>>;
 type WidthCache = HashMap<(usize, u32), HashMap<String, (f32, u64)>>;
+/// Wrapped lines by (font, size × 4, width × 4, line limit), then by text.
+type WrapCache = HashMap<(usize, u32, u32, usize), HashMap<String, (Vec<String>, u64)>>;
 const KEEP_FRAMES: u64 = 120;
 /// Hard cap, in case one screen shows more distinct strings than this.
 const CACHE_LIMIT: usize = 4096;
@@ -71,6 +76,9 @@ pub struct Text {
     packer: ShelfPacker,
     layouts: LayoutCache,
     widths: WidthCache,
+    wraps: WrapCache,
+    /// Icons by size in pixels: their place in the atlas (None if it was full).
+    icons: HashMap<(Icon, u32), Option<(i32, i32)>>,
     cached: usize,
     frame: u64,
     /// Set when a glyph did not fit in the atlas.
@@ -96,6 +104,8 @@ impl Text {
             packer,
             layouts: HashMap::new(),
             widths: HashMap::new(),
+            wraps: HashMap::new(),
+            icons: HashMap::new(),
             cached: 0,
             frame: 0,
             atlas_full: false,
@@ -108,6 +118,26 @@ impl Text {
         self.packer.used_height()
     }
 
+    /// Rasterizes glyphs ahead of need, for `budget`: updating the atlas
+    /// while it is in use makes the GPU driver copy it, so glyphs are best
+    /// made during start-up rather than while the user scrolls. Returns true
+    /// once every glyph of `warmup` is in the atlas.
+    pub fn warm(&mut self, gfx: &mut Gfx, warmup: &mut Warmup, budget: std::time::Duration) -> bool {
+        let started = std::time::Instant::now();
+        while let Some(&(style, ch)) = warmup.queue.get(warmup.next) {
+            warmup.next += 1;
+            let key = self.key(style, ch);
+            if !self.glyphs.contains_key(&key) {
+                self.glyph(key, Some(gfx));
+                warmup.made += 1;
+            }
+            if started.elapsed() >= budget {
+                break;
+            }
+        }
+        warmup.next >= warmup.queue.len()
+    }
+
     /// Ascent (above the baseline) and line height for a style.
     #[cfg(test)]
     pub fn line_metrics(&self, style: Style) -> (f32, f32) {
@@ -115,6 +145,68 @@ impl Text {
             Some(m) => (m.ascent, m.new_line_size),
             None => (style.px * 0.8, style.px * 1.2),
         }
+    }
+
+    /// Where the baseline sits below the top of a CSS line box of
+    /// `line_height`: half the leading above the font's ascent.
+    pub fn baseline_in(&self, style: Style, line_height: f32) -> f32 {
+        match self.fonts[style.font].horizontal_line_metrics(style.px) {
+            Some(m) => (line_height - (m.ascent - m.descent)) / 2.0 + m.ascent,
+            None => line_height * 0.8,
+        }
+    }
+
+    /// Draws an icon `size` pixels square with its top left at `x`, `y`.
+    /// Plain icons take `color`; logos keep their own colours and take only
+    /// its alpha.
+    pub fn draw_icon(&mut self, gfx: &mut Gfx, icon: Icon, x: f32, y: f32, size: f32, color: Color) {
+        let px = size.round().max(1.0) as u32;
+        let texel = match self.icons.get(&(icon, px)) {
+            Some(t) => *t,
+            None => {
+                let rgba = icons::rasterize(icon, px as usize);
+                let place = self.packer.alloc(px as i32, px as i32);
+                match place {
+                    Some((tx, ty)) => gfx.upload_atlas(tx, ty, px as i32, px as i32, &rgba),
+                    None => self.atlas_full = true,
+                }
+                self.rasterized += 1;
+                self.icons.insert((icon, px), place);
+                place
+            }
+        };
+        if let Some((tx, ty)) = texel {
+            let tint = if icon.colored() { Color([255, 255, 255, color.0[3]]) } else { color };
+            let p = px as i32;
+            gfx.atlas_quad(x.round(), y.round(), px as f32, px as f32, [tx, ty, tx + p, ty + p], tint);
+        }
+    }
+
+    /// `text` broken into at most `max_lines` lines no wider than
+    /// `max_width`, the last one cut with "…" if the text does not fit (CSS
+    /// -webkit-line-clamp). Cached like layouts.
+    pub fn lines(&mut self, style: Style, text: &str, max_width: f32, max_lines: usize) -> Vec<String> {
+        let key = (style.font, (style.px * 4.0).round() as u32, (max_width * 4.0).round().max(0.0) as u32, max_lines);
+        let frame = self.frame;
+        if let Some((lines, used)) = self.wraps.get_mut(&key).and_then(|m| m.get_mut(text)) {
+            *used = frame;
+            return lines.clone();
+        }
+        let mut lines = self.wrap(style, text, max_width);
+        if lines.len() > max_lines.max(1) {
+            let keep = max_lines.max(1) - 1;
+            let rest = lines[keep..].join(" ");
+            lines.truncate(keep);
+            let mut last = self.fit(style, &rest, max_width);
+            if !last.ends_with('…') {
+                last.push('…');
+                last = self.fit(style, &last, max_width);
+            }
+            lines.push(last);
+        }
+        self.remember();
+        self.wraps.entry(key).or_default().insert(text.to_owned(), (lines.clone(), frame));
+        lines
     }
 
     fn key(&self, style: Style, ch: char) -> GlyphKey {
@@ -218,6 +310,10 @@ impl Text {
             m.retain(|_, (_, used)| *used >= oldest);
             kept += m.len();
         }
+        for m in self.wraps.values_mut() {
+            m.retain(|_, (_, used)| *used >= oldest);
+            kept += m.len();
+        }
         self.cached = kept;
     }
 
@@ -267,6 +363,7 @@ impl Text {
         if self.cached > CACHE_LIMIT {
             self.layouts.clear();
             self.widths.clear();
+            self.wraps.clear();
             self.cached = 0;
         }
     }
@@ -374,12 +471,75 @@ impl Text {
     }
 }
 
+/// Glyphs to make ahead of need: the characters of Russian and English
+/// titles in the styles the browsing screens draw them in.
+pub struct Warmup {
+    queue: Vec<(Style, char)>,
+    next: usize,
+    /// Glyphs made by the warm-up (not already in the atlas).
+    pub made: usize,
+}
+
+const LETTERS: &str = "абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ\
+                       abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,:;!?-–—«»()'\"…/&";
+const DIGITS: &str = "0123456789.%— ";
+
+impl Warmup {
+    /// The browsing screens at `scale` pixels per base unit, most used first.
+    pub fn browsing(scale: f32) -> Warmup {
+        let style = |font, px: f32| Style { font, px: (px * scale).max(6.0) };
+        let mut queue = Vec::new();
+        let mut add = |s: Style, chars: &str| queue.extend(chars.chars().map(|c| (s, c)));
+        add(style(BOLD, 18.0), LETTERS); // row card titles
+        add(style(BOLD, 22.0), LETTERS); // row titles
+        add(style(BOLD, 12.0), DIGITS); // badges
+        add(style(BOLD, 12.0), "HDKSE");
+        add(style(BOLD, 15.0), DIGITS); // ratings
+        add(style(REGULAR, 18.0), LETTERS); // menu labels
+        add(style(BOLD, 20.0), LETTERS); // grid card titles
+        add(style(BOLD, 13.0), DIGITS);
+        add(style(BOLD, 13.0), "HDKSE");
+        add(style(BOLD, 32.0), LETTERS); // category titles
+        add(style(REGULAR, 20.0), LETTERS); // filters
+        add(style(MEDIUM, 20.0), LETTERS);
+        Warmup { queue, next: 0, made: 0 }
+    }
+
+    pub fn total(&self) -> usize {
+        self.queue.len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn text() -> Text {
-        Text::new(&[crate::fonts::REGULAR_TTF, crate::fonts::MEDIUM_TTF]).unwrap()
+        Text::new(&[crate::fonts::REGULAR_TTF, crate::fonts::MEDIUM_TTF, crate::fonts::BOLD_TTF]).unwrap()
+    }
+
+    #[test]
+    fn clamps_titles_to_lines_with_an_ellipsis() {
+        let mut t = text();
+        let s = Style { font: BOLD, px: 18.0 };
+        let short = t.lines(s, "Война миров", 236.0, 2);
+        assert_eq!(short, vec!["Война миров".to_owned()]);
+        let two = t.lines(s, "Чудовище в студенческом городке", 236.0, 2);
+        assert_eq!(two.len(), 2, "{two:?}");
+        assert_eq!(two.join(" "), "Чудовище в студенческом городке");
+        let long = "Невероятно уменьшающийся человек и его очень длинное название, которое не помещается";
+        let cut = t.lines(s, long, 236.0, 2);
+        assert_eq!(cut.len(), 2);
+        assert!(cut[1].ends_with('…'), "{cut:?}");
+        assert!(cut.iter().all(|l| t.measure(s, l) <= 236.0));
+        assert_eq!(t.lines(s, long, 236.0, 2), cut, "cached");
+    }
+
+    #[test]
+    fn baseline_sits_in_the_line_box() {
+        let t = text();
+        let b = t.baseline_in(Style { font: BOLD, px: 18.0 }, 22.5);
+        assert!(b > 16.0 && b < 19.0, "{b}");
     }
 
     #[test]

@@ -1,15 +1,22 @@
-//! KPuppy Native, stage 0: shows that a Rust + SDL2 + OpenGL ES 2 program
-//! runs on the TV, puts remote-control codes, the pointer position and
-//! platform facts on screen, and keeps a crash-proof journal that the
-//! diagnostics screen turns into a report (see native/SPEC.md).
+//! KPuppy Native (see native/SPEC.md). Stage 1: the interface engine — the
+//! side menu, home rows and category grids on test data with real posters,
+//! drawn with OpenGL ES 2 in the app's own frame loop. Stage 0's probe
+//! (remote codes, platform facts) and the crash-proof journal that the
+//! diagnostics screen turns into a report stay behind the diagnostics screen.
 
+mod anim;
 mod app;
 mod atlas;
+mod browse;
+mod browse_ui;
+mod catalog;
 mod compat;
 #[cfg(feature = "test-channel")]
 mod control;
 mod fonts;
 mod gfx;
+mod icons;
+mod images;
 mod input;
 mod journal;
 mod probe;
@@ -298,6 +305,45 @@ fn choose_data_dir(storage: &[probe::StorageResult]) -> Option<(PathBuf, &'stati
     None
 }
 
+/// Posters in a few lines, for the diagnostics screen and the journal.
+fn images_lines(images: &images::Images) -> Vec<String> {
+    let st = &images.stats;
+    let t = st.last_timing;
+    let mut lines = vec![
+        format!(
+            "{} текстур, {:.1} МБ из {} МБ · вытеснено {} · отброшено {} · ошибок {}",
+            st.textures,
+            st.bytes as f64 / (1024.0 * 1024.0),
+            images.budget >> 20,
+            st.evicted,
+            st.dropped,
+            st.failed
+        ),
+        format!(
+            "декодировано {}: {:.1} мс в среднем, худшее {:.0} мс ({} потока)",
+            st.decoded,
+            st.decode_ms.mean(),
+            st.decode_ms.max,
+            images.workers()
+        ),
+        format!(
+            "последний: JPEG {}×{} (декодирован {}×{}), чтение {:.1}, JPEG {:.1}, масштаб {:.1} мс",
+            t.source.0, t.source.1, t.decoded.0, t.decoded.1, t.read_ms, t.decode_ms, t.scale_ms
+        ),
+        format!(
+            "в GPU {}: {:.2} мс в среднем, худшее {:.1} мс · ждут {}",
+            st.uploaded,
+            st.upload_ms.mean(),
+            st.upload_ms.max,
+            st.queued + st.busy + st.pending
+        ),
+    ];
+    if let Some(e) = &st.last_error {
+        lines.push(format!("последняя ошибка: {e}"));
+    }
+    lines
+}
+
 /// Builds the report and opens it in the pager.
 #[allow(clippy::too_many_arguments)]
 fn show_report(app: &mut App, view: &ui::View, text: &mut text::Text, build: &str, now: f64, scale: f32, draw_w: i32) {
@@ -328,6 +374,7 @@ fn show_report(app: &mut App, view: &ui::View, text: &mut text::Text, build: &st
         "Remote keys (scancode name · keycode name)",
         app.seen.keys.iter().map(|k| format!("{} · pressed ×{} · released ×{}", k.label, k.presses, k.releases)),
     );
+    report.section("Posters", view.images.iter().cloned());
     report.section("System", view.system.iter().cloned());
     report.section("Journal, this run", app.journal.entries().map(|e| e.line()));
     if !app.journal.previous_tail.is_empty() {
@@ -427,9 +474,23 @@ fn main() {
     let mut gfx = gfx::Gfx::new(gl).unwrap_or_else(|e| fatal(&format!("GL setup: {e}")));
     let t_gl = Instant::now();
 
-    let mut text =
-        text::Text::new(&[fonts::REGULAR_TTF, fonts::MEDIUM_TTF]).unwrap_or_else(|e| fatal(&format!("fonts: {e}")));
+    let mut text = text::Text::new(&[fonts::REGULAR_TTF, fonts::MEDIUM_TTF, fonts::BOLD_TTF])
+        .unwrap_or_else(|e| fatal(&format!("fonts: {e}")));
     let t_fonts = Instant::now();
+    // Posters: decoded on worker threads (two of the TV's four cores; the
+    // render thread keeps one), textures kept under 48 MB.
+    let mut images = images::Images::new(2, 48 << 20);
+    let poster_dir = catalog::poster_dir();
+    app.journal.log(
+        uptime_ms(),
+        "info",
+        &format!(
+            "posters: {} decoding threads, texture budget {} MB, test posters {}",
+            images.workers(),
+            images.budget >> 20,
+            poster_dir.as_ref().map_or("not found".to_owned(), |d| d.display().to_string())
+        ),
+    );
 
     // Platform facts, gathered once.
     let sdl_version = sdl.linked_version();
@@ -572,7 +633,7 @@ fn main() {
     }
 
     let mut view = ui::View {
-        title: "KPuppy Native · этап 0".into(),
+        title: "KPuppy Native · пульт и система".into(),
         meta: if cfg!(feature = "test-channel") {
             format!("v{version} (пакет {PACKAGE_VERSION}) · {commit} · {date}")
         } else {
@@ -585,8 +646,26 @@ fn main() {
         display,
         journal_place,
         texture_bytes: gfx.texture_bytes(),
+        images: Vec::new(),
+        atlas: (0, false),
         test_banner: None,
     };
+    let mut hud = browse_ui::Hud::default();
+    let mut images_text_at = -1.0f64;
+    // Glyphs of the browsing screens are made during the first frames
+    // (before slow frames are counted), not while the user scrolls.
+    let mut warmup = text::Warmup::browsing(draw_h.max(1) as f32 / 1080.0);
+    let mut warmed = false;
+    let mut warm_frames = 0u32;
+    let scales = |draw: (i32, i32), win: (i32, i32)| {
+        let scale = draw.1.max(1) as f32 / 1080.0;
+        let base = (draw.0 as f32 / scale, draw.1 as f32 / scale);
+        let pointer = (draw.0 as f32 / win.0.max(1) as f32 / scale, draw.1 as f32 / win.1.max(1) as f32 / scale);
+        (scale, base, pointer)
+    };
+    let (_, base, pointer) = scales((draw_w, draw_h), (win_w, win_h));
+    app.browse.view = base;
+    app.pointer_scale = pointer;
 
     // Test-only: KPUPPY_TEST_CRASH=panic|segv crashes after
     // KPUPPY_TEST_CRASH_FRAME frames (default 60), to check crash reports.
@@ -624,11 +703,21 @@ fn main() {
             (win_w, win_h) = sdl.window_size(window);
             (draw_w, draw_h) = sdl.drawable_size(window);
         }
-        let scale = draw_h.max(1) as f32 / 1080.0;
+        let (scale, base, pointer) = scales((draw_w, draw_h), (win_w, win_h));
+        app.browse.view = base;
+        app.pointer_scale = pointer;
+        // Content scrolling under a still pointer (wheel) moves the hover,
+        // as in the browser.
+        if *app.top() == Screen::Browse
+            && app.browse.pointer_active
+            && let Some((cx, cy)) = app.cursor
+        {
+            app.browse.hover(cx as f32 * pointer.0, cy as f32 * pointer.1, now);
+        }
         #[cfg(feature = "test-channel")]
         {
             let frame_info = test_build::FrameInfo { draw_w, draw_h, refresh_hz };
-            snapshot_replies.extend(test_build::handle(&mut control, &mut app, &view, &frame_info, now));
+            snapshot_replies.extend(test_build::handle(&mut control, &mut app, &view, &images.stats, &frame_info, now));
             view.test_banner = Some(test_build::banner(&control));
         }
         if app.report_requested {
@@ -646,12 +735,52 @@ fn main() {
         let cursor_px = app.cursor.map(|(x, y)| {
             (x as f32 * draw_w as f32 / win_w.max(1) as f32, y as f32 * draw_h as f32 / win_h.max(1) as f32)
         });
+        if !warmed && view.frames >= 1 {
+            warm_frames += 1;
+            warmed = text.warm(&mut gfx, &mut warmup, Duration::from_millis(6));
+            if warmed {
+                let line = format!(
+                    "glyph warm-up: {} glyphs made ({} checked) in {warm_frames} frames; atlas rows {} of {}",
+                    warmup.made,
+                    warmup.total(),
+                    text.atlas_used_rows(),
+                    gfx::ATLAS_SIZE
+                );
+                app.journal.log(uptime_ms(), "info", &line);
+            }
+        }
+        view.texture_bytes = gfx.texture_bytes();
+        view.atlas = (text.atlas_used_rows(), text.atlas_full);
+        if *app.top() == Screen::Diagnostics && now - images_text_at >= 0.25 {
+            images_text_at = now;
+            view.images = images_lines(&images);
+        }
         gfx.begin(draw_w, draw_h, ui::BG);
+        if *app.top() == Screen::Browse {
+            let mut painter = browse_ui::Painter {
+                gfx: &mut gfx,
+                text: &mut text,
+                images: &mut images,
+                s: scale,
+                now,
+                posters: poster_dir.as_deref(),
+            };
+            browse_ui::draw(&mut painter, &app.browse);
+            if app.back.is_armed(now) {
+                browse_ui::draw_exit_banner(&mut painter, base);
+            }
+            if app.hud {
+                hud.update(&app.stats, painter.images, now);
+                let top = if view.test_banner.is_some() { 30.0 } else { 0.0 };
+                hud.draw(&mut painter, &app.stats, base, top);
+            }
+        }
         {
             let mut screen = ui::Screen { gfx: &mut gfx, text: &mut text, s: scale, width: draw_w as f32 };
             ui::draw(&mut screen, &app, &view, now, cursor_px);
         }
         gfx.end();
+        images.end_frame(&mut gfx);
         text.end_frame();
         #[cfg_attr(not(feature = "test-channel"), allow(unused_mut))]
         let mut frame_notes: Vec<&str> = Vec::new();
@@ -699,15 +828,20 @@ fn main() {
             if frame_ms > slow_worst {
                 slow_worst = frame_ms;
                 let part = |a: Instant, b: Instant| b.duration_since(a).as_secs_f32() * 1000.0;
+                let screen = match app.top() {
+                    Screen::Browse => app.browse.page_name(),
+                    other => other.name(),
+                };
                 slow_detail = format!(
-                    "events {:.0} · draw {:.0} · swap {:.0} ms; {}; {events} events, {} journal lines, {} layouts, {} glyphs{}",
+                    "events {:.0} · draw {:.0} · swap {:.0} ms; {screen}; {events} events, {} journal lines, {} layouts, {} glyphs, {} uploads, {} draw calls{}",
                     part(last_frame_end, t_input),
                     part(t_input, t_draw),
                     part(t_draw, end),
-                    app.top().name(),
                     app.journal.total - journal_before,
                     text.layouts_built - layouts_before,
                     text.rasterized - glyphs_before,
+                    gfx.uploads,
+                    gfx.draw_calls,
                     frame_notes.iter().map(|n| format!("; {n}")).collect::<String>()
                 );
             }
@@ -747,6 +881,8 @@ fn main() {
     let reason = app.exit.clone().unwrap_or_default();
     let summary = format!("exit: {reason} after {} frames, {} slow", view.frames, app.stats.long_frames);
     app.journal.log(uptime_ms(), "info", &summary);
+    app.journal.log(uptime_ms(), "info", &images_lines(&images).join("; "));
+    images.shutdown();
     eprintln!("kpuppy-native: {summary}; atlas rows used {}", text.atlas_used_rows());
     for key in &app.seen.keys {
         eprintln!("kpuppy-native: key {} ×{} (released ×{})", key.label, key.presses, key.releases);
@@ -768,6 +904,7 @@ mod test_build {
 
     use crate::app::{App, Screen};
     use crate::control::{self, Command, Control, Reply, Status};
+    use crate::images::ImageStats;
     use crate::input::Button;
     use crate::report::json_escape;
     use crate::{APP_ID, PACKAGE_VERSION, ui, uptime_ms, version_label};
@@ -837,18 +974,93 @@ mod test_build {
         format!("[{}]", items.into_iter().map(f).collect::<Vec<_>>().join(","))
     }
 
-    fn screen_name(screen: &Screen) -> &'static str {
+    fn screen_name(app: &App, screen: &Screen) -> &'static str {
         match screen {
+            Screen::Browse => app.browse.page_name(),
             Screen::Probe => "probe",
             Screen::Diagnostics => "diagnostics",
             Screen::Report(_) => "report",
         }
     }
 
+    /// The browsing screens: menu, focus, scroll positions and what is on
+    /// screen.
+    fn browse_tree(app: &App, now: f64) -> (String, String) {
+        use crate::browse::{Area, MenuId};
+        let b = &app.browse;
+        let menu = format!(
+            "{{\"role\":\"menu\",\"open\":{},\"selected\":\"{}\",\"focus\":\"{}\",\"scroll\":{:.0}}}",
+            b.menu_open(),
+            b.menu.selected.name(),
+            MenuId::ALL[b.menu.focus].name(),
+            b.menu.scroll.value(now)
+        );
+        let page = match b.menu.selected {
+            MenuId::Home => {
+                let rows = json_list(b.home.rows.iter().enumerate(), |(r, row)| {
+                    let y = b.row_y(r, now);
+                    format!(
+                        "{{\"title\":\"{}\",\"items\":{},\"column\":{},\"scroll_x\":{:.0},\"y\":{:.0},\"visible\":{}}}",
+                        json_escape(row.title),
+                        row.items.len(),
+                        b.home.memory[r],
+                        b.home.scroll_x[r].value(now),
+                        y,
+                        y + crate::browse::ROW_H > 0.0 && y < b.view.1
+                    )
+                });
+                let card = b.home.rows.get(b.home.row).and_then(|r| r.items.get(b.home.col));
+                format!(
+                    "{{\"role\":\"rows\",\"row\":{},\"column\":{},\"card_x\":{:.0},\"title\":\"{}\",\"scroll_y\":{:.0},\"moving\":{},\"rows\":{rows}}}",
+                    b.home.row,
+                    b.home.col,
+                    b.card_x(b.home.row, b.home.col, now),
+                    json_escape(card.map_or("", |c| crate::catalog::card_title(&c.title))),
+                    b.home.scroll_y.value(now),
+                    b.animating(now)
+                )
+            }
+            m if m.section().is_some() => match b.grid() {
+                Some(grid) => {
+                    let (columns, card) = b.grid_layout();
+                    let item = grid.items.get(grid.index);
+                    format!(
+                        "{{\"role\":\"grid\",\"section\":\"{}\",\"index\":{},\"items\":{},\"columns\":{columns},\"card_width\":{},\"title\":\"{}\",\"scroll_y\":{:.0},\"max_scroll\":{:.0},\"moving\":{}}}",
+                        m.name(),
+                        grid.index,
+                        grid.items.len(),
+                        card.width,
+                        json_escape(item.map_or("", |c| crate::catalog::card_title(&c.title))),
+                        grid.scroll_y.value(now),
+                        b.grid_max_scroll(grid),
+                        b.animating(now)
+                    )
+                }
+                None => "{}".to_owned(),
+            },
+            m => format!("{{\"role\":\"placeholder\",\"section\":\"{}\"}}", m.name()),
+        };
+        let focus = match b.area {
+            Area::Menu => "menu".to_owned(),
+            Area::Content => b.page_name().to_owned(),
+        };
+        let toast =
+            b.toast.as_ref().filter(|(_, t)| now - t < crate::browse::TOAST_SECONDS).map(|(text, _)| text.as_str());
+        let elements = format!(
+            "[{menu},{page},{{\"role\":\"toast\",\"text\":{}}},{{\"role\":\"banner\",\"name\":\"back-again\",\"visible\":{}}},{{\"role\":\"hud\",\"visible\":{}}}]",
+            toast.map_or("null".to_owned(), |t| format!("\"{}\"", json_escape(t))),
+            app.back.is_armed(now),
+            app.hud
+        );
+        (focus, elements)
+    }
+
     /// The visible elements of the current screen and where the focus is.
     pub fn tree(app: &App, view: &ui::View) -> String {
-        let stack = json_list(&app.screens, |s| format!("\"{}\"", screen_name(s)));
+        let now = crate::START.get().map_or(0.0, |s| s.elapsed().as_secs_f64());
+        let stack = json_list(&app.screens, |s| format!("\"{}\"", screen_name(app, s)));
         let (focus, elements) = match app.top() {
+            Screen::Browse => browse_tree(app, now),
             Screen::Probe => {
                 let keys = [
                     Button::Red,
@@ -882,18 +1094,24 @@ mod test_build {
                     app.log.lines.len(),
                     app.back.is_armed(crate::START.get().map_or(0.0, |s| s.elapsed().as_secs_f64()))
                 );
-                ("none", elements)
+                ("none".to_owned(), elements)
             }
-            Screen::Diagnostics => (
-                "send-report",
-                format!(
-                    "[{{\"role\":\"button\",\"name\":\"send-report\",\"focused\":true}},\
-                     {{\"role\":\"list\",\"name\":\"journal\",\"count\":{}}}]",
-                    app.journal.entries().len()
-                ),
-            ),
+            Screen::Diagnostics => {
+                let names = ["send-report", "frame-counter", "probe"];
+                let buttons = json_list(names.iter().enumerate(), |(i, n)| {
+                    format!("{{\"role\":\"button\",\"name\":\"{n}\",\"focused\":{}}}", app.diag_focus == i)
+                });
+                (
+                    names[app.diag_focus.min(names.len() - 1)].to_owned(),
+                    format!(
+                        "[{{\"role\":\"group\",\"name\":\"buttons\",\"children\":{buttons}}},\
+                         {{\"role\":\"list\",\"name\":\"journal\",\"count\":{}}}]",
+                        app.journal.entries().len()
+                    ),
+                )
+            }
             Screen::Report(r) => (
-                "pager",
+                "pager".to_owned(),
                 format!(
                     "[{{\"role\":\"pager\",\"name\":\"report\",\"id\":\"{}\",\"page\":{},\"pages\":{},\"lines\":{}}}]",
                     json_escape(&r.id),
@@ -905,11 +1123,11 @@ mod test_build {
         };
         format!(
             "{{\"ok\":true,\"screen\":\"{}\",\"stack\":{stack},\"focus\":\"{focus}\",\"elements\":{elements}}}",
-            screen_name(app.top())
+            screen_name(app, app.top())
         )
     }
 
-    pub fn stats(app: &App, view: &ui::View, now: f64) -> String {
+    pub fn stats(app: &App, view: &ui::View, images: &ImageStats, now: f64) -> String {
         let (avg2, max2) = app.stats.frame_ms(now, 2.0).unwrap_or((0.0, 0.0));
         let (avg10, max10) = app.stats.frame_ms(now, 10.0).unwrap_or((0.0, 0.0));
         let (rss, peak) = control::memory_kb();
@@ -919,7 +1137,9 @@ mod test_build {
             "{{\"ok\":true,\"uptime_s\":{now:.1},\"frames\":{},\"presented_hz\":{presented},\"fps\":{:.1},\"frame_avg_ms_2s\":{avg2:.2},\
              \"frame_max_ms_2s\":{max2:.2},\"frame_avg_ms_10s\":{avg10:.2},\"frame_max_ms_10s\":{max10:.2},\
              \"slow_frames_10s\":{},\"slow_frames_total\":{},\"texture_bytes\":{},\"rss_kb\":{},\"rss_peak_kb\":{},\
-             \"journal_entries\":{}}}",
+             \"journal_entries\":{},\"atlas_rows\":{},\"atlas_full\":{},\"posters\":{{\"textures\":{},\"bytes\":{},\"decoded\":{},\"decode_ms_avg\":{:.2},\
+             \"decode_ms_max\":{:.2},\"uploaded\":{},\"upload_ms_avg\":{:.3},\"upload_ms_max\":{:.2},\"evicted\":{},\
+             \"dropped\":{},\"failed\":{},\"waiting\":{}}}}}",
             view.frames,
             app.stats.fps(now),
             app.stats.long_recent(),
@@ -927,7 +1147,21 @@ mod test_build {
             view.texture_bytes,
             opt(rss),
             opt(peak),
-            app.journal.total
+            app.journal.total,
+            view.atlas.0,
+            view.atlas.1,
+            images.textures,
+            images.bytes,
+            images.decoded,
+            images.decode_ms.mean(),
+            images.decode_ms.max,
+            images.uploaded,
+            images.upload_ms.mean(),
+            images.upload_ms.max,
+            images.evicted,
+            images.dropped,
+            images.failed,
+            images.queued + images.busy + images.pending
         )
     }
 
@@ -952,6 +1186,7 @@ mod test_build {
         channel: &mut Channel,
         app: &mut App,
         view: &ui::View,
+        images: &ImageStats,
         frame: &FrameInfo,
         now: f64,
     ) -> Vec<Sender<Reply>> {
@@ -963,7 +1198,7 @@ mod test_build {
                 Command::Pair(_) | Command::Ping => "{\"ok\":true}".to_owned(),
                 Command::Press(button) => {
                     app.press(button, now);
-                    format!("{{\"ok\":true,\"screen\":\"{}\"}}", screen_name(app.top()))
+                    format!("{{\"ok\":true,\"screen\":\"{}\"}}", screen_name(app, app.top()))
                 }
                 Command::Screen(target) => {
                     app.go_to(target, now);
@@ -978,7 +1213,7 @@ mod test_build {
                     }
                     continue;
                 }
-                Command::Stats => stats(app, view, now),
+                Command::Stats => stats(app, view, images, now),
                 Command::Tree => tree(app, view),
                 Command::Player => "{\"ok\":true,\"player\":null,\"note\":\"no player before stage 3\"}".to_owned(),
                 Command::Info => info(view, frame),

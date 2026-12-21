@@ -5,15 +5,18 @@ app in this repository and installed side by side with it as
 `com.kpuppy.native`. The specification is in [`SPEC.md`](SPEC.md) (in
 Russian); progress reports for the owner are in [`STATUS.md`](STATUS.md).
 
-Status: **stage 0** — a probe app that proves a Rust + SDL2 + OpenGL ES 2
-program runs on the TV. It draws coloured rectangles and text, shows the codes
-of every remote key pressed, the Magic Remote pointer position, frame timing
-and platform facts, and exits on Back (pressed twice) or when OK is held for
-three seconds. It already has the diagnostics required from the first stage:
-a crash-proof journal, the diagnostics screen and "Send report" (shown on the
-TV page by page until the report relay is deployed). Test builds add a
-control channel for scenario tests on the TV. There is no KinoPub
-functionality yet.
+Status: **stage 1** — the interface engine. The app opens on the home
+screen of the web app: the side menu, the rows of posters with the fixed
+focus slot, and a category grid for each section of the menu (movies,
+series, concerts, 3D, documentaries, TV shows), drawn by its own frame loop
+with OpenGL ES 2. The cards carry what the web cards carry (quality, year,
+episode, three ratings, two-line title). The data is test data: real
+public-domain posters with made-up ratings (`testdata/`). A frame counter is
+drawn over the screens; the diagnostics screen (Up Up Down Down Left Right
+Left Right) has the journal, "Send report", the counter switch and stage 0's
+probe of remote codes and platform facts. Test builds add a control channel
+for scenario tests on the TV. There is no KinoPub functionality yet: that is
+stage 2.
 
 The web app in the repository root is unaffected by anything in `native/`.
 
@@ -27,6 +30,12 @@ native/
     sdl.rs                    SDL2 bindings loaded at run time (dlopen)
     gfx.rs, atlas.rs          GLES 2 batch renderer and glyph atlas packer
     text.rs, fonts.rs         fontdue text rendering with a layout cache
+    icons.rs                  menu icons and rating logos from SVG paths
+    images.rs                 posters: worker threads, JPEG, scaling, texture budget
+    browse.rs                 menu, rows and grids: layout and navigation
+    browse_ui.rs              drawing of the menu, rows, grids, cards, frame counter
+    catalog.rs                stage 1 test data (testdata/catalog.tsv)
+    anim.rs                   ease-out scrolling
     app.rs, input.rs          state, screen stack, remote keys, exit rules
     journal.rs                journal on disk, data cleaning, crash records
     report.rs                 the report (JSON for the relay, pages for the TV)
@@ -36,7 +45,8 @@ native/
     compat.rs                 getauxval for the glibc 2.12 sysroot
     control.rs                control channel (test builds only)
   build.rs                    package version (x.y.z, test builds x.y.z+9000)
-  assets/fonts/               Roboto Regular and Medium (Apache License 2.0)
+  assets/fonts/               Roboto Regular, Medium and Bold (Apache License 2.0)
+  testdata/                   test posters (public domain) and their titles
   webos/                      appinfo.json template and icons
   scripts/
     build-webos.sh            ARM build, ELF check, IPK and Homebrew manifest
@@ -58,8 +68,9 @@ cargo run --release -- --windowed            # 1280×720 window
 cargo run --release -- --size 1920x1080      # TV-sized window
 ```
 
-On a keyboard, Escape stands in for Back, F1–F4 for the colour buttons and
-Enter for OK. `--frames N` exits after N frames. For testing crash records,
+On a keyboard, the arrows move the focus, Enter stands in for OK, Escape
+for Back and F1–F4 for the colour buttons; the mouse stands in for the Magic
+Remote's pointer (hover, click, wheel). `--frames N` exits after N frames. For testing crash records,
 `KPUPPY_TEST_CRASH=panic` or `=segv` crashes the app after
 `KPUPPY_TEST_CRASH_FRAME` frames (default 60); the next run reports it.
 
@@ -82,8 +93,15 @@ Enter for OK. `--frames N` exits after N frames. For testing crash records,
   handler. The next run shows the cause on screen and in the report.
 - **Diagnostics screen.** Opened from anywhere with
   Up Up Down Down Left Right Left Right: frame rate and time, slow frames,
-  texture memory, device, app version, journal place, previous run, the
-  journal itself, and the "Send report" button.
+  texture memory, posters (textures, decoding and upload times), device, app
+  version, journal place, previous run, the journal itself, and three
+  buttons: "Send report", the frame counter switch and "Remote and system"
+  (stage 0's probe screen: remote codes, pointer, platform facts).
+- **Frame counter.** Drawn over the menu, rows and grids (on by default in
+  stage 1): frames per second against the measured presentation rate, the
+  average and worst frame time, slow frames in the last 10 s and in total,
+  the last 120 frame times as bars (red: a missed vsync) and the poster
+  memory.
 - **Report.** Summary, remote keys, platform facts, this run's journal and
   the previous run's last lines, cleaned and capped at 60 KiB
   (`report.rs`). Shown on the TV page by page (Left/Right) and saved as
@@ -110,10 +128,17 @@ manifest.
 How the build works:
 
 - **Target.** `armv7-unknown-linux-gnueabi`: 32-bit ARMv7, soft-float ABI, the
-  ABI of webOS userland. Stage 0 uses Rust's default code generation for this
-  target, which uses no FPU or NEON instructions, so it runs on any ARMv7 TV.
-  Whether to enable VFP/NEON (the same ABI, much faster floating point) is
-  decided in stage 1 from the CPU features the stage 0 screen reports.
+  ABI of webOS userland. The code uses the FPU and NEON
+  (`-C target-feature=-soft-float,+vfp3,+d32,+neon`; rustc calls these
+  features unstable) while calls between functions keep the soft-float
+  convention, so the binary links with the TV's libraries as before. The
+  owner's TV reports NEON and VFPv4; the change cut start-up from 0.93 to
+  0.42 s.
+- **Tests as ARM code.** `cargo test --target armv7-unknown-linux-gnueabi`
+  with the same flags runs under `qemu-arm -L /usr/arm-linux-gnueabi`
+  (Ubuntu's ARM libc). The webOS sysroot's own dynamic loader crashes under
+  qemu-user before `main`, with this and with earlier builds alike; on the
+  TV the system's loader is used.
 - **Sysroot.** The headers and libraries of the TV base system come from the
   community SDK [`openlgtv/buildroot-nc4`](https://github.com/openlgtv/buildroot-nc4)
   (release `2026.11-webos`). `fetch-webos-sysroot.sh` downloads it, checks its
@@ -228,33 +253,54 @@ cargo run --release --features test-channel -- --windowed
 `scenarios/` holds Python 3 (standard library only) scripts that talk to the
 control channel: `kpuppy_control.py` (client), `tv.py` (the TV commands
 below, limited in code to what section 9 of the specification allows) and
-`smoke.py`, the stage 0 scenario:
+two scenarios.
+
+`browse.py` (stage 1) scrolls what the owner will scroll and checks every
+phase for frames slower than 1.5 presentation intervals:
+
+1. waits for the home screen, the measured presentation rate and the first
+   screen of posters;
+2. walks the second row to its last card and back, one card every 0.15 s,
+   checking that the focused card sits in the fixed slot and the first card
+   at the row's edge; then the same with a "held" key (0.05 s apart);
+3. goes down every row and back up, checking that rows keep their column;
+4. opens the movies grid, goes 30 rows down and back, then "holds" Down
+   and Right;
+5. opens the menu with Left from the first column and the series grid
+   with OK;
+6. checks the poster textures stay within their budget and, once the
+   budget is full, that scrolling the grid again takes no more memory.
+
+`smoke.py` checks the screens behind the diagnostics combination:
 
 1. pairs, checks it is a test build, reads the player state, and waits until
    the app has measured how often frames are presented;
-2. opens diagnostics and the probe screen by name;
+2. opens diagnostics, the probe screen and the home screen by name;
 3. opens diagnostics with the key combination, opens the report, turns its
    pages, goes back with Back, taking a snapshot of each screen;
 4. opens and closes diagnostics ten times with keys and checks that no frame
    was slower than 1.5 presentation intervals and memory grew by at most
    1 MiB;
-5. checks it ends on the probe screen and that Back twice closes the app.
+5. checks it ends on the home screen and that Back (to the menu) and Back
+   twice there close the app.
 
 ```bash
-# against a desktop test build (code file in the SDL pref path)
-python3 scenarios/smoke.py --code-file ~/.local/share/KPuppy/native/control-code
+# against a desktop test build (code file in the SDL pref path); software
+# rendering misses frames, so the limit is lifted there
+python3 scenarios/browse.py --code-file ~/.local/share/KPuppy/native/control-code \
+    --max-slow-frames 1000
 
 # against the TV, reading the code over root SSH
-python3 scenarios/smoke.py --host <tv address> --tv-ssh root@<tv address> \
+python3 scenarios/browse.py --host <tv address> --tv-ssh root@<tv address> \
     --tv-key native/.tv-access/id_ed25519 \
     --code-path /media/developer/apps/usr/palm/applications/com.kpuppy.native/control-code \
     --out scenario-out
 ```
 
-It prints each check, writes snapshots and `summary.json` to `--out`, and
-exits with 0 when every check passed. `--max-slow-frames` and
-`--max-rss-growth-kb` change the limits; `--keep-running` skips closing the
-app.
+Both print each check, write snapshots and `summary.json` to `--out`, and
+exit with 0 when every check passed. `--max-slow-frames` changes the limit
+of slow frames (per phase in `browse.py`); `smoke.py --keep-running` skips
+closing the app.
 
 ## Access to the TV
 
@@ -327,18 +373,50 @@ Facts the probe and the scenarios found on the OLED55GX3LA (webOS 5.4.1):
   normal link (resolved at load time) would. A libSDL2 placed in `lib/` next
   to the executable would win, should bundling become necessary.
 - **OpenGL ES 2.0 through [`glow`](https://crates.io/crates/glow).** Thin
-  bindings with run-time function loading and no build-time GL dependency;
-  [`femtovg`](https://crates.io/crates/femtovg), the stage 1 candidate for
-  vector drawing, is built on it. GL strings are read with raw `glGetString`
-  first, because glow aborts on an unexpected driver string.
+  bindings with run-time function loading and no build-time GL dependency.
+  GL strings are read with raw `glGetString` first, because glow aborts on
+  an unexpected driver string.
+- **Own batch renderer, not a vector library.** The interface is
+  rectangles, rounded rectangles, text, icons and posters. `gfx.rs` draws
+  them all with one shader: rounded corners and the focus shadow come from
+  a signed distance in the fragment shader, glyphs and icons share one
+  atlas, and quads are batched until the texture changes, so a screen of
+  cards costs about one draw call per poster plus one for all the text.
+  [`femtovg`](https://crates.io/crates/femtovg) (the stage 0 candidate)
+  would tessellate paths and use the stencil buffer for every rounded
+  shape; nothing here needs general paths at run time.
 - **Text with [`fontdue`](https://crates.io/crates/fontdue).** Pure Rust, no
   C library to cross-compile; glyphs are rasterized once into an RGBA atlas
-  and each line's layout is cached, so a frame costs one lookup per string.
-  Roboto is embedded in the binary. The final text and drawing stack is a
-  stage 1 decision.
+  and each line's layout and wrapping is cached, so a frame costs one lookup
+  per string. Roboto is embedded in the binary; Bold stands in for the web
+  app's weights 600 and 700.
+- **Icons with [`kurbo`](https://crates.io/crates/kurbo) and
+  [`ab_glyph_rasterizer`](https://crates.io/crates/ab_glyph_rasterizer).**
+  The web app's Material icons and rating logos are SVG paths; kurbo parses
+  them (arcs included) and the rasterizer turns them into antialiased
+  coverage once per size, into the atlas. Both are small and pure Rust.
+- **Posters with [`zune-jpeg`](https://crates.io/crates/zune-jpeg).** A pure
+  Rust JPEG decoder with DCT scaling (decoding a large poster straight at a
+  half, quarter or eighth of its size). Decoding, the cover crop and the
+  Catmull-Rom scaling (`images.rs`) run on two worker threads at a lower
+  priority; the render thread uploads at most four finished posters per
+  frame and stops after 2 ms. Textures stay under 48 MB, the least recently
+  drawn go first. The disk cache of scaled posters comes with the network
+  in stage 2.
 - **[`libc`](https://crates.io/crates/libc)** for `dlopen`, `uname` and the
   getauxval replacement.
 - **[`miniz_oxide`](https://crates.io/crates/miniz_oxide)**, test builds
   only: compresses `SNAPSHOT` PNGs.
 
 No other dependencies; nothing is compiled from C.
+
+## Test data
+
+`testdata/catalog.tsv` lists 44 films with their Russian and original titles
+and years; `testdata/posters/` holds their posters, public domain in the
+United States according to Wikimedia Commons (sources in
+[`testdata/README.md`](testdata/README.md)), cropped to 2:3 and scaled to
+270×405, about the size KinoPub serves. The rows and grids repeat them with
+different ids, so every card has a texture of its own, as with KinoPub.
+Quality, ratings and episode numbers are made up. The package carries the
+posters next to the executable.

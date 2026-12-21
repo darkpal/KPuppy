@@ -1,10 +1,12 @@
-//! State of the stage 0 app and how events change it. Independent of SDL
-//! and GL so it can be tested on any machine.
+//! State of the app and how events change it. Independent of SDL and GL so
+//! it can be tested on any machine.
 //!
-//! Screens form a stack: the probe screen at the bottom, the diagnostics
-//! screen above it (opened from anywhere with the arrow combination), and
-//! the report pager on top. Back returns to the screen below.
+//! Screens form a stack: the browsing screens (menu, home rows, grids) at
+//! the bottom, the diagnostics screen above them (opened from anywhere with
+//! the arrow combination), and the report pager or the stage 0 probe screen
+//! (remote codes and system facts) on top. Back returns to the screen below.
 
+use crate::browse::{Browse, Outcome};
 use crate::input::{
     BackAction, BackGate, Button, Combo, EventLog, HoldToExit, SC_POINTER_CLICK, SC_WEBOS_CURSOR_HIDE,
     SC_WEBOS_CURSOR_SHOW, SeenKeys, classify, describe_key, describe_key_short,
@@ -30,6 +32,7 @@ pub struct ReportView {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Screen {
+    Browse,
     Probe,
     Diagnostics,
     Report(ReportView),
@@ -38,12 +41,22 @@ pub enum Screen {
 impl Screen {
     pub fn name(&self) -> &'static str {
         match self {
+            Screen::Browse => "browse",
             Screen::Probe => "probe",
             Screen::Diagnostics => "diagnostics",
             Screen::Report(_) => "report",
         }
     }
 }
+
+/// Buttons of the diagnostics screen, top to bottom.
+pub const DIAG_REPORT: usize = 0;
+pub const DIAG_HUD: usize = 1;
+pub const DIAG_PROBE: usize = 2;
+pub const DIAG_BUTTONS: usize = 3;
+
+/// Shown when a card is opened: the title screen comes in stage 4.
+pub const OPEN_LATER: &str = "Карточка фильма появится на этапе 4";
 
 pub struct App {
     pub seen: SeenKeys,
@@ -67,6 +80,14 @@ pub struct App {
     pub report_requested: bool,
     pub exit: Option<String>,
     pub stats: FrameStats,
+    pub browse: Browse,
+    /// The frame counter drawn over the browsing screens.
+    pub hud: bool,
+    /// Focused button of the diagnostics screen.
+    pub diag_focus: usize,
+    /// Base units per window pixel, set by the main loop: the pointer comes
+    /// in window coordinates.
+    pub pointer_scale: (f32, f32),
 }
 
 impl Default for App {
@@ -85,7 +106,7 @@ impl App {
             seen: SeenKeys::default(),
             log: EventLog::new(16),
             journal,
-            screens: vec![Screen::Probe],
+            screens: vec![Screen::Browse],
             back: BackGate::default(),
             hold: HoldToExit::default(),
             combo: Combo::default(),
@@ -100,11 +121,45 @@ impl App {
             report_requested: false,
             exit: None,
             stats: FrameStats::default(),
+            browse: Browse::new(),
+            hud: true,
+            diag_focus: DIAG_REPORT,
+            pointer_scale: (1.0, 1.0),
         }
     }
 
     pub fn top(&self) -> &Screen {
-        self.screens.last().unwrap_or(&Screen::Probe)
+        self.screens.last().unwrap_or(&Screen::Browse)
+    }
+
+    fn on_browse(&self) -> bool {
+        *self.top() == Screen::Browse
+    }
+
+    fn base_point(&self, x: i32, y: i32) -> (f32, f32) {
+        (x as f32 * self.pointer_scale.0, y as f32 * self.pointer_scale.1)
+    }
+
+    fn note_section(&mut self, before: crate::browse::MenuId, now: f64) {
+        let after = self.browse.menu.selected;
+        if after != before {
+            self.journal.log(ms(now), "info", &format!("section {} opened", after.name()));
+        }
+    }
+
+    fn outcome(&mut self, outcome: Outcome, now: f64) {
+        match outcome {
+            Outcome::None => {}
+            Outcome::BackFromMenu => {
+                if self.back.press(now) == BackAction::Exit {
+                    self.request_exit("Back");
+                }
+            }
+            Outcome::Open(id) => {
+                self.journal.log(ms(now), "info", &format!("card opened (stage 4), item {id}"));
+                self.browse.show_toast(OPEN_LATER, now);
+            }
+        }
     }
 
     pub fn push(&mut self, screen: Screen, now: f64) {
@@ -144,9 +199,16 @@ impl App {
                 self.handle_key(down, repeat, scancode, keycode, modifiers, source, now, names)
             }
             Event::MouseMotion { x, y } => {
+                // The first position is where the pointer happened to be when
+                // the window opened, not a move.
+                let moved = self.cursor.is_some_and(|c| c != (x, y));
                 self.cursor = Some((x, y));
                 self.motion_events += 1;
                 self.log.push(now, "MOUSE MOTION".into());
+                if moved && self.on_browse() {
+                    let (bx, by) = self.base_point(x, y);
+                    self.browse.pointer_moved(bx, by, now);
+                }
             }
             Event::MouseButton { down, button, clicks, x, y } => {
                 self.cursor = Some((x, y));
@@ -156,11 +218,21 @@ impl App {
                 self.journal.log(ms(now), "event", &text);
                 self.log.push(now, text);
                 // The Magic Remote's wheel press arrives as a left click while
-                // the pointer is shown (on the TV, nearly always): it is OK.
+                // the pointer is shown (on the TV, nearly always): on the
+                // browsing screens it opens what is under the pointer, on the
+                // others it is OK.
                 if button == 1 {
                     if down {
                         self.seen.record(SC_POINTER_CLICK, 1, || "щелчок колесом при курсоре (OK)".to_owned());
-                        self.act(Button::Ok, false, now);
+                        if self.on_browse() {
+                            let (bx, by) = self.base_point(x, y);
+                            let before = self.browse.menu.selected;
+                            let outcome = self.browse.click(bx, by, now);
+                            self.note_section(before, now);
+                            self.outcome(outcome, now);
+                        } else {
+                            self.act(Button::Ok, false, now);
+                        }
                     } else {
                         self.seen.record_release(SC_POINTER_CLICK, 1);
                         self.release(Button::Ok);
@@ -170,6 +242,11 @@ impl App {
             Event::MouseWheel { x, y, flipped } => {
                 self.wheel.0 += x;
                 self.wheel.1 += y;
+                if self.on_browse() && y != 0 {
+                    let px = self.cursor.map_or(960.0, |(cx, cy)| self.base_point(cx, cy).0);
+                    let notches = if flipped { -y } else { y };
+                    self.browse.wheel(px, notches, now);
+                }
                 let flipped = if flipped { " · flipped" } else { "" };
                 let text = format!("MOUSE WHEEL x {x} y {y}{flipped}");
                 self.journal.log(ms(now), "event", &text);
@@ -265,7 +342,8 @@ impl App {
         if !self.held.contains(&b) {
             self.held.push(b);
         }
-        if !repeat && self.combo.press(b, now) && *self.top() == Screen::Probe {
+        if !repeat && self.combo.press(b, now) && matches!(self.top(), Screen::Browse | Screen::Probe) {
+            self.diag_focus = DIAG_REPORT;
             self.push(Screen::Diagnostics, now);
             return;
         }
@@ -276,9 +354,29 @@ impl App {
         match self.screens.last_mut() {
             Some(Screen::Diagnostics) => match b {
                 Button::Back if !repeat => self.pop(now),
-                Button::Ok if !repeat => self.report_requested = true,
+                Button::Up => self.diag_focus = self.diag_focus.saturating_sub(1),
+                Button::Down => self.diag_focus = (self.diag_focus + 1).min(DIAG_BUTTONS - 1),
+                Button::Ok if !repeat => match self.diag_focus {
+                    DIAG_HUD => {
+                        self.hud = !self.hud;
+                        let state = if self.hud { "on" } else { "off" };
+                        self.journal.log(ms(now), "info", &format!("frame counter {state}"));
+                    }
+                    DIAG_PROBE => self.push(Screen::Probe, now),
+                    _ => self.report_requested = true,
+                },
                 _ => {}
             },
+            Some(Screen::Browse) | None => {
+                // Holding an arrow repeats it; OK and Back act once.
+                if repeat && matches!(b, Button::Ok | Button::Back) {
+                    return;
+                }
+                let before = self.browse.menu.selected;
+                let outcome = self.browse.press(b, now);
+                self.note_section(before, now);
+                self.outcome(outcome, now);
+            }
             Some(Screen::Report(view)) => match b {
                 Button::Back if !repeat => self.pop(now),
                 Button::Left | Button::Up => view.page = view.page.saturating_sub(1),
@@ -287,12 +385,8 @@ impl App {
                 }
                 _ => {}
             },
-            _ => match b {
-                Button::Back if !repeat => {
-                    if self.back.press(now) == BackAction::Exit {
-                        self.request_exit("Back");
-                    }
-                }
+            Some(Screen::Probe) => match b {
+                Button::Back if !repeat => self.pop(now),
                 Button::Ok => self.hold.down(now),
                 _ => {}
             },
@@ -310,20 +404,26 @@ impl App {
         self.release(b);
     }
 
-    /// Opens a screen for the control channel: the probe screen, the
-    /// diagnostics screen over it, or a fresh report over diagnostics.
+    /// Opens a screen for the control channel: a menu section, the
+    /// diagnostics screen, the probe screen over it, or a fresh report.
     #[cfg(feature = "test-channel")]
     pub fn go_to(&mut self, target: crate::control::Target, now: f64) {
         use crate::control::Target;
         self.journal.log(ms(now), "ctrl", &format!("screen {}", target.name()));
-        while self.screens.len() > 1 && !(target != Target::Probe && *self.top() == Screen::Diagnostics) {
+        while self.screens.len() > 1 {
             self.pop(now);
         }
-        if target != Target::Probe && *self.top() != Screen::Diagnostics {
-            self.push(Screen::Diagnostics, now);
-        }
-        if target == Target::Report {
-            self.report_requested = true;
+        match target {
+            Target::Page(id) => self.browse.select(id, now),
+            Target::Diagnostics | Target::Report | Target::Probe => {
+                self.diag_focus = DIAG_REPORT;
+                self.push(Screen::Diagnostics, now);
+                match target {
+                    Target::Probe => self.push(Screen::Probe, now),
+                    Target::Report => self.report_requested = true,
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -370,19 +470,42 @@ mod tests {
         }
     }
 
+    /// Opens the probe screen: diagnostics, then its third button.
+    fn open_probe(app: &mut App, start: f64) {
+        open_diagnostics(app, start);
+        press(app, SC_DOWN, start + 2.0);
+        press(app, SC_DOWN, start + 2.1);
+        press(app, SC_RETURN, start + 2.2);
+        assert_eq!(*app.top(), Screen::Probe);
+    }
+
     #[test]
-    fn back_twice_exits_and_logs_codes() {
+    fn back_goes_to_the_menu_then_twice_exits_and_logs_codes() {
         let mut app = App::default();
         app.handle(&key(true, SC_WEBOS_BACK), 1.0, &Names);
         app.handle(&key(false, SC_WEBOS_BACK), 1.1, &Names);
-        assert!(app.exit.is_none());
-        assert!(app.back.is_armed(1.5));
+        assert_eq!(app.browse.area, crate::browse::Area::Menu, "Back from the content opens the menu");
+        assert!(!app.back.is_armed(1.5));
         assert_eq!(app.log.lines.back().unwrap().text, "KEY scancode 482 WEBOS_BACK · keycode 0x0 ?");
         assert_eq!(app.journal.entries().last().unwrap().text, "scancode 482 WEBOS_BACK · keycode 0x0 ? · mod 0x0");
         app.handle(&key(true, SC_WEBOS_BACK), 2.0, &Names);
+        app.handle(&key(false, SC_WEBOS_BACK), 2.1, &Names);
+        assert!(app.exit.is_none());
+        assert!(app.back.is_armed(2.5));
+        app.handle(&key(true, SC_WEBOS_BACK), 3.0, &Names);
         assert_eq!(app.exit.as_deref(), Some("Back"));
         let back = &app.seen.keys[0];
-        assert_eq!((back.presses, back.releases), (2, 1));
+        assert_eq!((back.presses, back.releases), (3, 2));
+    }
+
+    #[test]
+    fn opening_a_card_says_when_it_comes() {
+        let mut app = App::default();
+        press(&mut app, SC_RETURN, 1.0);
+        assert_eq!(app.browse.toast.as_ref().map(|t| t.0.as_str()), Some(OPEN_LATER));
+        assert!(app.exit.is_none(), "OK on the browsing screens never exits");
+        app.update(10.0);
+        assert!(app.exit.is_none());
     }
 
     #[test]
@@ -398,10 +521,11 @@ mod tests {
     #[test]
     fn holding_ok_exits_only_on_the_probe_screen() {
         let mut app = App::default();
-        app.handle(&key(true, SC_RETURN), 1.0, &Names);
-        app.update(3.9);
+        open_probe(&mut app, 0.0);
+        app.handle(&key(true, SC_RETURN), 10.0, &Names);
+        app.update(12.9);
         assert!(app.exit.is_none());
-        app.update(4.1);
+        app.update(13.1);
         assert_eq!(app.exit.as_deref(), Some("OK held"));
 
         let mut app = App::default();
@@ -413,16 +537,39 @@ mod tests {
     }
 
     #[test]
+    fn diagnostics_buttons_send_report_toggle_counter_and_open_probe() {
+        let mut app = App::default();
+        open_diagnostics(&mut app, 0.0);
+        assert_eq!(app.diag_focus, DIAG_REPORT);
+        assert!(app.hud);
+        press(&mut app, SC_DOWN, 3.0);
+        press(&mut app, SC_RETURN, 3.1);
+        assert!(!app.hud, "OK on the second button switches the counter off");
+        assert!(!app.report_requested);
+        press(&mut app, SC_DOWN, 3.2);
+        press(&mut app, SC_DOWN, 3.3);
+        assert_eq!(app.diag_focus, DIAG_PROBE, "stops at the last button");
+        press(&mut app, SC_RETURN, 3.4);
+        assert_eq!(*app.top(), Screen::Probe);
+        press(&mut app, SC_WEBOS_BACK, 4.0);
+        assert_eq!(*app.top(), Screen::Diagnostics);
+        press(&mut app, SC_WEBOS_BACK, 4.1);
+        assert_eq!(*app.top(), Screen::Browse);
+        assert!(app.exit.is_none());
+    }
+
+    #[test]
     fn pointer_click_is_ok() {
         let click = |down| Event::MouseButton { down, button: 1, clicks: 1, x: 10, y: 10 };
         let mut app = App::default();
-        app.handle(&click(true), 1.0, &Names);
+        open_probe(&mut app, 0.0);
+        app.handle(&click(true), 10.0, &Names);
         assert!(app.seen.find(Button::Ok).is_some());
-        app.handle(&click(false), 1.2, &Names);
+        app.handle(&click(false), 10.2, &Names);
         assert!(app.held.is_empty());
         // Held for 3 s it is the fallback exit, as OK is.
-        app.handle(&click(true), 2.0, &Names);
-        app.update(5.1);
+        app.handle(&click(true), 11.0, &Names);
+        app.update(14.1);
         assert_eq!(app.exit.as_deref(), Some("OK held"));
         // On diagnostics a click sends the report, as OK does.
         let mut app = App::default();
@@ -462,9 +609,32 @@ mod tests {
         press(&mut app, SC_WEBOS_BACK, 2.3);
         assert_eq!(*app.top(), Screen::Diagnostics);
         press(&mut app, SC_WEBOS_BACK, 2.4);
-        assert_eq!(*app.top(), Screen::Probe);
+        assert_eq!(*app.top(), Screen::Browse);
         assert!(app.exit.is_none(), "Back on other screens does not arm the exit");
         assert!(!app.back.is_armed(2.5));
+    }
+
+    #[test]
+    fn pointer_on_browsing_screens_hovers_clicks_and_scrolls() {
+        use crate::browse::{ROW_CARDS_Y, Target};
+        // A 1280×720 window: 1.5 base units per window pixel.
+        let mut app = App { pointer_scale: (1.5, 1.5), ..App::default() };
+        let b = &app.browse;
+        let (x, y) = (b.card_x(1, 2, 0.0) + 20.0, b.row_y(1, 0.0) + ROW_CARDS_Y + 20.0);
+        assert_eq!(b.hit(x, y, 0.0), Some(Target::HomeCard(1, 2)));
+        let (wx, wy) = ((x / 1.5) as i32, (y / 1.5) as i32);
+        app.handle(&Event::MouseMotion { x: 5, y: 5 }, 0.5, &Names);
+        assert_eq!((app.browse.home.row, app.browse.home.col), (0, 0), "the first position is not a move");
+        app.handle(&Event::MouseMotion { x: wx, y: wy }, 1.0, &Names);
+        assert_eq!((app.browse.home.row, app.browse.home.col), (1, 2), "hover focuses the card");
+        app.handle(&Event::MouseButton { down: true, button: 1, clicks: 1, x: wx, y: wy }, 2.0, &Names);
+        assert_eq!(app.browse.toast.as_ref().map(|t| t.0.as_str()), Some(OPEN_LATER));
+        app.handle(&Event::MouseWheel { x: 0, y: -2, flipped: false }, 3.0, &Names);
+        assert_eq!(app.browse.home.scroll_y.target(), 200.0);
+        // A click on empty space does nothing.
+        let mut app = App::default();
+        app.handle(&Event::MouseButton { down: true, button: 1, clicks: 1, x: 1900, y: 8 }, 1.0, &Names);
+        assert!(app.browse.toast.is_none());
     }
 
     #[cfg(feature = "test-channel")]
@@ -481,14 +651,17 @@ mod tests {
         assert!(app.report_requested);
         app.report_requested = false;
         app.go_to(Target::Probe, 3.0);
-        assert_eq!(app.screens, vec![Screen::Probe]);
+        assert_eq!(app.screens, vec![Screen::Browse, Screen::Diagnostics, Screen::Probe]);
         app.go_to(Target::Report, 4.0);
         assert_eq!(*app.top(), Screen::Diagnostics);
         assert!(app.report_requested);
         let view = ReportView { id: "ABC123".into(), pages: vec![vec![]], page: 0 };
         app.push(Screen::Report(view), 4.5);
         app.go_to(Target::Diagnostics, 5.0);
-        assert_eq!(app.screens, vec![Screen::Probe, Screen::Diagnostics]);
+        assert_eq!(app.screens, vec![Screen::Browse, Screen::Diagnostics]);
+        app.go_to(Target::Page(crate::browse::MenuId::Movies), 5.5);
+        assert_eq!(app.screens, vec![Screen::Browse]);
+        assert_eq!(app.browse.page_name(), "grid");
         assert!(app.journal.entries().any(|e| e.kind == "ctrl" && e.text == "press OK"));
         // Holding is not simulated: a synthetic OK never closes the app.
         app.go_to(Target::Probe, 6.0);

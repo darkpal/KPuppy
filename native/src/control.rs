@@ -20,6 +20,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::browse::MenuId;
 use crate::input::Button;
 
 pub const PORT: u16 = 5787;
@@ -33,6 +34,8 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
+    /// A section of the side menu (home, movies, …), focus on its content.
+    Page(MenuId),
     Probe,
     Diagnostics,
     Report,
@@ -41,6 +44,7 @@ pub enum Target {
 impl Target {
     pub fn name(self) -> &'static str {
         match self {
+            Target::Page(id) => id.name(),
             Target::Probe => "probe",
             Target::Diagnostics => "diagnostics",
             Target::Report => "report",
@@ -98,12 +102,18 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
             .ok_or_else(|| format!("unknown button {name}"))?;
             Command::Press(button)
         }
-        "SCREEN" => Command::Screen(match need("probe, diagnostics or report")?.to_ascii_lowercase().as_str() {
-            "probe" => Target::Probe,
-            "diagnostics" => Target::Diagnostics,
-            "report" => Target::Report,
-            other => return Err(format!("unknown screen {other}")),
-        }),
+        "SCREEN" => {
+            let name = need("a menu section (home, movies, …), probe, diagnostics or report")?.to_ascii_lowercase();
+            Command::Screen(match name.as_str() {
+                "probe" => Target::Probe,
+                "diagnostics" => Target::Diagnostics,
+                "report" => Target::Report,
+                other => match MenuId::ALL.iter().find(|m| m.name() == other) {
+                    Some(&id) => Target::Page(id),
+                    None => return Err(format!("unknown screen {other}")),
+                },
+            })
+        }
         "" => return Err("empty command".into()),
         other => return Err(format!("unknown command {other}")),
     })
@@ -421,7 +431,9 @@ mod tests {
         assert_eq!(parse_command("TREE"), Ok(Command::Tree));
         assert_eq!(parse_command("PLAYER"), Ok(Command::Player));
         assert!(parse_command("PRESS Power").is_err());
-        assert!(parse_command("SCREEN settings").is_err());
+        assert_eq!(parse_command("SCREEN movies"), Ok(Command::Screen(Target::Page(MenuId::Movies))));
+        assert_eq!(parse_command("SCREEN home"), Ok(Command::Screen(Target::Page(MenuId::Home))));
+        assert!(parse_command("SCREEN nowhere").is_err());
         assert!(parse_command("SHELL ls").is_err());
         assert!(parse_command("READ /etc/passwd").is_err());
         assert!(parse_command("PRESS Up Down").is_err());

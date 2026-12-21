@@ -92,6 +92,10 @@ rm -rf build/ipk
 mkdir -p "$stage/licenses" dist
 cp "$BIN" "$stage/kpuppy-native"
 cp webos/icon.png webos/largeIcon.png "$stage/"
+# Stage 1 test data: the app reads the posters from beside its executable.
+mkdir -p "$stage/testdata"
+cp -r testdata/posters "$stage/testdata/"
+cp testdata/README.md "$stage/testdata/"
 cp assets/fonts/LICENSE-Roboto.txt "$stage/licenses/"
 cp ../LICENSE "$stage/licenses/LICENSE-KPuppy.txt"
 sed -e "s/0\.0\.0-placeholder/$PACKAGE_VERSION/" -e "s/\"title\": \"KPuppy Native\"/\"title\": \"$TITLE\"/" \

@@ -14,10 +14,14 @@ publish = false
 test-channel = ["dep:miniz_oxide"]
 
 [dependencies]
+ab_glyph_rasterizer = "0.1"
 fontdue = "0.9"
 glow = "0.18"
+kurbo = { version = "0.13", default-features = false, features = ["std"] }
 libc = "0.2"
 miniz_oxide = { version = "0.9", optional = true }
+zune-core = "0.5"
+zune-jpeg = "0.5"
 
 [profile.release]
 opt-level = 3

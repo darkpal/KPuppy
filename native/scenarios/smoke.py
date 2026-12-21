@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-"""Stage 0 scenario: drives a KPuppy Native test build over its control
-channel and checks screens, snapshots, dropped frames and memory growth.
+"""Smoke scenario: drives a KPuppy Native test build over its control
+channel and checks the screens behind the diagnostics combination (the
+diagnostics screen, the report pager, the probe screen), snapshots,
+dropped frames and memory growth. Stage 1's rows and grids have their own
+scenario, browse.py.
 
 Works the same against the TV and against a desktop test build:
 
@@ -69,9 +72,9 @@ class Scenario:
             self.c.press(button, pause=0.05)
         return self.wait_screen("diagnostics")
 
-    def close_to_probe(self):
+    def close_to_home(self):
         self.c.press("Back", pause=0.05)
-        return self.wait_screen("probe")
+        return self.wait_screen("home")
 
 
 def stats_line(s):
@@ -112,8 +115,8 @@ def run(args):
         )
         print("  journal and control-code folder: {}".format(info.get("journal")))
         s.check("player state answered", control.player().get("player", "missing") is None, "no player before stage 3")
-        tree = s.wait_screen("probe")
-        s.check("starts on the probe screen", tree["stack"] == ["probe"], "stack {}".format(tree["stack"]))
+        tree = s.wait_screen("home")
+        s.check("starts on the home screen", tree["stack"] == ["home"], "stack {}".format(tree["stack"]))
         # Slow frames count only once the app has measured how often frames
         # are presented (the reported refresh rate can be the panel's).
         stats = control.stats()
@@ -132,11 +135,14 @@ def run(args):
         # Screens by name.
         control.screen("diagnostics")
         tree = s.wait_screen("diagnostics")
-        s.check("SCREEN diagnostics", tree["stack"] == ["probe", "diagnostics"], "stack {}".format(tree["stack"]))
+        s.check("SCREEN diagnostics", tree["stack"] == ["home", "diagnostics"], "stack {}".format(tree["stack"]))
         control.screen("probe")
         tree = s.wait_screen("probe")
-        s.check("SCREEN probe", tree["stack"] == ["probe"], "stack {}".format(tree["stack"]))
+        s.check("SCREEN probe", tree["stack"] == ["home", "diagnostics", "probe"], "stack {}".format(tree["stack"]))
         s.snapshot("probe", info)
+        control.screen("home")
+        tree = s.wait_screen("home")
+        s.check("SCREEN home", tree["stack"] == ["home"], "stack {}".format(tree["stack"]))
 
         # The remote's way in: the combo, then the report and its pages.
         tree = s.open_diagnostics_with_keys()
@@ -162,20 +168,20 @@ def run(args):
             s.check("Left turns back", page == 1, "page {}".format(page))
         control.press("Back")
         tree = s.wait_screen("diagnostics")
-        s.check("Back closes the report", tree["stack"] == ["probe", "diagnostics"], "stack {}".format(tree["stack"]))
-        tree = s.close_to_probe()
-        s.check("Back closes diagnostics", tree["stack"] == ["probe"], "stack {}".format(tree["stack"]))
+        s.check("Back closes the report", tree["stack"] == ["home", "diagnostics"], "stack {}".format(tree["stack"]))
+        tree = s.close_to_home()
+        s.check("Back closes diagnostics", tree["stack"] == ["home"], "stack {}".format(tree["stack"]))
 
         # Open and close diagnostics many times: dropped frames, memory, state.
         s.open_diagnostics_with_keys()
-        s.close_to_probe()
+        s.close_to_home()
         time.sleep(0.5)
         before = control.stats()
         failures = 0
         for _ in range(args.cycles):
             if s.open_diagnostics_with_keys()["screen"] != "diagnostics":
                 failures += 1
-            if s.close_to_probe()["screen"] != "probe":
+            if s.close_to_home()["screen"] != "home":
                 failures += 1
         time.sleep(0.5)
         after = control.stats()
@@ -201,10 +207,12 @@ def run(args):
                 "{:+d} KB (allowed {} KB), peak {} KB".format(growth, args.max_rss_growth_kb, after["rss_peak_kb"]),
             )
         tree = control.tree()
-        s.check("ends on the probe screen", tree["stack"] == ["probe"], "stack {}".format(tree["stack"]))
+        s.check("ends on the home screen", tree["stack"] == ["home"], "stack {}".format(tree["stack"]))
 
-        # Back twice on the probe screen closes the app.
+        # Back goes to the menu, then Back twice closes the app.
         if args.exit_at_end:
+            control.screen("home")
+            control.press("Back", pause=0.2)
             control.press("Back", pause=0.2)
             try:
                 control.press("Back", pause=0.0)
@@ -218,7 +226,7 @@ def run(args):
                     socket.create_connection((args.host, args.port), timeout=1.0).close()
                 except OSError:
                     gone = True
-            s.check("Back twice closes the app", gone, "port {} {}".format(args.port, "closed" if gone else "still open"))
+            s.check("Back twice in the menu closes the app", gone, "port {} {}".format(args.port, "closed" if gone else "still open"))
     except (OSError, ControlError, KeyError, ValueError) as e:
         s.check("scenario ran to the end", False, "{}: {}".format(type(e).__name__, e))
     finally:

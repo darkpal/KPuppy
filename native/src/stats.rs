@@ -95,6 +95,11 @@ impl FrameStats {
     pub fn long_recent(&self) -> usize {
         self.long_times.len()
     }
+
+    /// The last `n` frame intervals in ms, oldest first.
+    pub fn last_intervals(&self, n: usize) -> impl Iterator<Item = f32> + '_ {
+        self.recent.iter().skip(self.recent.len().saturating_sub(n)).map(|&(_, ms)| ms)
+    }
 }
 
 /// Median interval, snapped to a common refresh rate when within 6 %.

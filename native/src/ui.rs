@@ -1,8 +1,8 @@
-//! Stage 0 screens: the probe, diagnostics and the report pager. Layout is
-//! in 1920×1080 base units scaled to the drawable; colours follow the web
-//! app (src/styles/global.css).
+//! The probe (remote codes and system facts), diagnostics and the report
+//! pager. Layout is in 1920×1080 base units scaled to the drawable; colours
+//! follow the web app (src/styles/global.css).
 
-use crate::app::{App, ReportView, Screen as Page};
+use crate::app::{App, DIAG_BUTTONS, DIAG_HUD, DIAG_PROBE, DIAG_REPORT, ReportView, Screen as Page};
 use crate::gfx::{Color, Gfx};
 use crate::input::{Button, DIAGNOSTICS_COMBO_TEXT, HOLD_EXIT};
 use crate::text::{MEDIUM, REGULAR, Style, Text};
@@ -48,6 +48,10 @@ pub struct View {
     /// Where the journal is kept.
     pub journal_place: String,
     pub texture_bytes: usize,
+    /// Posters: textures, decoding and uploads (diagnostics screen).
+    pub images: Vec<String>,
+    /// Rows of the glyph atlas in use, and whether a glyph did not fit.
+    pub atlas: (i32, bool),
     /// Test builds: the text of the yellow banner shown on every screen
     /// (build marking and control-channel pairing code). None in releases.
     pub test_banner: Option<String>,
@@ -123,16 +127,14 @@ fn button_code(app: &App, b: Button) -> Option<String> {
 
 pub fn draw(sc: &mut Screen, app: &App, view: &View, now: f64, cursor_px: Option<(f32, f32)>) {
     match app.top() {
+        Page::Browse => {}
         Page::Probe => draw_probe(sc, app, view, now),
         Page::Diagnostics => draw_diagnostics(sc, app, view, now),
         Page::Report(report) => draw_report(sc, report),
     }
-    if let Some(banner) = &view.test_banner {
-        // Test builds are marked on every screen so they cannot pass for a
-        // release.
-        let bw = sc.base_width();
-        sc.rect(0.0, 0.0, bw, 30.0, REMOTE_YELLOW);
-        sc.label(MEDIUM, 20.0, 48.0, 22.0, banner, BG, bw - 96.0);
+    draw_test_banner(sc, view);
+    if *app.top() != Page::Probe {
+        return;
     }
     if let Some((cx, cy)) = cursor_px {
         // Pointer marker in pixels: a ring with a dot, drawn on top.
@@ -141,6 +143,15 @@ pub fn draw(sc: &mut Screen, app: &App, view: &View, now: f64, cursor_px: Option
         let color = if app.cursor_visible == Some(false) { MUTED } else { RED };
         sc.gfx.frame((cx - r).round(), (cy - r).round(), 2.0 * r, 2.0 * r, t, color);
         sc.gfx.rect((cx - t).round(), (cy - t).round(), 2.0 * t, 2.0 * t, WHITE);
+    }
+}
+
+/// Test builds are marked on every screen so they cannot pass for a release.
+pub fn draw_test_banner(sc: &mut Screen, view: &View) {
+    if let Some(banner) = &view.test_banner {
+        let bw = sc.base_width();
+        sc.rect(0.0, 0.0, bw, 30.0, REMOTE_YELLOW);
+        sc.label(MEDIUM, 20.0, 48.0, 22.0, banner, BG, bw - 96.0);
     }
 }
 
@@ -198,7 +209,7 @@ fn draw_probe(sc: &mut Screen, app: &App, view: &View, now: f64) {
         19.0,
         margin,
         1050.0,
-        "Back два раза — выход · удерживайте OK 3 с — запасной выход",
+        "Back — к диагностике · удерживайте OK 3 с — запасной выход",
         MUTED,
         left_w,
     );
@@ -401,10 +412,21 @@ fn draw_diagnostics(sc: &mut Screen, app: &App, view: &View, now: f64) {
             ),
             WHITE,
         ),
-        (format!("Память текстур: {:.1} МБ", view.texture_bytes as f64 / (1024.0 * 1024.0)), SECONDARY),
-        (format!("Работает: {}", uptime_text(now)), SECONDARY),
+        (
+            format!(
+                "Память текстур: {:.1} МБ · атлас знаков: {} из {} строк{} · работает {}",
+                view.texture_bytes as f64 / (1024.0 * 1024.0),
+                view.atlas.0,
+                crate::gfx::ATLAS_SIZE,
+                if view.atlas.1 { ", переполнен" } else { "" },
+                uptime_text(now)
+            ),
+            if view.atlas.1 { ERROR } else { SECONDARY },
+        ),
     ];
     block(sc, "СЕЙЧАС", &now_lines, &mut y);
+    let image_lines: Vec<(String, Color)> = view.images.iter().map(|l| (l.clone(), SECONDARY)).collect();
+    block(sc, "ПОСТЕРЫ", &image_lines, &mut y);
     let device_lines = [(view.device.clone(), SECONDARY), (view.display.clone(), SECONDARY)];
     block(sc, "УСТРОЙСТВО", &device_lines, &mut y);
     let previous = app.journal.previous.describe();
@@ -417,21 +439,30 @@ fn draw_diagnostics(sc: &mut Screen, app: &App, view: &View, now: f64) {
     ];
     block(sc, "ПРИЛОЖЕНИЕ", &app_lines, &mut y);
 
-    // The only control: focused, OK activates it.
-    let (bx, by, bwid, bh) = (margin, 846.0, 440.0, 76.0);
-    sc.rect(bx, by, bwid, bh, RED);
-    sc.frame(bx - 5.0, by - 5.0, bwid + 10.0, bh + 10.0, 3.0, WHITE);
-    sc.label_center(MEDIUM, 28.0, bx + bwid / 2.0, by + 49.0, "Отправить отчёт", WHITE);
-    sc.label(
-        REGULAR,
-        19.0,
-        margin,
-        by + 118.0,
-        "Сервер для отчётов ещё не настроен: отчёт откроется",
-        SECONDARY,
-        left_w,
-    );
-    sc.label(REGULAR, 19.0, margin, by + 144.0, "на экране — сфотографируйте каждую страницу.", SECONDARY, left_w);
+    // Buttons, one under another; Up and Down move the focus, OK presses.
+    let hud = if app.hud {
+        "Счётчик кадров: включён"
+    } else {
+        "Счётчик кадров: выключен"
+    };
+    let labels = [(DIAG_REPORT, "Отправить отчёт"), (DIAG_HUD, hud), (DIAG_PROBE, "Пульт и система")];
+    let (bx, bwid, bh, gap) = (margin, 440.0, 58.0, 14.0);
+    let top = 764.0;
+    for (i, label) in labels {
+        let by = top + i as f32 * (bh + gap);
+        let focused = app.diag_focus == i;
+        sc.rect(bx, by, bwid, bh, if focused { RED } else { PANEL_SEEN });
+        if focused {
+            sc.frame(bx - 5.0, by - 5.0, bwid + 10.0, bh + 10.0, 3.0, WHITE);
+        }
+        sc.label_center(MEDIUM, 24.0, bx + bwid / 2.0, by + 38.0, label, WHITE);
+    }
+    let note = match app.diag_focus {
+        DIAG_HUD => "Счётчик кадров показывается поверх главной и каталогов.",
+        DIAG_PROBE => "Коды кнопок пульта, курсор и сведения о системе (этап 0).",
+        _ => "Сервер для отчётов ещё не настроен: отчёт откроется на экране.",
+    };
+    sc.label(REGULAR, 19.0, margin, top + DIAG_BUTTONS as f32 * (bh + gap) + 18.0, note, SECONDARY, left_w);
 
     let header = format!("ЖУРНАЛ · записей {} · новые сверху", app.journal.total);
     sc.label(MEDIUM, 19.0, right_x, 160.0, &header, MUTED, right_w);
@@ -444,7 +475,7 @@ fn draw_diagnostics(sc: &mut Screen, app: &App, view: &View, now: f64) {
         y += 24.0;
     }
 
-    sc.label(REGULAR, 19.0, margin, 1050.0, "OK — отправить отчёт · Back — назад", MUTED, left_w);
+    sc.label(REGULAR, 19.0, margin, 1050.0, "Up / Down — выбрать · OK — нажать · Back — назад", MUTED, left_w);
 }
 
 fn draw_report(sc: &mut Screen, report: &ReportView) {
