@@ -76,6 +76,9 @@ pub struct Media {
     media_id: Option<String>,
     /// Commands given before the server named the stream.
     waiting: Vec<(String, Value)>,
+    /// The server's messages as `describe` puts them, for the player
+    /// research (the first 40).
+    pub raw: Vec<String>,
 }
 
 impl Media {
@@ -99,7 +102,15 @@ impl Media {
             } },
         });
         let load_call = bus.call(&format!("{SERVICE}/load"), &payload.to_string(), false, tx.clone())?;
-        Ok(Media { tx, rx, load_call: Some(load_call), subscribe_call: None, media_id: None, waiting: Vec::new() })
+        Ok(Media {
+            tx,
+            rx,
+            load_call: Some(load_call),
+            subscribe_call: None,
+            media_id: None,
+            waiting: Vec::new(),
+            raw: Vec::new(),
+        })
     }
 
     fn command(&mut self, method: &str, mut args: Value) {
@@ -135,6 +146,16 @@ impl Media {
         let mut events = Vec::new();
         while let Ok(reply) = self.rx.try_recv() {
             let Ok(value) = serde_json::from_str::<Value>(&reply.payload) else { continue };
+            if self.raw.len() < 40 {
+                let what = if Some(reply.call) == self.load_call {
+                    "load"
+                } else if Some(reply.call) == self.subscribe_call {
+                    "event"
+                } else {
+                    "reply"
+                };
+                self.raw.push(format!("{what} {}", describe(&value)));
+            }
             if Some(reply.call) == self.load_call {
                 self.load_call = None;
                 match value.get("mediaId").and_then(Value::as_str) {
@@ -177,6 +198,32 @@ impl Drop for Media {
 
 fn error_text(value: &Value, default: &str) -> String {
     value.get("errorText").and_then(Value::as_str).map(without_urls).unwrap_or_else(|| default.to_owned())
+}
+
+/// A message in one line without addresses: scalars as `key=value`,
+/// objects as `key{…}`, long strings cut.
+pub fn describe(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let parts: Vec<String> = map
+                .iter()
+                .map(|(k, v)| match v {
+                    Value::Object(_) | Value::Array(_) => format!("{k}{}", describe(v)),
+                    _ => format!("{k}={}", describe(v)),
+                })
+                .collect();
+            format!("{{{}}}", parts.join(" "))
+        }
+        Value::Array(items) => {
+            let parts: Vec<String> = items.iter().take(4).map(describe).collect();
+            format!("[{}{}]", parts.join(" "), if items.len() > 4 { " …" } else { "" })
+        }
+        Value::String(s) => {
+            let s = without_urls(s);
+            if s.chars().count() > 40 { format!("{}…", s.chars().take(40).collect::<String>()) } else { s }
+        }
+        other => other.to_string(),
+    }
 }
 
 /// Error texts can carry the stream's address; the journal and the screen
@@ -293,5 +340,7 @@ mod tests {
             vec![Event::Error("300: Playing error".into())]
         );
         assert_eq!(parse(r#"{"errorCode":0,"errorText":"No Error","subscription":true}"#), vec![]);
+        let v: Value = serde_json::from_str(r#"{"a":1,"b":{"uri":"https://x/y.m3u8","c":[1,2]}}"#).unwrap();
+        assert_eq!(describe(&v), "{a=1 b{c[1 2] uri=<address>}}");
     }
 }

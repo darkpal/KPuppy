@@ -832,7 +832,15 @@ fn run_luna(
             }
             note(&mut seen, &state, format!("asked: {action:?}"));
         }
-        for event in media.poll() {
+        let events = media.poll();
+        for raw in media.raw.drain(..) {
+            update(&state, |s| {
+                if s.notes.len() < 60 {
+                    s.notes.push(raw);
+                }
+            });
+        }
+        for event in events {
             match event {
                 Event::Loaded => note(&mut seen, &state, "event loadCompleted".into()),
                 Event::Playing => update(&state, |s| s.stage = "playing".into()),
