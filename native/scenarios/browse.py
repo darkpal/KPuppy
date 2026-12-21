@@ -295,11 +295,15 @@ def run(args):
         control.press("ChannelUp", pause=0.3)
         grid = element(s.settle(), "grid")
         s.check("CH+ (up arrow) pages back up", grid.get("index", 0) < deep.get("index", 0), "index {} → {}".format(deep.get("index"), grid.get("index")))
+        # Back keeps the grid's place now, so page up to the top before the
+        # filters: as many CH+ presses as it takes (at most 40).
         control.screen("movies")
-        for _ in range(12):
+        grid, presses = element(control.tree(), "grid"), 0
+        while grid.get("index", 0) >= grid.get("columns", 6) and presses < 40:
             control.press("ChannelUp", pause=0.15)
+            grid, presses = element(control.tree(), "grid"), presses + 1
         grid = element(s.settle(), "grid")
-        s.check("CH+ reaches the top row", grid.get("index", 99) < grid.get("columns", 6), "index {}".format(grid.get("index")))
+        s.check("CH+ reaches the top row", grid.get("index", 99) < grid.get("columns", 6), "index {} after {} presses".format(grid.get("index"), presses))
 
         # A filter: quality 4K, then «Reset».
         control.press("Up", pause=0.3)

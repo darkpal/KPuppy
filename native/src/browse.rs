@@ -1198,11 +1198,19 @@ impl Browse {
             })
             .unwrap_or(0);
         let cx = self.card_x_target(row, col);
-        let visible = cx >= ROW_CLIP_LEFT && cx + ROW_CARD.width <= self.view.0 - ROW_RIGHT_MARGIN;
-        if visible {
-            self.set_home_focus(row, col, None, now);
-        } else {
+        let right_limit = self.view.0 - ROW_RIGHT_MARGIN - ROW_CARD.width;
+        if cx < ROW_CLIP_LEFT {
             self.set_home_focus(row, col, Some(self.row_scroll_for(row, col)), now);
+        } else if cx > right_limit {
+            // A card the right edge cuts (the pointer left the focus out
+            // there): the row slides just far enough to show it whole, so the
+            // focus stays where the eye is instead of the row running to the
+            // slot (seen in the owner's navigation log).
+            let scroll = self.home.scroll_x[row].target();
+            let target = (scroll + cx - right_limit).min(self.row_max_scroll(row));
+            self.set_home_focus(row, col, Some(target), now);
+        } else {
+            self.set_home_focus(row, col, None, now);
         }
     }
 
@@ -1850,6 +1858,23 @@ pub mod tests {
         }
         assert_eq!(b.home.col, 0);
         assert!(b.focus_events.iter().any(|e| e.starts_with("home row 2 card 3")), "{:?}", b.focus_events);
+    }
+
+    #[test]
+    fn up_from_a_card_the_edge_cuts_shows_the_card_above_where_it_is() {
+        let mut b = browse();
+        // The pointer rests on the seventh card of row 1, cut by the right edge.
+        let (x, y) = (b.card_x(1, 6, 0.0) + 100.0, b.row_y(1, 0.0) + ROW_CARDS_Y + 100.0);
+        b.pointer_moved(x - 200.0, y, 0.0);
+        b.pointer_moved(x, y, 0.1);
+        assert_eq!((b.home.row, b.home.col), (1, 6));
+        let right = 1920.0 - ROW_RIGHT_MARGIN - ROW_CARD.width;
+        assert!(b.card_x_target(1, 6) > right, "the edge cuts the card");
+        // Up lands on the card above and the row slides only until it is
+        // whole: no run of the row to the slot.
+        b.press(Button::Up, 1.0);
+        assert_eq!((b.home.row, b.home.col), (0, 6));
+        assert_eq!(b.card_x_target(0, 6), right);
     }
 
     #[test]
