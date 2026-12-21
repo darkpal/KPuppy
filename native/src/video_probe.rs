@@ -40,19 +40,57 @@ pub struct State {
     pub notes: Vec<String>,
     /// The app's CPU time over the last second, percent of one core.
     pub cpu_percent: Option<f32>,
+    /// The system's available memory (MemAvailable), in MB.
+    pub memory_mb: Option<u64>,
     pub seconds: f32,
 }
 
 /// The ways the probe knows. GStreamer: `gst` with an exported window and
-/// native-video flags, `gst-window` the window with playbin's default
-/// flags, `gst-native` and `gst-plain` the same without a window. `ums`:
-/// the TV's media server (uMediaServer, the Starfish pipeline) loads the
-/// address itself.
-pub const WAYS: [&str; 5] = ["gst", "gst-window", "gst-native", "gst-plain", "ums"];
+/// native-video flags, `gst-native` and `gst-plain` without a window, with
+/// native-video or playbin's default flags. `ums`: the TV's media server
+/// (uMediaServer, the Starfish pipeline) loads the address itself.
+///
+/// Not offered: the exported window with playbin's default flags. On the
+/// owner's TV it crashed the app, and the memory it held stayed taken
+/// until the TV restarted itself.
+pub const WAYS: [&str; 4] = ["gst", "gst-native", "gst-plain", "ums"];
 
 /// Whether a way shows its picture through a webOS exported window.
 pub fn wants_window(method: &str) -> bool {
-    matches!(method, "gst" | "gst-window" | "ums")
+    matches!(method, "gst" | "ums")
+}
+
+/// The probe does not start with less available memory than this.
+pub const START_MIN_MB: u64 = 500;
+/// And stops itself if the system's available memory falls below this.
+pub const KEEP_MIN_MB: u64 = 300;
+
+/// MemAvailable from /proc/meminfo, in MB.
+pub fn available_mb() -> Option<u64> {
+    parse_available_mb(&std::fs::read_to_string("/proc/meminfo").ok()?)
+}
+
+fn parse_available_mb(meminfo: &str) -> Option<u64> {
+    let line = meminfo.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb / 1024)
+}
+
+/// Checked every half second while a stream plays: stops the probe when
+/// memory runs low, before webOS starts closing apps.
+fn memory_ok(state: &Mutex<State>) -> bool {
+    let mb = available_mb();
+    update(state, |s| s.memory_mb = mb);
+    match mb {
+        Some(mb) if mb < KEEP_MIN_MB => {
+            update(state, |s| {
+                s.stage = "failed".into();
+                s.error = Some(format!("stopped: available memory fell to {mb} MB (the limit is {KEEP_MIN_MB} MB)"));
+            });
+            false
+        }
+        _ => true,
+    }
 }
 
 /// A way of playing: address, exported window, shared state, stop flag.
@@ -61,6 +99,8 @@ type Runner = fn(CString, Option<CString>, Arc<Mutex<State>>, Arc<AtomicBool>);
 pub struct Probe {
     state: Arc<Mutex<State>>,
     stop: Arc<AtomicBool>,
+    /// Set by the thread once the pipeline is torn down.
+    done: Arc<AtomicBool>,
 }
 
 impl Probe {
@@ -75,18 +115,25 @@ impl Probe {
             ..State::default()
         }));
         let stop = Arc::new(AtomicBool::new(false));
+        if let Some(mb) = available_mb().filter(|mb| *mb < START_MIN_MB) {
+            return Err(format!("too little available memory to start: {mb} MB, needs {START_MIN_MB} MB"));
+        }
         let run: Runner = match method {
-            "gst" | "gst-window" | "gst-native" | "gst-plain" => run_gst,
+            "gst" | "gst-native" | "gst-plain" => run_gst,
             "ums" => run_ums,
             other => return Err(format!("unknown way {other}: {}", WAYS.join(", "))),
         };
         let window = window.and_then(|w| CString::new(w).ok());
-        let (s, t) = (state.clone(), stop.clone());
+        let done = Arc::new(AtomicBool::new(false));
+        let (s, t, d) = (state.clone(), stop.clone(), done.clone());
         std::thread::Builder::new()
             .name(format!("probe-{method}"))
-            .spawn(move || run(uri, window, s, t))
+            .spawn(move || {
+                run(uri, window, s, t);
+                d.store(true, Ordering::Release);
+            })
             .map_err(|e| e.to_string())?;
-        Ok(Probe { state, stop })
+        Ok(Probe { state, stop, done })
     }
 
     pub fn state(&self) -> State {
@@ -101,17 +148,22 @@ impl Probe {
 }
 
 impl Drop for Probe {
-    /// Stops the thread; it tears the pipeline down on its own, so the
-    /// frame loop never waits for it.
+    /// Stops the stream and waits (up to 3 s) until the pipeline is torn
+    /// down, so the TV gets its decoder's memory back before the app goes
+    /// on, or exits: memory an app took away with it stayed taken on the
+    /// owner's TV until it restarted.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        let started = Instant::now();
+        while !self.done.load(Ordering::Acquire) && started.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
 pub fn screen_lines(s: &State) -> Vec<String> {
     let way = match s.method.as_str() {
         "gst" => "GStreamer, окно webOS",
-        "gst-window" => "GStreamer, окно webOS, флаги по умолчанию",
         "gst-native" => "GStreamer без окна",
         "gst-plain" => "GStreamer без окна, флаги по умолчанию",
         "ums" => "медиасервер webOS (Starfish)",
@@ -157,6 +209,9 @@ pub fn screen_lines(s: &State) -> Vec<String> {
     }
     if let Some(c) = s.cpu_percent {
         lines.push(format!("Загрузка процессора приложением: {c:.0} %"));
+    }
+    if let Some(m) = s.memory_mb {
+        lines.push(format!("Свободная память телевизора: {m} МБ"));
     }
     if let Some(e) = &s.error {
         lines.push(format!("Ошибка: {e}"));
@@ -577,6 +632,9 @@ fn run_gst(uri: CString, window: Option<CString>, state: Arc<Mutex<State>>, stop
             }
             if polled.elapsed() >= Duration::from_millis(500) {
                 polled = Instant::now();
+                if !memory_ok(&state) {
+                    break;
+                }
                 let (mut pos, mut dur) = (-1i64, -1i64);
                 let has_pos = (gst.element_query_position)(playbin, GST_FORMAT_TIME, &mut pos) != 0;
                 let has_dur = (gst.element_query_duration)(playbin, GST_FORMAT_TIME, &mut dur) != 0;
@@ -683,8 +741,11 @@ fn run_ums(uri: CString, window: Option<CString>, state: Arc<Mutex<State>>, stop
         });
         let started = Instant::now();
         while !stop.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(500));
             update(&state, |s| s.seconds = started.elapsed().as_secs_f32());
+            if !memory_ok(&state) {
+                break;
+            }
         }
         (ums.unload)(client);
         (ums.destroy)(client);
@@ -715,6 +776,19 @@ mod tests {
         assert_eq!(classify("lxaudiodec"), Some(("audio", true)));
         assert_eq!(classify("lxvideosink"), Some(("sink", false)));
         assert_eq!(classify("souphttpsrc"), None);
+    }
+
+    #[test]
+    fn reads_available_memory() {
+        let meminfo = "MemTotal:        2680920 kB\nMemFree:          195324 kB\nMemAvailable:     955728 kB\n";
+        assert_eq!(parse_available_mb(meminfo), Some(933));
+        assert_eq!(parse_available_mb("MemTotal: 1 kB"), None);
+    }
+
+    #[test]
+    fn the_way_that_crashed_the_app_is_not_offered() {
+        assert!(!WAYS.contains(&"gst-window"));
+        assert!(wants_window("gst") && wants_window("ums") && !wants_window("gst-plain"));
     }
 
     #[test]

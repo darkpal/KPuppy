@@ -75,16 +75,18 @@ def run(args):
                 "position_ms": p.get("position_ms"),
                 "buffering": p.get("buffering"),
                 "cpu_percent": p.get("cpu_percent"),
+                "memory_mb": p.get("memory_mb"),
             }
             summary["samples"].append(sample)
             print(
-                "{:5.1f} s  {:9} {:>6} / {:<6} buffer {:>4}  cpu {:>5}  decoder {} ({})".format(
+                "{:5.1f} s  {:9} {:>6} / {:<6} buffer {:>4}  cpu {:>5}  free {:>5}  decoder {} ({})".format(
                     sample["t"],
                     p.get("stage") or "-",
                     clock(p.get("position_ms")),
                     clock(p.get("duration_ms")),
                     "-" if p.get("buffering") is None else "{} %".format(p.get("buffering")),
                     "-" if p.get("cpu_percent") is None else "{:.0f} %".format(p.get("cpu_percent")),
+                    "-" if p.get("memory_mb") is None else "{} MB".format(p.get("memory_mb")),
                     p.get("video_decoder") or "-",
                     {True: "hardware", False: "software"}.get(p.get("hardware"), "?"),
                 ),
@@ -141,7 +143,7 @@ def main():
     p.add_argument("--tv-ssh", help="user@host of the TV's root SSH, to read the code file there")
     p.add_argument("--code-path", help="path of control-code on the TV")
     p.add_argument("--tv-key", help="SSH key for the TV")
-    p.add_argument("--way", default="gst", help="how to play: gst, gst-window, gst-native, gst-plain or ums")
+    p.add_argument("--way", default="gst", help="how to play: gst, gst-native, gst-plain or ums")
     p.add_argument("--stream", default="bbb", help="bbb, bipbop or an address")
     p.add_argument("--seconds", type=float, default=40, help="how long to watch")
     p.add_argument("--keep-playing", action="store_true", help="leave the stream playing at the end")

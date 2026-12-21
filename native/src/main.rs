@@ -1059,6 +1059,8 @@ fn main() {
         let line = format!("{slow_pending} slow frame(s), worst {slow_worst:.0} ms ({slow_detail})");
         app.journal.log(uptime_ms(), "warn", &line);
     }
+    #[cfg(feature = "test-channel")]
+    test_build::stop_video(&mut control, &sdl);
     app.save_home_now();
     if let Some(api) = &mut app.api {
         api.shutdown();
@@ -1174,6 +1176,15 @@ mod test_build {
             crate::probe::unix_now()
         );
         Some(file)
+    }
+
+    /// Ends the player research before the app exits: the stream stops
+    /// and its pipeline is torn down, then the video window goes.
+    pub fn stop_video(channel: &mut Channel, sdl: &crate::sdl::Sdl) {
+        channel.video = None;
+        if let Some(id) = channel.video_window.take() {
+            sdl.webos_destroy_exported_window(&id);
+        }
     }
 
     /// Lines for the panel over the video while the player research runs.
