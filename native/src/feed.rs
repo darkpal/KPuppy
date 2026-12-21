@@ -491,8 +491,11 @@ impl Feed {
                 row.stale = false;
                 row.has_more = false;
                 // Missing ratings and quality come from each title,
-                // behind the rows (enrichMovieItemsMeta).
-                for item in row.items.iter().filter(|i| i.lacks_meta()) {
+                // behind the rows (enrichMovieItemsMeta); in «Continue
+                // watching» a film's details also give its progress bar
+                // (proposal 6), so every film there is asked.
+                let watching = row.source == Source::Watching;
+                for item in row.items.iter().filter(|i| i.lacks_meta() || (watching && i.episodes.is_none())) {
                     if !self.meta_requested.contains(&item.id) {
                         self.meta_requested.push(item.id);
                         self.wanted.push((Call::Meta(item.id), Ticket::Meta { id: item.id }));
@@ -684,7 +687,8 @@ mod tests {
         feed.answer(&Ticket::Row { row: 0, page: 0 }, &Ok(Arc::new(Data::Items(vec![bare, item(6)]))));
         assert!(!feed.rows[0].has_more);
         let metas: Vec<&Ticket> = feed.wanted.iter().map(|(_, t)| t).collect();
-        assert_eq!(metas, [&Ticket::Meta { id: 5 }]);
+        // The complete card too: a film's progress comes with its details.
+        assert_eq!(metas, [&Ticket::Meta { id: 5 }, &Ticket::Meta { id: 6 }]);
         let mut details = crate::details::Details::default();
         details.item = Item { imdb: 8.0, kinopoisk: 7.5, percent: 90, quality: 2160, year: 2019, ..item(5) };
         details.videos = vec![crate::details::Video {
