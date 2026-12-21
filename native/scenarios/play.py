@@ -120,8 +120,6 @@ def run(args):
         ("no error", not last.get("error") and "error" not in summary, last.get("error") or summary.get("error")),
     ]
     if args.way.startswith("gst") or args.way == "luna":
-        # The media server (ums) plays in its own process: no position or
-        # decoder reaches the app through the C client.
         checks[1:1] = [
             ("the position moved", moved >= min(5.0, args.seconds / 4), "{:.1f} s".format(moved)),
         ]
@@ -154,7 +152,7 @@ def main():
     p.add_argument("--tv-ssh", help="user@host of the TV's root SSH, to read the code file there")
     p.add_argument("--code-path", help="path of control-code on the TV")
     p.add_argument("--tv-key", help="SSH key for the TV")
-    p.add_argument("--way", default="gst", help="how to play: gst, gst-native, gst-plain, ums or luna")
+    p.add_argument("--way", default="luna", help="how to play: luna (the player's way), gst, gst-native or gst-plain")
     p.add_argument(
         "--actions",
         default="",

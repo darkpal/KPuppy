@@ -55,11 +55,17 @@ pub struct State {
 /// Not offered: the exported window with playbin's default flags. On the
 /// owner's TV it crashed the app, and the memory it held stayed taken
 /// until the TV restarted itself.
-pub const WAYS: [&str; 6] = ["gst", "gst-native", "gst-plain", "ums", "luna", "luna-nowin"];
+///
+/// Not offered either: the media server's C client (`ums`, stage 3) and a
+/// load without a window. After the C client stopped a stream, the TV's
+/// media server refused every stream ("Playing error") until the TV
+/// restarted; the bus client (`luna`) played, sought, paused and stopped
+/// twice in a row and across an app restart without that.
+pub const WAYS: [&str; 4] = ["gst", "gst-native", "gst-plain", "luna"];
 
 /// Whether a way shows its picture through a webOS exported window.
 pub fn wants_window(method: &str) -> bool {
-    matches!(method, "gst" | "ums" | "luna")
+    matches!(method, "gst" | "luna")
 }
 
 /// What can be done to a stream while it plays (the `luna` way only).
@@ -132,8 +138,7 @@ impl Probe {
         }
         let run: Runner = match method {
             "gst" | "gst-native" | "gst-plain" => run_gst,
-            "ums" => run_ums,
-            "luna" | "luna-nowin" => run_luna,
+            "luna" => run_luna,
             other => return Err(format!("unknown way {other}: {}", WAYS.join(", "))),
         };
         let window = window.and_then(|w| CString::new(w).ok());
@@ -185,7 +190,6 @@ pub fn screen_lines(s: &State) -> Vec<String> {
         "gst" => "GStreamer, окно webOS",
         "gst-native" => "GStreamer без окна",
         "gst-plain" => "GStreamer без окна, флаги по умолчанию",
-        "ums" => "медиасервер webOS (Starfish)",
         "luna" => "медиасервер webOS через luna",
         other => other,
     };
@@ -696,95 +700,6 @@ fn run_gst(
     });
 }
 
-// --- uMediaServer --------------------------------------------------------
-
-/// The C wrapper of the TV's uMediaServer client (`uMediaClient_wrapper.h`):
-/// the media server builds the pipeline (Starfish) in its own process.
-struct Ums {
-    create: unsafe extern "C" fn() -> *mut c_void,
-    destroy: unsafe extern "C" fn(*mut c_void) -> c_int,
-    load: unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *const c_char) -> c_int,
-    unload: unsafe extern "C" fn(*mut c_void) -> c_int,
-    play: unsafe extern "C" fn(*mut c_void) -> c_int,
-}
-
-/// `AudioStreamClass` kMedia.
-const UMS_MEDIA: c_int = 1;
-
-fn run_ums(
-    uri: CString,
-    window: Option<CString>,
-    state: Arc<Mutex<State>>,
-    _actions: std::sync::mpsc::Receiver<Action>,
-    stop: Arc<AtomicBool>,
-) {
-    let fail = |e: String| {
-        update(&state, |s| {
-            s.stage = "failed".into();
-            s.error = Some(e);
-        })
-    };
-    let ums = match open("libumedia_api_c.so.1").and_then(|lib| unsafe {
-        Ok(Ums {
-            create: symbol(lib, "uMediaClientCreate")?,
-            destroy: symbol(lib, "uMediaClientDestroy")?,
-            load: symbol(lib, "uMediaClientLoad")?,
-            unload: symbol(lib, "uMediaClientUnload")?,
-            play: symbol(lib, "uMediaClientPlay")?,
-        })
-    }) {
-        Ok(ums) => ums,
-        Err(e) => return fail(format!("uMediaServer client did not load: {e}")),
-    };
-    let window = window.map(|w| w.to_string_lossy().into_owned()).unwrap_or_default();
-    let payload = serde_json::json!({
-        "option": {
-            "appId": crate::APP_ID,
-            "windowId": window,
-            "mediaTransportType": "HLS",
-            "needAudio": true,
-        }
-    })
-    .to_string();
-    let Ok(payload) = CString::new(payload) else { return fail("bad payload".into()) };
-    update(&state, |s| {
-        s.library = Some("uMediaServer".into());
-        s.stage = "loading".into();
-    });
-    unsafe {
-        let client = (ums.create)();
-        if client.is_null() {
-            return fail("uMediaClientCreate gave nothing".into());
-        }
-        let loaded = (ums.load)(client, uri.as_ptr(), UMS_MEDIA, payload.as_ptr());
-        let played = if loaded != 0 { (ums.play)(client) } else { 0 };
-        update(&state, |s| {
-            s.notes.push(format!("load {}, play {}", loaded != 0, played != 0));
-            if loaded == 0 {
-                s.stage = "failed".into();
-                s.error = Some("the media server refused to load the stream".into());
-            } else {
-                s.stage = "playing".into();
-            }
-        });
-        let started = Instant::now();
-        while !stop.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(500));
-            update(&state, |s| s.seconds = started.elapsed().as_secs_f32());
-            if !memory_ok(&state) {
-                break;
-            }
-        }
-        (ums.unload)(client);
-        (ums.destroy)(client);
-    }
-    update(&state, |s| {
-        if s.stage != "failed" {
-            s.stage = "stopped".into();
-        }
-    });
-}
-
 // --- uMediaServer over the system bus (the player's way) -----------------
 
 fn run_luna(
@@ -801,9 +716,7 @@ fn run_luna(
             s.error = Some(e);
         })
     };
-    // `luna-nowin` loads without a window (sound only), to tell a window
-    // problem from a pipeline one.
-    let window = window.unwrap_or_default();
+    let Some(window) = window else { return fail("no exported window".into()) };
     update(&state, |s| {
         s.library = Some("uMediaServer, luna".into());
         s.stage = "loading".into();
@@ -919,7 +832,8 @@ mod tests {
     #[test]
     fn the_way_that_crashed_the_app_is_not_offered() {
         assert!(!WAYS.contains(&"gst-window"));
-        assert!(wants_window("gst") && wants_window("ums") && !wants_window("gst-plain"));
+        assert!(wants_window("gst") && wants_window("luna") && !wants_window("gst-plain"));
+        assert!(!WAYS.contains(&"ums"));
     }
 
     #[test]

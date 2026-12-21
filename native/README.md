@@ -313,7 +313,8 @@ without the owner. It is in `src/control.rs`, behind the Cargo feature
 | `SNAPSHOT` | the next frame as PNG in base64, read from the GL back buffer |
 | `STATS` | frame rate, average and worst frame time, slow frames, memory (RSS and peak), texture memory |
 | `TREE` | the screen stack, the visible elements and the focus: positions, counts and states, never titles, ids, codes or account names |
-| `PLAY <way> <address>` | player research (stage 3): plays an open test stream one way — `gst` (the TV's GStreamer with a webOS exported window), `gst-native`, `gst-plain` (GStreamer without a window), `ums` (the TV's media server); refused with less than 500 MB of available memory |
+| `PLAY <way> <address>` | player research: plays an open test stream one way — `luna` (the TV's media server over the system bus, the player's way), `gst` (the TV's GStreamer with a webOS exported window), `gst-native`, `gst-plain` (GStreamer without a window); refused with less than 500 MB of available memory |
+| `PLAY seek <s>`, `PLAY pause`, `PLAY resume`, `PLAY audio <n>` | acts on what plays (`luna` only): seek to a second, pause, play on, choose an audio track |
 | `PLAY stop` | stops it and waits until its pipeline is torn down |
 | `PLAYER` | what the player research sees: stage, element chain, video decoder and whether it is the TV's hardware one, position, buffering, errors without stream addresses, the app's CPU load, available memory; `null` when nothing plays |
 
@@ -393,9 +394,10 @@ python3 scenarios/browse.py --host <tv address> --tv-ssh root@<tv address> \
     --out scenario-out
 ```
 
-`play.py` (stage 3) plays an open HLS test stream one way (`--way gst`,
-`gst-native`, `gst-plain` or `ums`) and prints each second what `PLAYER`
-reports. While it plays, the app's window is transparent with a panel at
+`play.py` (stages 3 and 4) plays an open HLS test stream one way (`--way
+luna`, the default, or `gst`, `gst-native`, `gst-plain`), can act on it at
+set times (`--actions "10:seek 300;15:pause;17:resume"`), and prints each
+second what `PLAYER` reports. While it plays, the app's window is transparent with a panel at
 the bottom, so the TV's video plane shows under it; whether the picture is
 there only someone at the TV can see (the TV's screen capture leaves the
 video plane out). The probe stops itself when the TV's available memory
@@ -403,7 +405,7 @@ falls below 300 MB.
 
 ```bash
 python3 scenarios/play.py --host <tv address> --tv-ssh root@<tv address> \
-    --tv-key <key> --code-path <app folder>/control-code --way ums --keep-playing
+    --tv-key <key> --code-path <app folder>/control-code --way luna --keep-playing
 ```
 
 All three print each check, write `summary.json` (and the snapshots) to
