@@ -347,6 +347,28 @@ fn images_lines(images: &images::Images) -> Vec<String> {
 
 /// Builds the report and opens it in the pager.
 #[allow(clippy::too_many_arguments)]
+/// The parts of a frame that the slow-frame breakdown gives for the frame
+/// before a slow one.
+#[derive(Clone, Copy, Default)]
+struct FrameParts {
+    draw: f32,
+    build: f32,
+    text: f32,
+    swap: f32,
+    layouts: usize,
+    glyphs: usize,
+    uploads: u32,
+}
+
+impl FrameParts {
+    fn describe(&self) -> String {
+        format!(
+            "draw {:.0} (build {:.0} with text {:.1}) · swap {:.0} ms, {} layouts, {} glyphs, {} uploads",
+            self.draw, self.build, self.text, self.swap, self.layouts, self.glyphs, self.uploads
+        )
+    }
+}
+
 fn show_report(app: &mut App, view: &ui::View, text: &mut text::Text, build: &str, now: f64, scale: f32, draw_w: i32) {
     let now_unix = probe::unix_now();
     let seed = now_unix ^ (u64::from(std::process::id()) << 32) ^ (now * 1e6) as u64;
@@ -684,12 +706,14 @@ fn main() {
     let fallback_ms = 1000.0 / refresh_hz.min(60.0);
     let mut slow_detail = String::new();
     let mut last_frame_end = Instant::now();
+    let mut previous_parts = FrameParts::default();
     #[cfg(feature = "test-channel")]
     let mut snapshot_replies: Vec<std::sync::mpsc::Sender<control::Reply>> = Vec::new();
     let (mut slow_pending, mut slow_worst, mut slow_logged_at) = (0u32, 0.0f32, 0.0f64);
     loop {
         let now = start.elapsed().as_secs_f64();
         let (journal_before, layouts_before, glyphs_before) = (app.journal.total, text.layouts_built, text.rasterized);
+        let text_time_before = text.text_time;
         let mut events = 0u32;
         while let Some(event) = sdl.poll_event() {
             if let Some(layout) = sdl.take_key_layout_switch() {
@@ -845,35 +869,49 @@ fn main() {
         let frame = end.duration_since(last_frame_end);
         let frame_ms = frame.as_secs_f32() * 1000.0;
         let threshold = app.stats.presented_ms().map_or(fallback_ms * 4.0, |ms| ms * 1.5);
+        let part = |a: Instant, b: Instant| b.duration_since(a).as_secs_f32() * 1000.0;
+        let parts = FrameParts {
+            draw: part(t_input, t_draw),
+            build: part(t_begun, t_built),
+            text: (text.text_time - text_time_before).as_secs_f32() * 1000.0,
+            swap: part(t_draw, t_swapped),
+            layouts: text.layouts_built - layouts_before,
+            glyphs: text.rasterized - glyphs_before,
+            uploads: gfx.uploads,
+        };
         if view.frames > 1 && frame_ms > threshold {
             slow_pending += 1;
             if frame_ms > slow_worst {
                 slow_worst = frame_ms;
-                let part = |a: Instant, b: Instant| b.duration_since(a).as_secs_f32() * 1000.0;
                 let screen = match app.top() {
                     Screen::Browse => app.browse.page_name(),
                     other => other.name(),
                 };
+                // A frame handed over late shows as a long wait in the
+                // frame after it, so the previous frame's work is given too.
                 slow_detail = format!(
-                    "events {:.0} · draw {:.0} (setup {:.0}, build {:.0}, flush {:.0}, posters {:.0}) · swap {:.0} · wait {:.0} ms; {screen}; {events} events, {} journal lines, {} layouts, {} glyphs, {} uploads, {} draw calls, {} quads{}",
+                    "events {:.0} · draw {:.0} (setup {:.0}, build {:.0} with text {:.1}, flush {:.0}, posters {:.0}) · swap {:.0} · wait {:.0} ms; {screen}; {events} events, {} journal lines, {} layouts, {} glyphs, {} uploads, {} draw calls, {} quads{}; the frame before: {}",
                     part(last_frame_end, t_input),
-                    part(t_input, t_draw),
+                    parts.draw,
                     part(t_begin, t_begun),
-                    part(t_begun, t_built),
+                    parts.build,
+                    parts.text,
                     part(t_built, t_flushed),
                     part(t_flushed, t_images),
-                    part(t_draw, t_swapped),
+                    parts.swap,
                     part(t_swapped, end),
                     app.journal.total - journal_before,
-                    text.layouts_built - layouts_before,
-                    text.rasterized - glyphs_before,
-                    gfx.uploads,
+                    parts.layouts,
+                    parts.glyphs,
+                    parts.uploads,
                     gfx.draw_calls,
                     gfx.quads,
-                    frame_notes.iter().map(|n| format!("; {n}")).collect::<String>()
+                    frame_notes.iter().map(|n| format!("; {n}")).collect::<String>(),
+                    previous_parts.describe()
                 );
             }
         }
+        previous_parts = parts;
         if slow_pending > 0 && now - slow_logged_at >= 2.0 {
             let line = format!("{slow_pending} slow frame(s), worst {slow_worst:.0} ms ({slow_detail})");
             app.journal.log(uptime_ms(), "warn", &line);

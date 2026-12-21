@@ -143,6 +143,8 @@ pub struct Text {
     pub rasterized: usize,
     /// Layouts built because the cache had none (for frame-time notes).
     pub layouts_built: usize,
+    /// Time spent laying out, wrapping and measuring text not in the caches.
+    pub text_time: std::time::Duration,
 }
 
 impl Text {
@@ -168,6 +170,7 @@ impl Text {
             atlas_full: false,
             rasterized: 0,
             layouts_built: 0,
+            text_time: std::time::Duration::ZERO,
         })
     }
 
@@ -262,6 +265,7 @@ impl Text {
             *used = frame;
             return lines.clone();
         }
+        let started = std::time::Instant::now();
         let mut lines = self.wrap(style, text, max_width);
         if lines.len() > max_lines.max(1) {
             let keep = max_lines.max(1) - 1;
@@ -276,6 +280,7 @@ impl Text {
         }
         self.remember();
         self.wraps.entry(key).or_default().insert(text.to_owned(), (lines.clone(), frame));
+        self.text_time += started.elapsed();
         lines
     }
 
@@ -357,9 +362,11 @@ impl Text {
             *used = frame;
             return *w;
         }
+        let started = std::time::Instant::now();
         let width = self.advances(style, text).iter().map(|(_, a)| a).sum();
         self.remember();
         self.widths.entry((style.font, size)).or_default().insert(text.to_owned(), (width, frame));
+        self.text_time += started.elapsed();
         width
     }
 
@@ -542,6 +549,7 @@ impl Text {
             return layout.width;
         }
         self.layouts_built += 1;
+        let started = std::time::Instant::now();
         let fitted = self.fit(style, text, max_width);
         let (layout, complete) = self.layout(gfx, style, &fitted);
         Self::emit(gfx, &layout, x, baseline, color);
@@ -550,6 +558,7 @@ impl Text {
             self.remember();
             self.layouts.entry(key).or_default().insert(text.to_owned(), (layout, frame));
         }
+        self.text_time += started.elapsed();
         width
     }
 }
