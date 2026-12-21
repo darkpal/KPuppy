@@ -1,0 +1,264 @@
+//! HTTPS for the background threads (native/SPEC.md, section 5: nothing
+//! blocking on the render thread). ureq with rustls and Mozilla's root
+//! certificates from webpki-roots: the TV's own TLS libraries and
+//! certificate store differ between webOS versions, the bundled ones do not.
+//!
+//! Requests are logged without anything personal (section 8): the path with
+//! numbers replaced by `{id}` and the names of query parameters, never their
+//! values, headers or bodies.
+
+use std::io::Read;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Body {
+    /// application/x-www-form-urlencoded
+    Form(String),
+    Json(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Request {
+    pub method: &'static str,
+    pub url: String,
+    /// Bearer token, added by the sender; never logged.
+    pub bearer: Option<String>,
+    pub body: Option<Body>,
+}
+
+impl Request {
+    pub fn get(url: String) -> Request {
+        Request { method: "GET", url, bearer: None, body: None }
+    }
+
+    pub fn post(url: String, body: Body) -> Request {
+        Request { method: "POST", url, bearer: None, body: Some(body) }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
+    pub elapsed: Duration,
+}
+
+impl Response {
+    pub fn ok(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+}
+
+/// A request that got no HTTP answer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NetError {
+    Timeout,
+    /// DNS, connection refused, TLS and the like; the text is the cause.
+    Connection(String),
+    TooLarge,
+}
+
+impl std::fmt::Display for NetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NetError::Timeout => f.write_str("timeout"),
+            NetError::Connection(e) => write!(f, "no connection: {e}"),
+            NetError::TooLarge => f.write_str("response too large"),
+        }
+    }
+}
+
+/// Sends requests; tests replace it with recorded answers.
+pub trait Transport: Send + Sync {
+    fn send(&self, request: &Request) -> Result<Response, NetError>;
+}
+
+/// Bodies larger than this are refused (an API page is under 200 KB, a
+/// poster under 1 MB).
+const MAX_BODY: u64 = 16 << 20;
+
+pub struct Http {
+    agent: ureq::Agent,
+    user_agent: String,
+}
+
+impl Http {
+    pub fn new(user_agent: String) -> Http {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            // As the web app's authFetch: 20 s for the whole answer.
+            .timeout(Duration::from_secs(20))
+            .max_idle_connections_per_host(4)
+            .build();
+        Http { agent, user_agent }
+    }
+}
+
+impl Transport for Http {
+    fn send(&self, request: &Request) -> Result<Response, NetError> {
+        let started = Instant::now();
+        let mut call = self.agent.request(request.method, &request.url).set("User-Agent", &self.user_agent);
+        if let Some(token) = &request.bearer {
+            call = call.set("Authorization", &format!("Bearer {token}"));
+        }
+        let result = match &request.body {
+            None => call.call(),
+            Some(Body::Form(form)) => call.set("Content-Type", "application/x-www-form-urlencoded").send_string(form),
+            Some(Body::Json(json)) => call.set("Content-Type", "application/json").send_string(json),
+        };
+        let response = match result {
+            Ok(r) => r,
+            Err(ureq::Error::Status(_, r)) => r,
+            Err(ureq::Error::Transport(t)) => {
+                let text = t.to_string();
+                return Err(if text.contains("timed out") || text.contains("Timeout") {
+                    NetError::Timeout
+                } else {
+                    NetError::Connection(first_line(&text))
+                });
+            }
+        };
+        let status = response.status();
+        let mut body = Vec::new();
+        let read = response.into_reader().take(MAX_BODY + 1).read_to_end(&mut body);
+        match read {
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock => {
+                return Err(NetError::Timeout);
+            }
+            Err(e) => return Err(NetError::Connection(first_line(&e.to_string()))),
+            Ok(_) if body.len() as u64 > MAX_BODY => return Err(NetError::TooLarge),
+            Ok(_) => {}
+        }
+        Ok(Response { status, body, elapsed: started.elapsed() })
+    }
+}
+
+fn first_line(s: &str) -> String {
+    let line = s.lines().next().unwrap_or("");
+    // Transport errors name the URL; keep only what follows it.
+    let line = match line.find("https://").or_else(|| line.find("http://")) {
+        Some(i) => {
+            let rest = &line[i..];
+            let end = rest.find(' ').unwrap_or(rest.len());
+            format!("{}{}{}", &line[..i], sanitize_url(&rest[..end]), &rest[end..])
+        }
+        None => line.to_owned(),
+    };
+    line.chars().take(160).collect()
+}
+
+/// A URL as it may appear in the journal: host, path with every number
+/// replaced by `{id}`, and the names of the query parameters only. Item
+/// and episode numbers say what someone watched; query values hold search
+/// words and codes.
+pub fn sanitize_url(url: &str) -> String {
+    let (base, query) = match url.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (url, None),
+    };
+    let base = base.split_once('#').map_or(base, |(b, _)| b);
+    let (scheme, rest) = match base.split_once("://") {
+        Some((s, r)) => (format!("{s}://"), r),
+        None => (String::new(), base),
+    };
+    let (host, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    // Credentials in the authority are dropped.
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let path: Vec<String> = path.split('/').map(sanitize_segment).collect();
+    let mut out = format!("{scheme}{host}{}", path.join("/"));
+    if let Some(query) = query {
+        let names: Vec<&str> =
+            query.split('&').filter(|p| !p.is_empty()).map(|p| p.split_once('=').map_or(p, |(k, _)| k)).collect();
+        if !names.is_empty() {
+            out.push('?');
+            out.push_str(&names.join("&"));
+        }
+    }
+    out
+}
+
+/// One path segment: numbers become `{id}` (also in file names such as
+/// `12345.jpg`), long or opaque tokens (hashes, codes) become `{…}`.
+fn sanitize_segment(segment: &str) -> String {
+    let (stem, ext) = match segment.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && ext.len() <= 5 && ext.chars().all(|c| c.is_ascii_alphanumeric()) => {
+            (stem, Some(ext))
+        }
+        _ => (segment, None),
+    };
+    let stem = if !stem.is_empty() && stem.chars().all(|c| c.is_ascii_digit()) {
+        "{id}".to_owned()
+    } else if stem.len() > 24 || (stem.len() > 12 && stem.chars().any(|c| c.is_ascii_digit())) {
+        "{…}".to_owned()
+    } else {
+        stem.to_owned()
+    };
+    match ext {
+        Some(ext) => format!("{stem}.{ext}"),
+        None => stem,
+    }
+}
+
+/// application/x-www-form-urlencoded value (and URL query value) encoding.
+pub fn encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitized_urls_keep_no_ids_values_or_credentials() {
+        assert_eq!(
+            sanitize_url("https://api.service-kp.com/v1/items/12345?nolinks=1"),
+            "https://api.service-kp.com/v1/items/{id}?nolinks"
+        );
+        assert_eq!(
+            sanitize_url("https://api.service-kp.com/v1/items/search?q=%D0%B0%D0%B1&field=title&page=2"),
+            "https://api.service-kp.com/v1/items/search?q&field&page"
+        );
+        assert_eq!(
+            sanitize_url("https://api.service-kp.com/v1/items?type=movie&conditions%5B0%5D=created%3E%3D1700000000"),
+            "https://api.service-kp.com/v1/items?type&conditions%5B0%5D"
+        );
+        assert_eq!(
+            sanitize_url("https://user:secret@cdn.example.com/poster/item/big/98765.jpg?t=1"),
+            "https://cdn.example.com/poster/item/big/{id}.jpg?t"
+        );
+        assert_eq!(
+            sanitize_url("https://api.service-kp.com/v1/watching/serials?subscribed=1"),
+            "https://api.service-kp.com/v1/watching/serials?subscribed"
+        );
+        assert_eq!(
+            sanitize_url("https://api.service-kp.com/oauth2/device"),
+            "https://api.service-kp.com/oauth2/device"
+        );
+        assert_eq!(sanitize_url("https://h.example/a/9f86d081884c7d659a2feaa0c55ad015/x"), "https://h.example/a/{…}/x");
+        assert_eq!(sanitize_url("https://h.example/v1/bookmarks/77"), "https://h.example/v1/bookmarks/{id}");
+        assert_eq!(sanitize_url("https://h.example/v1"), "https://h.example/v1");
+    }
+
+    #[test]
+    fn transport_errors_lose_the_url_details() {
+        let line = first_line("https://api.service-kp.com/v1/items/42?q=secret: Connection refused");
+        assert!(!line.contains("42") && !line.contains("secret"), "{line}");
+        assert!(line.contains("Connection refused"), "{line}");
+    }
+
+    #[test]
+    fn form_encoding() {
+        assert_eq!(encode("abc-_.~"), "abc-_.~");
+        assert_eq!(encode("a b&c=d/é"), "a%20b%26c%3Dd%2F%C3%A9");
+    }
+}

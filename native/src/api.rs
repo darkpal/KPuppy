@@ -1,0 +1,566 @@
+//! Requests to KinoPub on worker threads, with the web app's cache
+//! (src/api/cache.ts): answers are kept 5 minutes, parallel askers of the
+//! same thing share one request, and an answer that arrives after its
+//! cache entry was invalidated is delivered but not cached.
+//!
+//! The render thread calls `request` and, once a frame, `poll`; nothing
+//! here blocks it. Workers log each request with `net::sanitize_url`.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crate::kinopub::{self, Country, DeviceCode, Genre, Item, Meta, Page, Poll, Query, User};
+use crate::net::{Request, Response, Transport, sanitize_url};
+use crate::session::{AuthError, Session};
+
+/// Who asked: answers are handed back with it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ticket {
+    DeviceCode,
+    Poll,
+    Notify,
+    User,
+    /// A home row's page.
+    Row {
+        row: usize,
+        page: u32,
+    },
+    /// Ratings and quality for a "Continue watching" card.
+    Meta {
+        id: u64,
+    },
+    /// A grid page; `version` changes with the filters, so pages of old
+    /// filters are recognised and dropped.
+    Grid {
+        section: usize,
+        page: u32,
+        version: u64,
+    },
+    Genres,
+    Countries,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Call {
+    DeviceCode,
+    Poll(String),
+    /// Registers the device, with its hardware line.
+    Notify(String),
+    Items(Query),
+    /// /v1/items/fresh and the like.
+    Shortcut {
+        path: &'static str,
+        kind: Option<&'static str>,
+        page: u32,
+        perpage: u32,
+    },
+    /// Both "I'm watching" lists, movies then series (getWatching).
+    Watching,
+    Meta(u64),
+    Genres,
+    Countries,
+    User,
+}
+
+impl Call {
+    /// Cached and shared under this key; None: never cached.
+    fn key(&self) -> Option<String> {
+        match self {
+            Call::Items(q) => Some(q.cache_key()),
+            Call::Shortcut { path, kind, page, perpage } => {
+                Some(format!("items:{path}:{}:{page}:{perpage}", kind.unwrap_or("")))
+            }
+            Call::Watching => Some("watching_base_v2".into()),
+            Call::Meta(id) => Some(format!("item-meta:{id}")),
+            Call::Genres => Some("genres".into()),
+            Call::Countries => Some("countries".into()),
+            Call::DeviceCode | Call::Poll(_) | Call::Notify(_) | Call::User => None,
+        }
+    }
+
+    /// Lower runs first: card details wait behind rows and pages.
+    fn priority(&self) -> u8 {
+        match self {
+            Call::Meta(_) => 2,
+            Call::Genres | Call::Countries | Call::Notify(_) => 1,
+            _ => 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Data {
+    DeviceCode(DeviceCode),
+    Poll(Poll),
+    Done,
+    Page(Page),
+    Items(Vec<Item>),
+    Meta(Meta),
+    Genres(Vec<Genre>),
+    Countries(Vec<Country>),
+    User(User),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Failure {
+    /// No session, or the server ended it: the login screen.
+    LoggedOut,
+    /// No answer from the server (no network, timeout).
+    Offline(String),
+    Http(u16),
+    /// An answer that could not be read.
+    Bad(String),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::LoggedOut => f.write_str("logged out"),
+            Failure::Offline(e) => write!(f, "offline ({e})"),
+            Failure::Http(s) => write!(f, "HTTP {s}"),
+            Failure::Bad(e) => write!(f, "bad answer ({e})"),
+        }
+    }
+}
+
+pub type Answer = Result<Arc<Data>, Failure>;
+
+const TTL: Duration = Duration::from_secs(5 * 60);
+
+struct Job {
+    id: u64,
+    call: Call,
+}
+
+struct Finished {
+    id: u64,
+    answer: Answer,
+    log: Vec<String>,
+}
+
+struct Queue {
+    jobs: VecDeque<Job>,
+    stop: bool,
+}
+
+pub struct Api {
+    queue: Arc<(Mutex<Queue>, Condvar)>,
+    finished: mpsc::Receiver<Finished>,
+    workers: Vec<JoinHandle<()>>,
+    /// Job id → its cache key and who waits for it.
+    waiting: HashMap<u64, (Option<String>, Vec<Ticket>)>,
+    /// Cache key → the job fetching it.
+    inflight: HashMap<String, u64>,
+    cache: HashMap<String, (Instant, Arc<Data>)>,
+    /// Cache hits, handed out at the next poll.
+    ready: Vec<(Ticket, Answer)>,
+    next_id: u64,
+    pub session: Arc<Session>,
+    /// Sanitized request lines for the journal.
+    pub log: Vec<String>,
+    /// A request found the session ended.
+    pub logged_out: bool,
+    stopped: Arc<AtomicBool>,
+}
+
+impl Api {
+    pub fn new(transport: Arc<dyn Transport>, session: Arc<Session>, base: String, workers: usize) -> Api {
+        let queue = Arc::new((Mutex::new(Queue { jobs: VecDeque::new(), stop: false }), Condvar::new()));
+        let (tx, finished) = mpsc::channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let workers = (0..workers.max(1))
+            .filter_map(|i| {
+                let (queue, tx, transport, session, base) =
+                    (Arc::clone(&queue), tx.clone(), Arc::clone(&transport), Arc::clone(&session), base.clone());
+                std::thread::Builder::new()
+                    .name(format!("kpuppy-api-{i}"))
+                    .spawn(move || worker(&queue, &tx, transport.as_ref(), &session, &base))
+                    .ok()
+            })
+            .collect();
+        Api {
+            queue,
+            finished,
+            workers,
+            waiting: HashMap::new(),
+            inflight: HashMap::new(),
+            cache: HashMap::new(),
+            ready: Vec::new(),
+            next_id: 1,
+            session,
+            log: Vec::new(),
+            logged_out: false,
+            stopped,
+        }
+    }
+
+    /// Asks for `call` on behalf of `ticket`: from the cache at the next
+    /// poll, by joining a request already under way, or by a new one.
+    pub fn request(&mut self, call: Call, ticket: Ticket) {
+        let key = call.key();
+        if let Some(key) = &key {
+            if let Some((at, data)) = self.cache.get(key) {
+                if at.elapsed() < TTL {
+                    self.ready.push((ticket, Ok(Arc::clone(data))));
+                    return;
+                }
+                self.cache.remove(key);
+            }
+            if let Some(id) = self.inflight.get(key)
+                && let Some((_, tickets)) = self.waiting.get_mut(id)
+            {
+                tickets.push(ticket);
+                return;
+            }
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        if let Some(key) = &key {
+            self.inflight.insert(key.clone(), id);
+        }
+        self.waiting.insert(id, (key, vec![ticket]));
+        let (lock, wake) = &*self.queue;
+        if let Ok(mut q) = lock.lock() {
+            let priority = call.priority();
+            let at = q.jobs.iter().position(|j| j.call.priority() > priority).unwrap_or(q.jobs.len());
+            q.jobs.insert(at, Job { id, call });
+            wake.notify_one();
+        }
+    }
+
+    /// Answers that arrived since the last poll.
+    pub fn poll(&mut self) -> Vec<(Ticket, Answer)> {
+        let mut out = std::mem::take(&mut self.ready);
+        while let Ok(done) = self.finished.try_recv() {
+            self.log.extend(done.log);
+            if done.answer == Err(Failure::LoggedOut) {
+                self.logged_out = true;
+            }
+            let Some((key, tickets)) = self.waiting.remove(&done.id) else { continue };
+            if let Some(key) = key {
+                // Only the request the cache still expects may write it.
+                if self.inflight.get(&key) == Some(&done.id) {
+                    self.inflight.remove(&key);
+                    if let Ok(data) = &done.answer {
+                        self.cache.insert(key, (Instant::now(), Arc::clone(data)));
+                    }
+                }
+            }
+            for ticket in tickets {
+                out.push((ticket, done.answer.clone()));
+            }
+        }
+        out
+    }
+
+    /// Drops cached answers whose key contains `pattern` (all with ""), and
+    /// stops requests under way from caching theirs. For stage 4 on
+    /// (bookmarks and progress change what lists show).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn invalidate(&mut self, pattern: &str) {
+        self.cache.retain(|k, _| !k.contains(pattern));
+        self.inflight.retain(|k, _| !k.contains(pattern));
+    }
+
+    /// Forgets queued requests nobody waits for any more.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn cancel_queued(&mut self, keep: impl Fn(&Ticket) -> bool) {
+        let (lock, _) = &*self.queue;
+        let Ok(mut q) = lock.lock() else { return };
+        let waiting = &mut self.waiting;
+        let inflight = &mut self.inflight;
+        q.jobs.retain(|job| {
+            let Some((key, tickets)) = waiting.get_mut(&job.id) else { return false };
+            tickets.retain(|t| keep(t));
+            if tickets.is_empty() {
+                if let Some(key) = key {
+                    inflight.remove(key);
+                }
+                waiting.remove(&job.id);
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
+    pub fn busy(&self) -> usize {
+        self.waiting.len()
+    }
+
+    pub fn shutdown(&mut self) {
+        if self.stopped.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (lock, wake) = &*self.queue;
+        if let Ok(mut q) = lock.lock() {
+            q.stop = true;
+            q.jobs.clear();
+        }
+        wake.notify_all();
+        // Workers may be inside a request with a 20 s timeout: they are
+        // not joined, so leaving the app never waits for the network.
+        self.workers.clear();
+    }
+}
+
+impl Drop for Api {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn worker(
+    queue: &(Mutex<Queue>, Condvar),
+    done: &mpsc::Sender<Finished>,
+    transport: &dyn Transport,
+    session: &Session,
+    base: &str,
+) {
+    loop {
+        let job = {
+            let (lock, wake) = queue;
+            let Ok(mut q) = lock.lock() else { return };
+            loop {
+                if q.stop {
+                    return;
+                }
+                if let Some(job) = q.jobs.pop_front() {
+                    break job;
+                }
+                q = match wake.wait(q) {
+                    Ok(q) => q,
+                    Err(_) => return,
+                };
+            }
+        };
+        let mut log = Vec::new();
+        let answer = run(&job.call, transport, session, base, &mut log);
+        if done.send(Finished { id: job.id, answer, log }).is_err() {
+            return;
+        }
+    }
+}
+
+/// Sends one request, authorised when `auth`, and logs it.
+fn send(
+    request: Request,
+    auth: bool,
+    transport: &dyn Transport,
+    session: &Session,
+    base: &str,
+    log: &mut Vec<String>,
+) -> Result<Response, Failure> {
+    let mut request = request;
+    if auth {
+        match session.access(transport, base) {
+            Ok(token) => request.bearer = Some(token),
+            Err(AuthError::LoggedOut | AuthError::Refused) => {
+                log.push(format!("{} {} → not logged in", request.method, sanitize_url(&request.url)));
+                return Err(Failure::LoggedOut);
+            }
+            Err(AuthError::Offline(e)) => {
+                log.push(format!("token refresh failed: {e}"));
+                return Err(Failure::Offline(e));
+            }
+        }
+    }
+    let line = format!("{} {}", request.method, sanitize_url(&request.url));
+    match transport.send(&request) {
+        Ok(r) => {
+            log.push(format!(
+                "{line} → {} ({} ms, {} KB)",
+                r.status,
+                r.elapsed.as_millis(),
+                r.body.len().div_ceil(1024)
+            ));
+            if auth && r.status == 401 {
+                session.rejected();
+                return Err(Failure::LoggedOut);
+            }
+            Ok(r)
+        }
+        Err(e) => {
+            log.push(format!("{line} → {e}"));
+            Err(Failure::Offline(e.to_string()))
+        }
+    }
+}
+
+fn ok(r: Response) -> Result<Response, Failure> {
+    if r.ok() { Ok(r) } else { Err(Failure::Http(r.status)) }
+}
+
+fn run(call: &Call, transport: &dyn Transport, session: &Session, base: &str, log: &mut Vec<String>) -> Answer {
+    let bad = |e: String| Failure::Bad(e);
+    let data = match call {
+        Call::DeviceCode => {
+            let r = ok(send(kinopub::device_code_request(base), false, transport, session, base, log)?)?;
+            Data::DeviceCode(kinopub::parse_device_code(&r.body).map_err(bad)?)
+        }
+        Call::Poll(code) => {
+            let r = send(kinopub::poll_request(base, code), false, transport, session, base, log)?;
+            Data::Poll(
+                kinopub::parse_poll(r.status, &r.body)
+                    .map_err(|e| if r.ok() { Failure::Bad(e) } else { Failure::Http(r.status) })?,
+            )
+        }
+        Call::Notify(hardware) => {
+            ok(send(kinopub::notify_request(base, hardware), true, transport, session, base, log)?)?;
+            Data::Done
+        }
+        Call::Items(query) => {
+            let r = ok(send(kinopub::items_request(base, query), true, transport, session, base, log)?)?;
+            let page = query.page.unwrap_or(0);
+            Data::Page(kinopub::parse_page(&r.body, page, query.perpage.unwrap_or(0)).map_err(bad)?)
+        }
+        Call::Shortcut { path, kind, page, perpage } => {
+            let request = kinopub::shortcut_request(base, path, *kind, *page, *perpage);
+            let r = ok(send(request, true, transport, session, base, log)?)?;
+            Data::Page(kinopub::parse_page(&r.body, *page, *perpage).map_err(bad)?)
+        }
+        Call::Watching => {
+            // As getWatching: a failed list counts as empty, unless the
+            // session is gone or there is no network at all.
+            let mut items = Vec::new();
+            for serials in [false, true] {
+                let r = send(kinopub::watching_request(base, serials), true, transport, session, base, log)?;
+                if r.ok() {
+                    items.extend(kinopub::parse_watching(&r.body));
+                }
+            }
+            Data::Items(items)
+        }
+        Call::Meta(id) => {
+            let r = ok(send(kinopub::item_request(base, *id), true, transport, session, base, log)?)?;
+            Data::Meta(kinopub::parse_meta(&r.body).map_err(bad)?)
+        }
+        Call::Genres => {
+            let r = ok(send(kinopub::genres_request(base), true, transport, session, base, log)?)?;
+            Data::Genres(kinopub::parse_genres(&r.body).map_err(bad)?)
+        }
+        Call::Countries => {
+            let r = ok(send(kinopub::countries_request(base), true, transport, session, base, log)?)?;
+            Data::Countries(kinopub::parse_countries(&r.body).map_err(bad)?)
+        }
+        Call::User => {
+            let r = ok(send(kinopub::user_request(base), true, transport, session, base, log)?)?;
+            Data::User(kinopub::parse_user(&r.body).map_err(bad)?)
+        }
+    };
+    Ok(Arc::new(data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kinopub::Tokens;
+    use crate::session::tests::{Script, answer};
+
+    fn logged_in() -> Arc<Session> {
+        let s = Arc::new(Session::open(None));
+        s.set(&Tokens { access: "tok".into(), refresh: "ref".into(), expires_in: 3600 });
+        s
+    }
+
+    fn wait(api: &mut Api, n: usize) -> Vec<(Ticket, Answer)> {
+        let mut out = Vec::new();
+        let started = Instant::now();
+        while out.len() < n && started.elapsed() < Duration::from_secs(5) {
+            out.extend(api.poll());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        out
+    }
+
+    const PAGE: &str = r#"{"items":[{"id":1,"title":"A","posters":{"medium":"m"}}],"pagination":{"current":1,"total":3,"total_items":120,"perpage":48}}"#;
+
+    #[test]
+    fn caches_and_shares_requests() {
+        let t = Arc::new(Script::new(vec![answer(200, PAGE)]));
+        let mut api = Api::new(t.clone(), logged_in(), "https://h".into(), 1);
+        let q = Query { kind: Some("movie"), page: Some(1), perpage: Some(48), ..Query::default() };
+        api.request(Call::Items(q.clone()), Ticket::Grid { section: 0, page: 1, version: 1 });
+        api.request(Call::Items(q.clone()), Ticket::Grid { section: 0, page: 1, version: 2 });
+        let got = wait(&mut api, 2);
+        assert_eq!(got.len(), 2, "both askers answered");
+        assert!(got.iter().all(|(_, a)| matches!(a.as_deref(), Ok(Data::Page(p)) if p.items.len() == 1)));
+        // From the cache: no second request.
+        api.request(Call::Items(q), Ticket::Grid { section: 0, page: 1, version: 3 });
+        assert_eq!(api.poll().len(), 1);
+        let seen = t.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].bearer.as_deref(), Some("tok"));
+        assert!(api.log.iter().any(|l| l.contains("/v1/items?type&page&perpage → 200")), "{:?}", api.log);
+    }
+
+    #[test]
+    fn an_invalidated_answer_is_delivered_but_not_cached() {
+        let t = Arc::new(Script::new(vec![answer(200, r#"{"items":[]}"#), answer(200, r#"{"items":[]}"#)]));
+        let mut api = Api::new(t.clone(), logged_in(), "https://h".into(), 1);
+        api.request(Call::Genres, Ticket::Genres);
+        api.invalidate("genres");
+        assert_eq!(wait(&mut api, 1).len(), 1);
+        api.request(Call::Genres, Ticket::Genres);
+        assert_eq!(wait(&mut api, 1).len(), 1);
+        assert_eq!(t.seen.lock().unwrap().len(), 2, "asked again: the first answer was not cached");
+    }
+
+    #[test]
+    fn a_rejected_token_ends_the_session() {
+        let t = Arc::new(Script::new(vec![answer(401, "{}")]));
+        let session = logged_in();
+        let mut api = Api::new(t, Arc::clone(&session), "https://h".into(), 1);
+        api.request(Call::User, Ticket::User);
+        let got = wait(&mut api, 1);
+        assert_eq!(got[0].1, Err(Failure::LoggedOut));
+        assert!(api.logged_out && !session.logged_in());
+    }
+
+    #[test]
+    fn no_network_is_offline_and_logged_without_details() {
+        let t = Arc::new(Script::new(vec![Err(crate::net::NetError::Timeout)]));
+        let mut api = Api::new(t, logged_in(), "https://h".into(), 1);
+        api.request(Call::Meta(4242), Ticket::Meta { id: 4242 });
+        let got = wait(&mut api, 1);
+        assert!(matches!(&got[0].1, Err(Failure::Offline(_))));
+        assert!(api.log.iter().all(|l| !l.contains("4242")), "{:?}", api.log);
+    }
+
+    #[test]
+    fn device_login_needs_no_session() {
+        let t = Arc::new(Script::new(vec![
+            answer(200, r#"{"code":"c","user_code":"U1","verification_uri":"v","expires_in":300,"interval":5}"#),
+            answer(400, r#"{"error":"authorization_pending"}"#),
+        ]));
+        let mut api = Api::new(t.clone(), Arc::new(Session::open(None)), "https://h".into(), 1);
+        api.request(Call::DeviceCode, Ticket::DeviceCode);
+        api.request(Call::Poll("c".into()), Ticket::Poll);
+        let got = wait(&mut api, 2);
+        assert!(matches!(got[0].1.as_deref(), Ok(Data::DeviceCode(c)) if c.user_code == "U1"));
+        assert!(matches!(got[1].1.as_deref(), Ok(Data::Poll(Poll::Pending))));
+        assert!(t.seen.lock().unwrap().iter().all(|r| r.bearer.is_none()));
+    }
+
+    #[test]
+    fn queued_requests_nobody_wants_are_cancelled() {
+        // No workers can take jobs while the only one is stopped below.
+        let t = Arc::new(Script::new(vec![]));
+        let mut api = Api::new(t, logged_in(), "https://h".into(), 1);
+        {
+            let (lock, _) = &*api.queue;
+            lock.lock().unwrap().stop = true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        api.request(Call::Meta(1), Ticket::Meta { id: 1 });
+        api.request(Call::Genres, Ticket::Genres);
+        api.cancel_queued(|t| !matches!(t, Ticket::Meta { .. }));
+        assert_eq!(api.busy(), 1);
+        let (lock, _) = &*api.queue;
+        assert_eq!(lock.lock().unwrap().jobs.len(), 1);
+    }
+}

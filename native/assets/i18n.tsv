@@ -1,0 +1,169 @@
+# Interface strings copied from src/i18n/translations.ts by scripts/import-translations.py.
+# key	en	ru	uk	de
+addToBookmarks	Add to Bookmarks	Добавить в закладки	Додати до закладок	Zu Lesezeichen hinzufügen
+addToWatchlist	Want to Watch	Буду смотреть	Буду дивитися	Merkliste
+allCountries	All Countries	Все страны	Усі країни	Alle Länder
+allGenres	All Genres	Все жанры	Усі жанри	Alle Genres
+allQualities	All Qualities	Любое качество	Будь-яка якість	Alle Qualitäten
+allTypes	All Types	Все типы	Усі типи	Alle Typen
+allWatched	All watched	Всё просмотрено	Усе переглянуто	Alles gesehen
+allYears	All Years	Все годы	Усі роки	Alle Jahre
+appName	KPuppy	KPuppy	KPuppy	KPuppy
+applyRecommendedSettings	Apply Recommended Device Settings	Применить рекомендуемые настройки	Застосувати рекомендовані налаштування	Empfohlene Geräteeinstellungen anwenden
+audio	Audio	Озвучка	Озвучення	Audio
+authEnterCode	Enter the code:	Введите код:	Введіть код:	Code eingeben:
+authInstructions	To sign in, visit:	Для входа перейдите на:	Для входу перейдіть на:	Zum Anmelden besuchen Sie:
+authTitle	Sign In	Вход	Вхід	Anmelden
+authVisit	kino.watch/device	kino.watch/device	kino.watch/device	kino.watch/device
+authWaiting	Waiting for authorization...	Ожидание авторизации...	Очікування авторизації...	Warte auf Autorisierung...
+backToSummary	Back to overview	К основному экрану	До основного екрана	Zurück zur Übersicht
+bookmarkAdded	Added to bookmarks	Добавлено в закладки	Додано до закладок	Zu Lesezeichen hinzugefügt
+bookmarkRemoved	Removed from bookmarks	Удалено из закладок	Видалено із закладок	Aus Lesezeichen entfernt
+cast	Cast	В ролях	У ролях	Besetzung
+category3D	3D	3D	3D	3D
+categoryConcerts	Concerts	Концерты	Концерти	Konzerte
+categoryContinueWatching	Continue Watching	Продолжить просмотр	Продовжити перегляд	Weiterschauen
+categoryDocs	Documentaries	Документальные	Документальні	Dokumentationen
+categoryMovies	Movies	Фильмы	Фільми	Filme
+categorySeries	Series	Сериалы	Серіали	Serien
+categoryTvShows	TV Shows	ТВ-шоу	ТБ-шоу	TV-Shows
+clientSettings	Streaming	Воспроизведение	Відтворення	Streaming
+collectionsJumpTop	Jump to top	В начало	На початок	Nach oben
+collectionsPageDown	Page down	Страница вниз	Сторінка вниз	Seite nach unten
+collectionsShuffle	Shuffle	Перемешать	Перемішати	Mischen
+collectionsSortAz	A–Z	А–Я	А–Я	A–Z
+confirmDelete	Delete this folder?	Удалить эту папку?	Видалити цю теку?	Diesen Ordner löschen?
+country	Country	Страна	Країна	Land
+createFolder	Create Folder	Создать папку	Створити теку	Ordner erstellen
+daysLeft	days left	дней осталось	днів залишилось	Tage übrig
+deleteFolder	Delete Folder	Удалить папку	Видалити теку	Ordner löschen
+director	Director	Режиссёр	Режисер	Regisseur
+episode	Episode	Серия	Серія	Folge
+episodes	Episodes	Серии	Серії	Folgen
+errorLoading	Failed to load	Ошибка загрузки	Помилка завантаження	Laden fehlgeschlagen
+errorNoItems	No items found	Ничего не найдено	Нічого не знайдено	Keine Einträge gefunden
+expires	Expires	Истекает	Закінчується	Läuft ab
+filter4k	4K only	Только 4K	Лише 4K	Nur 4K
+filterFinished	Status	Статус	Статус	Status
+filterImdb	IMDb	IMDb	IMDb	IMDb
+filterKp	Kinopoisk	Кинопоиск	Кінопошук	Kinopoisk
+finishedAny	All	Все	Усі	Alle
+finishedOnly	Finished	Завершённые	Завершені	Abgeschlossen
+freshMovies	Fresh Movies	Свежие фильмы	Свіжі фільми	Frische Filme
+freshSeries	Fresh Series	Свежие сериалы	Свіжі серіали	Frische Serien
+fullInfo	Full information	Полная информация	Повна інформація	Vollständige Informationen
+genre	Genre	Жанр	Жанр	Genre
+hourShort	h	ч	год	Std.
+language	Language	Язык	Мова	Sprache
+loading	Loading...	Загрузка...	Завантаження...	Laden...
+loadingContent	Loading content...	Загрузка контента...	Завантаження вмісту...	Inhalte werden geladen...
+loadingMore	Loading more...	Загрузка...	Завантаження...	Mehr laden...
+localSettings	Application	Приложение	Застосунок	Anwendung
+logout	Logout	Выйти	Вийти	Abmelden
+markUnwatched	Remove watched mark	Снять отметку просмотра	Зняти позначку перегляду	Gesehen-Markierung entfernen
+markWatched	Mark as watched	Отметить просмотр	Позначити перегляд	Als gesehen markieren
+menu3D	3D	3D	3D	3D
+menuBookmarks	Bookmarks	Закладки	Закладки	Lesezeichen
+menuCollections	Collections	Подборки	Добірки	Sammlungen
+menuConcerts	Concerts	Концерты	Концерти	Konzerte
+menuContinue	Continue	Продолжить	Продовжити	Fortsetzen
+menuDocs	Docs	Документальные	Документальні	Dokus
+menuHistory	History	История	Історія	Verlauf
+menuHome	Home	Главная	Головна	Startseite
+menuLiveTV	Live TV	Прямой эфир	Прямий ефір	Live TV
+menuMovies	Movies	Фильмы	Фільми	Filme
+menuNewEpisodes	New Episodes	Новые эпизоды	Нові епізоди	Neue Folgen
+menuProfile	Profile	Профиль	Профіль	Profil
+menuSearch	Search	Поиск	Пошук	Suche
+menuSeries	Series	Сериалы	Серіали	Serien
+menuSettings	Settings	Настройки	Налаштування	Einstellungen
+menuTvShows	TV Shows	ТВ-шоу	ТБ-шоу	TV-Shows
+menuWatching	I'm Watching	Я смотрю	Я дивлюся	Ich schaue
+minuteShort	min	мин	хв	Min.
+mixedPlaylist	Mixed Playlist	Смешанный плейлист	Змішаний плейлист	Gemischte Playlist
+new3D	New 3D	Новое 3D	Нове 3D	Neues 3D
+newConcerts	New Concerts	Новые концерты	Нові концерти	Neue Konzerte
+newDocs	New Documentaries	Новые документальные	Нові документальні	Neue Dokumentationen
+newDocuseries	New Docuseries	Новые докусериалы	Нові докусеріали	Neue Doku-Serien
+newEpisodesCount	new	новых	нових	neu
+newFolderName	New Folder	Новая папка	Нова тека	Neuer Ordner
+newMovies	New Movies	Новые фильмы	Нові фільми	Neue Filme
+newSeries	New Series	Новые сериалы	Нові серіали	Neue Serien
+newTvShows	New TV Shows	Новые ТВ-шоу	Нові ТБ-шоу	Neue TV-Shows
+nextEpisode	Next	Следующая	Наступна	Nächste
+noSeasonsAvailable	No seasons available	Сезоны недоступны	Сезони недоступні	Keine Staffeln verfügbar
+notSelected	Not selected	Не выбрано	Не вибрано	Nicht ausgewählt
+off	Off	Выкл	Вимк	Aus
+on	On	Вкл	Увімк	An
+original	Original	Оригинал	Оригінал	Original
+pinSideMenu	Keep side menu expanded	Не скрывать боковую панель	Не ховати бічну панель	Seitenmenü ausgeklappt lassen
+play	Play	Смотреть	Дивитися	Abspielen
+player	Player	Плеер	Плеєр	Player
+playerBuiltin	Built-in	Встроенный	Вбудований	Eingebaut
+playerNative	Native (webOS)	Нативный (webOS)	Нативний (webOS)	Nativ (webOS)
+popularMovies	Popular Movies	Популярные фильмы	Популярні фільми	Beliebte Filme
+popularSeries	Popular Series	Популярные сериалы	Популярні серіали	Beliebte Serien
+previousEpisode	Previous	Предыдущая	Попередня	Vorherige
+profile	Profile	Профиль	Профіль	Profil
+quality	Video Quality	Качество видео	Якість відео	Videoqualität
+quality1080p	Full HD (1080p)	Full HD (1080p)	Full HD (1080p)	Full HD (1080p)
+quality480p	SD (480p)	SD (480p)	SD (480p)	SD (480p)
+quality4k	4K (2160p)	4K (2160p)	4K (2160p)	4K (2160p)
+quality720p	HD (720p)	HD (720p)	HD (720p)	HD (720p)
+qualityAuto	Auto (Best)	Авто (лучшее)	Авто (найкраща)	Auto (Beste)
+ratingAny	Any	Любой	Будь-який	Beliebig
+ratingFrom6	6+	от 6	від 6	ab 6
+ratingFrom7	7+	от 7	від 7	ab 7
+ratingFrom8	8+	от 8	від 8	ab 8
+recommendedSettingsApplied	Recommended settings applied	Рекомендуемые настройки применены	Рекомендовані налаштування застосовано	Empfohlene Einstellungen angewendet
+removeFromBookmarks	Remove from Bookmarks	Удалить из закладок	Видалити із закладок	Aus Lesezeichen entfernen
+removeFromWatchlist	Remove from Watchlist	Убрать из списка	Прибрати зі списку	Von Merkliste entfernen
+retry	Retry	Повторить	Повторити	Erneut versuchen
+saving	Saving...	Сохранение...	Збереження...	Speichern...
+searchField	Search in	Искать в	Шукати в	Suchen in
+searchFieldActor	Actor	Актёр	Актор	Schauspieler
+searchFieldAny	Anywhere	Везде	Скрізь	Überall
+searchFieldDirector	Director	Режиссёр	Режисер	Regisseur
+searchFieldTitle	Title	Название	Назва	Titel
+searchHint	Type to search	Введите запрос	Введіть запит	Suchbegriff eingeben
+searchNoResults	No results found	Ничего не найдено	Нічого не знайдено	Keine Ergebnisse gefunden
+searchPlaceholder	Search...	Поиск...	Пошук...	Suchen...
+searchResults	Search Results	Результаты поиска	Результати пошуку	Suchergebnisse
+season	Season	Сезон	Сезон	Staffel
+seasons	Seasons	Сезоны	Сезони	Staffeln
+seeAll	See all	Смотреть все	Дивитися все	Alle anzeigen
+server	Server	Сервер	Сервер	Server
+settings	Settings	Настройки	Налаштування	Einstellungen
+showContinueWatching	Show Continue Watching on Home	Показывать «Продолжить просмотр» на главной	Показувати «Продовжити перегляд» на головній	„Weiterschauen“ auf Startseite anzeigen
+similar	Similar	Похожее	Схоже	Ähnlich
+sort	Sort	Сортировка	Сортування	Sortierung
+sortNewest	Newest	Новинки	Новинки	Neueste
+sortRating	Rating	Рейтинг	Рейтинг	Bewertung
+sortTitle	Title	Название	Назва	Titel
+sortViews	Views	Просмотры	Перегляди	Aufrufe
+sortYear	Year	Год	Рік	Jahr
+startWatching	Start watching	Начать просмотр	Почати перегляд	Ansehen starten
+streaming	Streaming	Тип потока	Тип потоку	Streaming
+subscription	Subscription	Подписка	Підписка	Abonnement
+subscriptionActive	Active	Активна	Активна	Aktiv
+subscriptionInactive	Inactive	Неактивна	Неактивна	Inaktiv
+subtitles	Subtitles	Субтитры	Субтитри	Untertitel
+subtitlesOff	Off	Выкл	Вимк	Aus
+support4k	4K Support	Поддержка 4K	Підтримка 4K	4K-Unterstützung
+supportHdr	HDR	HDR	HDR	HDR
+supportHevc	HEVC/H.265	HEVC/H.265	HEVC/H.265	HEVC/H.265
+supportSsl	SSL/HTTPS	SSL/HTTPS	SSL/HTTPS	SSL/HTTPS
+synopsis	Synopsis	Описание	Опис	Handlung
+toggleWatchedHint	Green — mark watched / unwatched	Зелёная — отметить просмотренным	Зелена — позначити переглянутим	Grün — gesehen / ungesehen
+trailer	Trailer	Трейлер	Трейлер	Trailer
+type	Type	Тип	Тип	Typ
+type3D	3D	3D	3D	3D
+typeConcert	Concert	Концерт	Концерт	Konzert
+typeDocumentary	Documentary	Документальный фильм	Документальний фільм	Dokumentarfilm
+typeDocuseries	Docuseries	Документальный сериал	Документальний серіал	Dokuserie
+typeMovie	Movie	Фильм	Фільм	Film
+typeSeries	Series	Сериал	Серіал	Serie
+typeTvShow	TV show	ТВ-шоу	ТБ-шоу	TV-Show
+videoVersion	Version	Версия	Версія	Fassung
+videoVersions	Versions	Версии	Версії	Fassungen
+year	Year	Год	Рік	Jahr

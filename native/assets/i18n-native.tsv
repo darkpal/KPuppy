@@ -1,0 +1,15 @@
+# Strings of KPuppy Native that the web app does not have: the differences
+# the owner approved (native/STATUS.md) and the app's own service texts.
+# Columns as in i18n.tsv: key, en, ru, uk, de. Placeholders: {n}, {total}.
+key	en	ru	uk	de
+positionOf	{n} of {total}	{n} из {total}	{n} з {total}	{n} von {total}
+reset	Reset	Сбросить	Скинути	Zurücksetzen
+noConnection	No connection to the server	Нет связи с сервером	Немає зв'язку з сервером	Keine Verbindung zum Server
+retrying	Trying again…	Пробую снова…	Пробую знову…	Neuer Versuch…
+scanCode	Or point your phone's camera here	Или наведите сюда камеру телефона	Або наведіть сюди камеру телефона	Oder die Handykamera hierauf richten
+codeRenewed	The old code expired; this is a new one	Старый код истёк, это новый	Старий код сплив, це новий	Der alte Code ist abgelaufen, das ist ein neuer
+sessionEnded	The server ended the session. Please sign in again.	Сервер завершил вход. Войдите снова.	Сервер завершив вхід. Увійдіть знову.	Der Server hat die Sitzung beendet. Bitte erneut anmelden.
+openLater	The title page comes in stage 4	Карточка фильма появится на этапе 4	Картка фільму з'явиться на етапі 4	Die Titelseite kommt in Phase 4
+sectionLater	This section comes in stage {n}	Этот раздел появится на этапе {n}	Цей розділ з'явиться на етапі {n}	Dieser Bereich kommt in Phase {n}
+exitAgain	Press Back again to exit	Нажмите Back ещё раз, чтобы выйти	Натисніть Back ще раз, щоб вийти	Zum Beenden noch einmal Zurück drücken
+lostMarked	Marked: lost	Отметка «потерялся» поставлена	Позначку «загубився» поставлено	Markiert: verloren
