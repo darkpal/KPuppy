@@ -114,7 +114,7 @@ def run(args):
             "version {}, package {}".format(info["version"], info["package_version"]),
         )
         print("  journal and control-code folder: {}".format(info.get("journal")))
-        s.check("player state answered", control.player().get("player", "missing") is None, "no player before stage 3")
+        s.check("player state answered", control.player().get("player", "missing") is None, "nothing playing")
         tree = s.wait_screen("home")
         s.check("starts on the home screen", tree["stack"] == ["home"], "stack {}".format(tree["stack"]))
         # Slow frames count only once the app has measured how often frames
