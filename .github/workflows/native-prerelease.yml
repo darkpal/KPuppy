@@ -1,0 +1,133 @@
+name: Native pre-release
+
+# Publishes a KPuppy Native pre-release when the owner pushes a tag
+# native-v<version>, where <version> is the version in native/Cargo.toml.
+# The build job runs the same tests and builds as native.yml with read-only
+# rights; the publish job, the only one allowed to write, attaches the
+# release IPK, the test IPK, the Homebrew Channel manifest and SHA256SUMS to
+# a GitHub pre-release. A pre-release is never the latest release, so the
+# web app's "latest release" link and its Homebrew feed stay as they are;
+# the web app's release workflow is separate and unaffected. Full releases
+# and the Homebrew feed entry are stage 6 of native/SPEC.md.
+on:
+  push:
+    tags:
+      - native-v*
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-prerelease-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the tag matches native/Cargo.toml
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [ "$TAG" != "native-v$version" ]; then
+            echo "::error::Tag $TAG does not match the version in native/Cargo.toml ($version); expected native-v$version."
+            exit 1
+          fi
+
+      - name: Install the ARM cross linker
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi
+
+      - name: Install the pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Test the app
+        run: cargo test --locked
+
+      - name: Test the app with the control channel (test builds)
+        run: cargo test --locked --features test-channel
+
+      - name: Check the scenario scripts
+        run: python3 -m py_compile scenarios/*.py
+
+      - name: Test the report relay
+        working-directory: native/report-relay
+        run: npm test
+
+      - name: Build the IPK
+        run: ./scripts/build-webos.sh
+
+      - name: Build the test IPK (control channel, version x.y.9xxx)
+        run: ./scripts/build-webos.sh --test
+
+      - name: Write checksums
+        working-directory: native/dist
+        run: sha256sum -- *.ipk *.manifest.json > SHA256SUMS && cat SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kpuppy-native-prerelease
+          path: |
+            native/dist/*.ipk
+            native/dist/*.manifest.json
+            native/dist/SHA256SUMS
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kpuppy-native-prerelease
+          path: dist
+
+      - name: Publish the pre-release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          version="${TAG#native-v}"
+          app=com.kpuppy.native
+          release_ipk="${app}_${version}_arm.ipk"
+          manifest="$app.manifest.json"
+          test_ipks=()
+          for f in "${app}"_*_arm.ipk; do
+            if [ "$f" != "$release_ipk" ]; then test_ipks+=("$f"); fi
+          done
+          if [ ! -f "$release_ipk" ] || [ ! -f "$manifest" ] || [ "${#test_ipks[@]}" -ne 1 ]; then
+            echo "::error::Expected $release_ipk, $manifest and one test IPK; got: $(echo *)"
+            exit 1
+          fi
+          test_ipk="${test_ipks[0]}"
+          sha256sum --check SHA256SUMS
+          sum() { awk -v f="$1" '$2 == f { print $1 }' SHA256SUMS; }
+          {
+            echo "KPuppy Native $version, a pre-release built by GitHub Actions from commit \`${SHA:0:7}\`. It is not in the Homebrew feed and is never marked as the latest release."
+            echo
+            echo "| File | Build | SHA-256 |"
+            echo "| --- | --- | --- |"
+            echo "| \`$release_ipk\` | release build | \`$(sum "$release_ipk")\` |"
+            echo "| \`$test_ipk\` | test build with the control channel (native/SPEC.md, section 9) | \`$(sum "$test_ipk")\` |"
+            echo "| \`$manifest\` | Homebrew Channel manifest for the release build | \`$(sum "$manifest")\` |"
+            echo
+            echo "Both packages install as \`$app\`, so one replaces the other; the web app \`com.kpuppy.app\` is not affected. Install with \`ares-install $release_ipk\`."
+            echo
+            echo "Report for the owner: [native/STATUS.md]($SERVER/$REPO/blob/$TAG/native/STATUS.md)."
+          } > notes.md
+          cat notes.md
+          gh release create "$TAG" --repo "$REPO" --verify-tag --prerelease --latest=false \
+            --title "KPuppy Native $version (preview)" --notes-file notes.md \
+            "$release_ipk" "$test_ipk" "$manifest" SHA256SUMS

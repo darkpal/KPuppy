@@ -2,8 +2,9 @@ name: Native
 
 # Tests and builds KPuppy Native (native/) and keeps the IPK as a workflow
 # artifact. Runs only for changes in native/ or in this file; the web app's
-# release workflow is separate and unaffected. Publishing native releases is
-# stage 6 of native/SPEC.md.
+# release workflow is separate and unaffected. Pre-releases come from
+# native-prerelease.yml when the owner pushes a native-v* tag; full releases
+# are stage 6 of native/SPEC.md.
 on:
   push:
     branches: [main]

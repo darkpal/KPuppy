@@ -149,6 +149,28 @@ webOS Dev Manager can install the same file. The test build has the same
 app id, so installing it replaces the release build and the other way round;
 the launcher shows it as "KPuppy Native TEST".
 
+## Pre-releases
+
+`.github/workflows/native-prerelease.yml` publishes a pre-release when the
+owner pushes a tag `native-v<version>` that matches the version in
+`Cargo.toml`:
+
+```bash
+git fetch origin
+git tag native-v0.1.0 origin/native/stage-0   # or a commit on main
+git push origin native-v0.1.0
+```
+
+It runs the same tests and builds as `native.yml` with read-only rights;
+a second job, the only one allowed to write, attaches the release IPK, the
+test IPK, the Homebrew Channel manifest and `SHA256SUMS` to a GitHub
+pre-release with their checksums in the description. Pre-releases are never
+marked as the latest release, so the web app's "latest release" link and its
+Homebrew feed are unaffected. A tag that does not match `Cargo.toml` fails
+the run, and an existing release is never overwritten: to publish again,
+delete that release and tag or raise the version. Full releases and the
+Homebrew feed entry are stage 6.
+
 ## Test builds and the control channel
 
 native/SPEC.md (section 9) asks for a service channel through which an agent
