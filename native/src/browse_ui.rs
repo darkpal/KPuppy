@@ -484,7 +484,7 @@ impl Hud {
     }
 
     pub fn draw(&self, p: &mut Painter, stats: &FrameStats, view: (f32, f32), top: f32) {
-        let (w, h) = (660.0, 58.0);
+        let (w, h) = (800.0, 58.0);
         let (x, y) = (view.0 - w - 16.0, top + 10.0);
         p.round_rect(x, y, w, h, 8.0, Color([0, 0, 0, 200]));
         let color = if self.smooth { GOOD } else { YELLOW };
