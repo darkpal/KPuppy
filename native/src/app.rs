@@ -34,6 +34,8 @@ pub const SESSION_FILE: &str = "kinopub-session.json";
 /// Focus moves of test builds, for the navigation test (positions only).
 #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
 pub const NAVIGATION_FILE: &str = "navigation.log";
+/// What the device was last registered as (POST /v1/device/notify).
+pub const REGISTRATION_FILE: &str = "device-registration";
 /// The home screen is saved at most this often, seconds.
 const HOME_SAVE_EVERY: f64 = 5.0;
 
@@ -136,6 +138,12 @@ impl Default for App {
     }
 }
 
+/// How the device is registered: the web app's title and software, and the
+/// hardware line.
+fn registration(hardware: &str) -> String {
+    format!("Kinopub TV | {hardware} | Web OS TV (Kinopub TV)")
+}
+
 /// Writes a file only the app can read (what the user watched is in it),
 /// whole or not at all.
 fn write_private(dir: &std::path::Path, name: &str, data: &[u8]) {
@@ -205,6 +213,14 @@ impl App {
             self.browse.reconcile(now);
             self.journal.log(ms(now), "info", &format!("signed in; {rows} home rows from the last run"));
             self.screens = vec![Screen::Browse];
+            // A device registered under another name is registered again.
+            let registered = network.dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(REGISTRATION_FILE)).ok());
+            if registered.as_deref() != Some(registration(&network.hardware).as_str())
+                && let Some(api) = &mut self.api
+            {
+                self.journal.log(ms(now), "info", "device registered under another name: registering again");
+                api.request(Call::Notify(network.hardware.clone()), Ticket::Notify);
+            }
         } else {
             self.journal.log(ms(now), "info", "not signed in: sign-in screen");
             self.auth = Some(Auth::new(now));
@@ -260,6 +276,12 @@ impl App {
                 Ticket::Notify => {
                     let result = answer.as_ref().map_or_else(|e| e.to_string(), |_| "done".to_owned());
                     self.journal.log(ms(now), "info", &format!("device registration: {result}"));
+                    if answer.is_ok()
+                        && let Some(network) = &self.network
+                        && let Some(dir) = &network.dir
+                    {
+                        let _ = std::fs::write(dir.join(REGISTRATION_FILE), registration(&network.hardware));
+                    }
                 }
                 _ => changed |= self.browse.feed.answer(&ticket, &answer),
             }

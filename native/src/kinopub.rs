@@ -469,13 +469,53 @@ pub fn parse_refresh(body: &[u8]) -> Result<Tokens, String> {
 }
 
 /// Registers this TV in the account's device list (registerDevice).
+/// Registers the device as the web app does (registerDevice): the same
+/// title and software, and the TV's web engine as hardware, so KinoPub
+/// lists it like the web app, without the app's name.
 pub fn notify_request(base: &str, hardware: &str) -> Request {
     let body = serde_json::json!({
         "title": "Kinopub TV",
         "hardware": hardware,
-        "software": "Web OS TV (KPuppy Native)",
+        "software": "Web OS TV (Kinopub TV)",
     });
     Request::post(format!("{base}/v1/device/notify"), Body::Json(body.to_string()))
+}
+
+/// The Chromium build of the webOS web engine, by webOS version (the web
+/// app's user agent on that TV): webOS 5 is the owner's TV, the web app's
+/// test has its user agent.
+fn web_engine_chrome(webos: Option<&str>) -> Option<&'static str> {
+    let version = webos?.split_whitespace().nth(1)?;
+    let major: u32 = version.split('.').next()?.parse().ok()?;
+    Some(match major {
+        4 => "53.0.2785.34",
+        5 => "68.0.3440.106",
+        6 => "79.0.3945.79",
+        7 => "87.0.4280.88",
+        8 => "94.0.4606.128",
+        9 => "108.0.5359.211",
+        _ => return None,
+    })
+}
+
+/// What KinoPub sees of the device, as of the web app on the same TV: the
+/// hardware line of the device list ("Chrome 68.0.3440.106", or "Chrome"
+/// when unknown, as getChromeHardwareLabel) and the user agent of requests.
+/// `webos` is `probe::webos_release()` ("webOS 5.4.1 (…)").
+pub fn web_identity(webos: Option<&str>) -> (String, String) {
+    match web_engine_chrome(webos) {
+        Some(chrome) => (
+            format!("Chrome {chrome}"),
+            format!(
+                "Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{chrome} Safari/537.36 WebAppManager"
+            ),
+        ),
+        None => (
+            "Chrome".to_owned(),
+            "Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 WebAppManager"
+                .to_owned(),
+        ),
+    }
 }
 
 pub fn user_request(base: &str) -> Request {
@@ -537,6 +577,21 @@ pub fn year_of(unix: i64) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registers_like_the_web_app_without_the_app_s_name() {
+        let (hardware, agent) = web_identity(Some("webOS 5.4.1 (goldilocks2-hawaiian) build 1234"));
+        assert_eq!(hardware, "Chrome 68.0.3440.106");
+        assert!(agent.contains("Chrome/68.0.3440.106") && agent.starts_with("Mozilla/5.0 (Web0S; Linux/SmartTV)"));
+        assert_eq!(web_identity(None).0, "Chrome");
+        assert_eq!(web_identity(Some("webOS ?")).0, "Chrome");
+        let r = notify_request(BASE_URL, &hardware);
+        let Body::Json(body) = r.body.unwrap() else { panic!() };
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["title"], "Kinopub TV");
+        assert_eq!(v["software"], "Web OS TV (Kinopub TV)");
+        assert!(!body.to_lowercase().contains("kpuppy"));
+    }
 
     const PAGE: &str = r#"{"status":200,"items":[
         {"id":101,"title":"Чужой / Alien","type":"movie","year":1979,"posters":{"small":"https://p/s/101.jpg","medium":"https://p/m/101.jpg","big":"https://p/b/101.jpg"},"imdb_rating":8.5,"kinopoisk_rating":"8.1","rating_percentage":98,"quality":2160},

@@ -180,6 +180,18 @@ pub fn sanitize_url(url: &str) -> String {
     out
 }
 
+/// The path and parameter names of a URL, as `sanitize_url` leaves them,
+/// without scheme and host: what the journal keeps of a request (it
+/// shortens whole URLs to their host).
+pub fn sanitize_path(url: &str) -> String {
+    let clean = sanitize_url(url);
+    let rest = clean.split_once("://").map_or(clean.as_str(), |(_, r)| r);
+    match rest.find('/') {
+        Some(i) => rest[i..].to_owned(),
+        None => "/".to_owned(),
+    }
+}
+
 /// One path segment: numbers become `{id}` (also in file names such as
 /// `12345.jpg`), long or opaque tokens (hashes, codes) become `{…}`.
 fn sanitize_segment(segment: &str) -> String {
@@ -254,6 +266,17 @@ mod tests {
         let line = first_line("https://api.service-kp.com/v1/items/42?q=secret: Connection refused");
         assert!(!line.contains("42") && !line.contains("secret"), "{line}");
         assert!(line.contains("Connection refused"), "{line}");
+    }
+
+    #[test]
+    fn request_paths_survive_the_journal_without_ids_or_values() {
+        let url = "https://api.service-kp.com/v1/items?type=movie&sort=views-&page=0&perpage=20&conditions%5B0%5D=created%3E%3D1700000000";
+        let path = sanitize_path(url);
+        assert_eq!(path, "/v1/items?type&sort&page&perpage&conditions%5B0%5D");
+        let line = crate::journal::sanitize(&format!("GET {path} → 200 (120 ms, 40 KB)"));
+        assert_eq!(line, format!("GET {path} → 200 (120 ms, 40 KB)"));
+        assert_eq!(sanitize_path("https://api.service-kp.com/v1/items/12345?nolinks=1"), "/v1/items/{id}?nolinks");
+        assert_eq!(sanitize_path("https://api.service-kp.com"), "/");
     }
 
     #[test]

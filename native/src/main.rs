@@ -506,18 +506,16 @@ fn main() {
     app.set_language(lang, 0.0);
     app.journal.log(uptime_ms(), "info", &format!("interface language {} ({lang_source})", lang.code()));
     let locale_answer = locale::ask_webos();
-    let transport: Arc<dyn net::Transport> = Arc::new(net::Http::new(format!("KPuppyNative/{version}")));
+    // KinoPub sees the device as the web app on this TV: same user agent,
+    // same entry in the account's device list (no app name).
+    let (hardware, user_agent) = kinopub::web_identity(probe::webos_release().as_deref());
+    let transport: Arc<dyn net::Transport> = Arc::new(net::Http::new(user_agent));
     let api_base = kinopub::base_url();
     if api_base != kinopub::BASE_URL {
         app.journal.log(uptime_ms(), "warn", "KinoPub requests go to a test server (KPUPPY_API_BASE)");
     }
     app.connect(
-        app::Network {
-            transport: Arc::clone(&transport),
-            base: api_base,
-            dir: net_dir.clone(),
-            hardware: format!("KPuppy Native {VERSION}"),
-        },
+        app::Network { transport: Arc::clone(&transport), base: api_base, dir: net_dir.clone(), hardware },
         0.0,
     );
 

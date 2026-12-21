@@ -13,7 +13,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::kinopub::{self, Country, DeviceCode, Genre, Item, Meta, Page, Poll, Query, User};
-use crate::net::{Request, Response, Transport, sanitize_url};
+use crate::net::{Request, Response, Transport, sanitize_path};
 use crate::session::{AuthError, Session};
 
 /// Who asked: answers are handed back with it.
@@ -360,7 +360,7 @@ fn send(
         match session.access(transport, base) {
             Ok(token) => request.bearer = Some(token),
             Err(AuthError::LoggedOut | AuthError::Refused) => {
-                log.push(format!("{} {} → not logged in", request.method, sanitize_url(&request.url)));
+                log.push(format!("{} {} → not logged in", request.method, sanitize_path(&request.url)));
                 return Err(Failure::LoggedOut);
             }
             Err(AuthError::Offline(e)) => {
@@ -369,7 +369,7 @@ fn send(
             }
         }
     }
-    let line = format!("{} {}", request.method, sanitize_url(&request.url));
+    let line = format!("{} {}", request.method, sanitize_path(&request.url));
     match transport.send(&request) {
         Ok(r) => {
             log.push(format!(
