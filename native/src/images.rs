@@ -140,7 +140,8 @@ pub struct Timing {
     pub read_ms: f32,
     pub decode_ms: f32,
     pub scale_ms: f32,
-    /// Size of the JPEG and of what was decoded (smaller with DCT scaling).
+    /// Size of the picture and of what was decoded (smaller with JPEG DCT
+    /// scaling).
     pub source: (u32, u32),
     pub decoded: (u32, u32),
 }
@@ -625,6 +626,30 @@ pub fn decode(data: &[u8], width: u32, height: u32, timing: &mut Timing) -> Resu
         return Err("empty target size".to_owned());
     }
     let t0 = Instant::now();
+    // KinoPub's posters and banners are JPEG, a few PNG or WebP (the web
+    // app's browser shows them all).
+    let (rgb, dw, dh) = if data.starts_with(b"\x89PNG") {
+        decode_png(data)?
+    } else if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        decode_webp(data)?
+    } else {
+        decode_jpeg(data, width, height, timing)?
+    };
+    if timing.source == (0, 0) {
+        timing.source = (dw as u32, dh as u32);
+    }
+    timing.decoded = (dw as u32, dh as u32);
+    let t1 = Instant::now();
+    let rgba = cover_resize(&rgb, dw, dh, width as usize, height as usize);
+    timing.decode_ms = ms(t0, t1);
+    timing.scale_ms = ms(t1, Instant::now());
+    Ok(rgba)
+}
+
+/// Larger pictures are refused rather than decoded on the TV.
+const MAX_PIXELS: usize = 24_000_000;
+
+fn decode_jpeg(data: &[u8], width: u32, height: u32, timing: &mut Timing) -> Result<(Vec<u8>, usize, usize), String> {
     let mut headers = JpegDecoder::new(ZCursor::new(data));
     headers.decode_headers().map_err(|e| format!("jpeg: {e:?}"))?;
     let (sw, sh) = headers.dimensions().ok_or("jpeg: no dimensions")?;
@@ -641,12 +666,53 @@ pub fn decode(data: &[u8], width: u32, height: u32, timing: &mut Timing) -> Resu
     if dw == 0 || dh == 0 || rgb.len() < dw * dh * 3 {
         return Err(format!("jpeg: {} bytes for {dw}×{dh}", rgb.len()));
     }
-    timing.decoded = (dw as u32, dh as u32);
-    let t1 = Instant::now();
-    let rgba = cover_resize(&rgb, dw, dh, width as usize, height as usize);
-    timing.decode_ms = ms(t0, t1);
-    timing.scale_ms = ms(t1, Instant::now());
-    Ok(rgba)
+    Ok((rgb, dw, dh))
+}
+
+fn decode_png(data: &[u8]) -> Result<(Vec<u8>, usize, usize), String> {
+    let options = DecoderOptions::default().png_set_strip_to_8bit(true);
+    let mut decoder = zune_png::PngDecoder::new_with_options(ZCursor::new(data), options);
+    decoder.decode_headers().map_err(|e| format!("png: {e:?}"))?;
+    let (w, h) = decoder.dimensions().ok_or("png: no dimensions")?;
+    if w == 0 || h == 0 || w * h > MAX_PIXELS {
+        return Err(format!("png: {w}×{h}"));
+    }
+    let channels = decoder.colorspace().ok_or("png: no colour space")?.num_components();
+    let pixels = decoder.decode_raw().map_err(|e| format!("png: {e:?}"))?;
+    Ok((to_rgb(&pixels, channels, w * h)?, w, h))
+}
+
+fn decode_webp(data: &[u8]) -> Result<(Vec<u8>, usize, usize), String> {
+    let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(data)).map_err(|e| format!("webp: {e}"))?;
+    let (w, h) = decoder.dimensions();
+    let (w, h) = (w as usize, h as usize);
+    if w == 0 || h == 0 || w * h > MAX_PIXELS {
+        return Err(format!("webp: {w}×{h}"));
+    }
+    let channels = if decoder.has_alpha() { 4 } else { 3 };
+    let mut pixels = vec![0; decoder.output_buffer_size().ok_or("webp: no output size")?];
+    decoder.read_image(&mut pixels).map_err(|e| format!("webp: {e}"))?;
+    Ok((to_rgb(&pixels, channels, w * h)?, w, h))
+}
+
+/// Gray, gray with alpha, RGB or RGBA pixels as RGB; see-through parts
+/// over black, the colour behind posters.
+fn to_rgb(pixels: &[u8], channels: usize, count: usize) -> Result<Vec<u8>, String> {
+    if channels == 0 || pixels.len() < count * channels {
+        return Err(format!("{} bytes for {count} pixels of {channels}", pixels.len()));
+    }
+    let over = |c: u8, a: u8| ((c as u16 * a as u16 + 127) / 255) as u8;
+    let mut rgb = Vec::with_capacity(count * 3);
+    for p in pixels.chunks_exact(channels).take(count) {
+        match *p {
+            [l] => rgb.extend_from_slice(&[l, l, l]),
+            [l, a] => rgb.extend_from_slice(&[over(l, a); 3]),
+            [r, g, b] => rgb.extend_from_slice(&[r, g, b]),
+            [r, g, b, a, ..] => rgb.extend_from_slice(&[over(r, a), over(g, a), over(b, a)]),
+            [] => {}
+        }
+    }
+    Ok(rgb)
 }
 
 /// The smallest DCT scaling that still decodes at least the size the poster
@@ -797,6 +863,28 @@ mod tests {
         let (r, g, b) =
             rgba.chunks(4).fold((0u64, 0u64, 0u64), |a, p| (a.0 + p[0] as u64, a.1 + p[1] as u64, a.2 + p[2] as u64));
         assert!(r > g && r > b, "{r} {g} {b}");
+    }
+
+    #[test]
+    fn decodes_png_and_webp_posters_too() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/formats");
+        for name in ["vertigo.png", "vertigo.webp", "vertigo-alpha.png", "vertigo-lossless.webp"] {
+            let data = std::fs::read(dir.join(name)).unwrap();
+            let mut timing = Timing::default();
+            let rgba = decode(&data, 100, 150, &mut timing).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(rgba.len(), 100 * 150 * 4, "{name}");
+            assert_eq!(timing.source, (135, 202), "{name}");
+            let (r, g, b) = rgba
+                .chunks(4)
+                .fold((0u64, 0u64, 0u64), |a, p| (a.0 + p[0] as u64, a.1 + p[1] as u64, a.2 + p[2] as u64));
+            assert!(r > g && r > b, "{name}: {r} {g} {b}");
+            // The see-through top of the alpha files turns black.
+            if name.contains("alpha") || name.contains("lossless") {
+                assert!(rgba[..100 * 4 * 5].chunks(4).all(|p| p[0] < 8 && p[1] < 8 && p[2] < 8), "{name}");
+            }
+        }
+        assert!(decode(b"RIFF\0\0\0\0WEBPVP8 nonsense", 10, 10, &mut Timing::default()).is_err());
+        assert!(decode(b"\x89PNG\r\n\x1a\nnonsense", 10, 10, &mut Timing::default()).is_err());
     }
 
     #[test]

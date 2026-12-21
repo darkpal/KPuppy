@@ -516,7 +516,10 @@ Facts the probe and the scenarios found on the OLED55GX3LA (webOS 5.4.1):
   at a lower priority (they mostly wait for the network); the render thread
   uploads at most four finished posters per frame and stops after 2 ms.
   Textures stay under 48 MB, the least recently drawn go first. Downloaded
-  posters stay on disk, 150 MB at most.
+  posters stay on disk, 150 MB at most. A few of KinoPub's posters and
+  banners are PNG or WebP: [`zune-png`](https://crates.io/crates/zune-png)
+  and [`image-webp`](https://crates.io/crates/image-webp) decode those, both
+  pure Rust.
 - **HTTPS with [`ureq`](https://crates.io/crates/ureq) 2 and
   [`rustls`](https://crates.io/crates/rustls)** (crypto from
   [`ring`](https://crates.io/crates/ring), root certificates from
