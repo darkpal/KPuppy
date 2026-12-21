@@ -61,6 +61,13 @@ for arg in --sysroot="$SYSROOT" -B"$SYSROOT/usr/lib" -B"$SYSROOT/lib" -L"$SYSROO
   "-Wl,-rpath-link,$SYSROOT/lib:$SYSROOT/usr/lib"; do
   rustflags+=" -C link-arg=$arg"
 done
+# Use the FPU and NEON while keeping the soft-float calling convention of the
+# gnueabi target (and of glibc and Rust's std): float arguments still go in
+# core registers, the ELF header still says soft-float ABI. Every webOS 5 and
+# 6 TV has an ARMv8 core with NEON; on the owner's TV text layout was the
+# main cost of slow frames without this. rustc warns that these features
+# are unstable; check-elf.py verifies the ABI stays soft-float.
+rustflags+=" -C target-feature=-soft-float,+vfp3,+d32,+neon"
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_RUSTFLAGS="${rustflags# }"
 commit="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 if ! git diff --quiet HEAD -- . 2>/dev/null; then
