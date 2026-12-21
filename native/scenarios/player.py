@@ -313,6 +313,10 @@ class PlayerRun(Scenario):
         self.guard("film playing")
         self.snapshot("film-playing", self.info)
         self.position_moves(label)
+        # The media server gives the buffer ahead in seconds (it once read
+        # as milliseconds, so the bar and the info box showed none).
+        buffered = self.player().get("buffered", 0)
+        self.check(label + ": the buffer ahead is known", buffered >= 1.0, "{:.1f} s".format(buffered))
         time.sleep(6.0)
         self.check(label + ": the controls hide by themselves", self.player().get("controls") is False, "")
         self.seek_keys(label)

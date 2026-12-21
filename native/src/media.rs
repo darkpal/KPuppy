@@ -335,8 +335,10 @@ pub fn parse_events(value: &Value) -> Vec<Event> {
                 }
             }
             "bufferRange" => {
-                if let Some(ms) = number(v, &["remainingTime"]) {
-                    events.push(Event::BufferedAhead(ms));
+                // Seconds, unlike currentTime: {"beginTime": 0, "endTime": 18,
+                // "remainingTime": 18, "percent": 180} 0.2 s into a film.
+                if let Some(seconds) = v.get("remainingTime").and_then(Value::as_f64) {
+                    events.push(Event::BufferedAhead((seconds * 1000.0) as i64));
                 }
             }
             "sourceInfo" => {
@@ -386,6 +388,13 @@ mod tests {
         let parse = |s: &str| parse_events(&serde_json::from_str(s).unwrap());
         assert_eq!(parse(r#"{"subscribed":true,"returnValue":true}"#), vec![]);
         assert_eq!(parse(r#"{"loadCompleted":{"mediaId":"_x"}}"#), vec![Event::Loaded]);
+        // The buffer ahead comes in seconds (the TV, a film and a live
+        // channel alike), the position in milliseconds.
+        assert_eq!(
+            parse(r#"{"bufferRange":{"beginTime":1,"endTime":24,"mediaId":"_x","percent":230,"remainingTime":23}}"#),
+            vec![Event::BufferedAhead(23_000)]
+        );
+        assert_eq!(parse(r#"{"currentTime":{"currentTime":1564,"mediaId":"_x"}}"#), vec![Event::Time(1564)]);
         assert_eq!(parse(r#"{"currentTime":{"currentTime":12345,"mediaId":"_x"}}"#), vec![Event::Time(12345)]);
         assert_eq!(parse(r#"{"currentTime":678}"#), vec![Event::Time(678)]);
         assert_eq!(parse(r#"{"endOfStream":{"mediaId":"_x"}}"#), vec![Event::Ended]);

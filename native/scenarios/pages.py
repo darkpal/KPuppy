@@ -320,10 +320,11 @@ class PagesRun(Scenario):
             return
         if not e.get("channels"):
             return
-        # The made-up channels: a film as a channel (third), then the
-        # test live stream (first).
+        # The made-up channels: a film as a channel (third). The public
+        # test live stream (first) loads but never starts in the TV's media
+        # server, while KinoPub's channels do (21 December 2026): live
+        # playback is checked in the owner's account, with --play-live.
         self.play_channel(2, "a film as a channel plays", "live-film")
-        self.play_channel(0, "the test live stream plays", "live-stream")
 
     def play_channel(self, index, what, picture):
         self.guard("before " + picture)
