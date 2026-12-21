@@ -1,0 +1,1922 @@
+//! The player (src/screens/PlayerScreen.tsx and handlePlay in src/app.tsx):
+//! the stream plays in the TV's media server under the app's window, and
+//! the player draws its controls over it (src/player_ui.rs).
+//!
+//! As the web app: the stream type order hls4, hls2, hls, http with the
+//! classic HLS address when there is one (its voices are chosen by
+//! address); quality, voice (remembered per title) and subtitles from
+//! KinoPub, SRT included; ±10 s seek, pause, the colour buttons, the
+//! episode list, the next episode at the end; the position goes to the
+//! server every 10 s and on leaving, and resumes from the later of the
+//! server's and the app's own.
+//!
+//! The owner's approved additions (the player document): end time and
+//! clock (1), season and episode under the title (2), the current choice in
+//! the colour hints (3), side panels (4), the pause screen (5), seeking
+//! that speeds up while held and jumps on release (6), "Continue" or "From
+//! the start" (7), the countdown to the next episode (8), subtitles and
+//! quality remembered per title (9), subtitle size and background (10),
+//! CH± for the next and previous episode and Stop to leave (11), stream
+//! details on the "0" key (12), the stream prepared while "Play" has the
+//! focus (13), errors without the stream's address (15).
+
+use crate::api::{Answer, Call, Data, Ticket};
+use crate::details::{self, Audio, Details, File, Subtitle, Video, Watching};
+use crate::input::Button;
+use crate::item::PlayRequest;
+use crate::media::Event;
+use crate::store::{Store, SubtitleChoice};
+use crate::subtitles::{self, Cue};
+
+/// Progress goes to the server this often while playing (PROGRESS_SAVE_INTERVAL_MS).
+pub const MARK_EVERY: f64 = 10.0;
+/// The controls hide after this long without a key.
+pub const CONTROLS_HIDE: f64 = 5.0;
+/// Up and down in the voice and subtitle lists apply after this pause.
+pub const SELECT_DEBOUNCE: f64 = 0.5;
+/// "Continue from …" stays this long (proposal 7).
+pub const RESUME_PROMPT: f64 = 5.0;
+/// The next episode card shows this long before the end … (proposal 8)
+pub const NEXT_CARD_BEFORE: f64 = 20.0;
+/// … and counts down this long.
+pub const NEXT_COUNTDOWN: f64 = 10.0;
+/// The pause screen comes after this long paused (proposal 5).
+pub const PAUSE_SCREEN_AFTER: f64 = 5.0;
+/// Held seeking: steps of 10 s, then 30 s, then 60 s (proposal 6).
+const HOLD_DELAY: f64 = 0.4;
+const HOLD_EVERY: f64 = 0.2;
+
+/// A stream in the media server, or a simulated one off the TV.
+pub trait Stream {
+    fn play(&mut self);
+    fn pause(&mut self);
+    fn seek(&mut self, ms: i64);
+    fn select_audio(&mut self, index: usize);
+    fn poll(&mut self) -> Vec<Event>;
+    /// Starts unloading; the window stays until `released`.
+    fn unload(&mut self);
+    fn released(&mut self) -> bool;
+}
+
+impl Stream for crate::media::Media {
+    fn play(&mut self) {
+        crate::media::Media::play(self)
+    }
+    fn pause(&mut self) {
+        crate::media::Media::pause(self)
+    }
+    fn seek(&mut self, ms: i64) {
+        crate::media::Media::seek(self, ms)
+    }
+    fn select_audio(&mut self, index: usize) {
+        crate::media::Media::select_audio(self, index)
+    }
+    fn poll(&mut self) -> Vec<Event> {
+        crate::media::Media::poll(self)
+    }
+    fn unload(&mut self) {
+        crate::media::Media::unload(self)
+    }
+    fn released(&mut self) -> bool {
+        crate::media::Media::released(self)
+    }
+}
+
+/// A stream that plays nothing: time runs while "playing" (the desktop
+/// build and tests). Its length is 634 s unless the address ends in
+/// `#<seconds>`.
+pub struct SimStream {
+    duration_ms: i64,
+    time_ms: i64,
+    playing: bool,
+    started: bool,
+    last: std::time::Instant,
+    events: Vec<Event>,
+    ended: bool,
+}
+
+impl SimStream {
+    pub fn new(uri: &str) -> SimStream {
+        let duration = uri.rsplit_once('#').and_then(|(_, s)| s.parse::<i64>().ok()).unwrap_or(634);
+        SimStream {
+            duration_ms: duration * 1000,
+            time_ms: 0,
+            playing: false,
+            started: false,
+            last: std::time::Instant::now(),
+            events: vec![Event::Loaded],
+            ended: false,
+        }
+    }
+}
+
+impl Stream for SimStream {
+    fn play(&mut self) {
+        self.playing = true;
+        self.last = std::time::Instant::now();
+        self.events.push(Event::Playing);
+        if !self.started {
+            self.started = true;
+            self.events.push(Event::Duration(self.duration_ms));
+            self.events.push(Event::AudioTracks(vec![crate::media::Track::default(), crate::media::Track::default()]));
+            self.events.push(Event::Video {
+                width: 1920,
+                height: 1080,
+                codec: "sim".into(),
+                hdr: "none".into(),
+                fps: 25.0,
+            });
+        }
+    }
+    fn pause(&mut self) {
+        self.playing = false;
+        self.events.push(Event::Paused);
+    }
+    fn seek(&mut self, ms: i64) {
+        self.time_ms = ms.clamp(0, self.duration_ms);
+        self.ended = false;
+        self.events.push(Event::SeekDone);
+        self.events.push(Event::Time(self.time_ms));
+    }
+    fn select_audio(&mut self, _index: usize) {}
+    fn poll(&mut self) -> Vec<Event> {
+        let now = std::time::Instant::now();
+        if self.playing && !self.ended {
+            self.time_ms = (self.time_ms + now.duration_since(self.last).as_millis() as i64).min(self.duration_ms);
+            self.events.push(Event::Time(self.time_ms));
+            self.events.push(Event::BufferedAhead(30_000));
+            if self.time_ms >= self.duration_ms {
+                self.ended = true;
+                self.playing = false;
+                self.events.push(Event::Ended);
+            }
+        }
+        self.last = now;
+        std::mem::take(&mut self.events)
+    }
+    fn unload(&mut self) {}
+    fn released(&mut self) -> bool {
+        true
+    }
+}
+
+/// Opens a stream in a window: the media server on the TV, a simulated
+/// stream elsewhere.
+pub type Opener = dyn Fn(&str, &str) -> Result<Box<dyn Stream>, String>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    None,
+    Audio,
+    Subtitles,
+    Quality,
+    Episodes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Primary {
+    Previous,
+    Play,
+    Next,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Phase {
+    /// Getting the title, its links, the position and the device.
+    Preparing,
+    /// The stream is asked for; waiting for the video window or the server.
+    Loading,
+    Playing,
+    /// The stream failed: what happened and what can be done (proposal 15).
+    Failed(Problem),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// The title or its stream could not be fetched (no network).
+    NoConnection,
+    /// The TV could not play the stream.
+    Unplayable,
+    /// KinoPub gave no stream for it.
+    NoStream,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    None,
+    /// Leave the player (Back, Stop, or a failure before it started).
+    Close,
+    /// Play another episode or version of the same title.
+    Episode {
+        season: Option<u32>,
+        episode: u32,
+    },
+}
+
+/// What the episodes panel lists: seasons of episodes, or one list of a
+/// film's versions (season 0).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListEntry {
+    pub number: u32,
+    pub title: String,
+    pub duration: u32,
+    pub watched: bool,
+    pub time: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListSeason {
+    pub number: u32,
+    pub entries: Vec<ListEntry>,
+}
+
+/// The resolved stream and what goes with it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Playback {
+    pub url: String,
+    pub files: Vec<File>,
+    pub audios: Vec<Audio>,
+    /// Subtitles with an address, sorted (selectableSubs).
+    pub subtitles: Vec<Subtitle>,
+    pub qualities: Vec<&'static str>,
+    pub quality: Option<String>,
+    pub streaming_type: Option<String>,
+    pub start: u32,
+    pub audio: usize,
+    pub subtitle: Option<usize>,
+    /// The video's number for marktime: the episode, or the film's version.
+    pub video: u32,
+    pub season: Option<u32>,
+    pub duration: u32,
+}
+
+/// Seeking with a held arrow (proposal 6).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hold {
+    pub button: Button,
+    pub forward: bool,
+    pub since: f64,
+    pub next_step: f64,
+    pub target: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VideoInfo {
+    pub width: u32,
+    pub height: u32,
+    pub codec: String,
+    pub hdr: String,
+    pub fps: f32,
+}
+
+pub struct Player {
+    pub request: PlayRequest,
+    /// A trailer: no position, voices or subtitles.
+    pub trailer: Option<String>,
+    pub phase: Phase,
+    pub title: String,
+    /// Season, episode and its title (proposal 2).
+    pub episode_line: Option<(u32, u32, String)>,
+    pub plot: String,
+    /// A picture until the video starts (the web player's poster).
+    pub poster: String,
+    pub details: Option<Details>,
+    pub playback: Playback,
+    /// Answers the preparation waits for: links, position, device.
+    waiting: [bool; 3],
+    links: Option<details::MediaLinks>,
+    progress: Option<Watching>,
+    streaming_type: Option<String>,
+    stream: Option<Box<dyn Stream>>,
+    /// Streams being unloaded; the window stays until they let go.
+    pub releasing: Vec<Box<dyn Stream>>,
+    pub window: Option<String>,
+    // Time.
+    pub position: f64,
+    position_at: f64,
+    pub duration: f64,
+    pub buffered: f64,
+    pub playing: bool,
+    pub buffering: bool,
+    pub started: bool,
+    pub ended: bool,
+    paused_since: Option<f64>,
+    pub video_info: Option<VideoInfo>,
+    pub tracks: usize,
+    // Controls.
+    pub controls: bool,
+    controls_at: f64,
+    pub panel: Panel,
+    pub quality_focus: usize,
+    /// Highlighted line of the subtitle panel: -1 off, then tracks, then
+    /// the size and background lines.
+    pub subtitle_cursor: i32,
+    pub episodes_focus: (usize, usize),
+    pub primary: Option<Primary>,
+    pending_audio: Option<(usize, f64)>,
+    pending_subtitle: Option<(Option<usize>, f64)>,
+    pub cues: Vec<Cue>,
+    pub cues_for: Option<String>,
+    pub cues_loading: bool,
+    pub subtitle_size: usize,
+    pub subtitle_background: bool,
+    // Proposals.
+    pub resume_prompt: Option<(f64, usize)>,
+    /// The prompt is due once the picture starts (a prepared player may
+    /// wait a while before it is played).
+    resume_due: bool,
+    pub next_card: Option<(f64, usize)>,
+    next_card_done: bool,
+    pub hold: Option<Hold>,
+    pub info: bool,
+    pub pause_screen_dismissed: bool,
+    // Progress on the server.
+    last_mark: f64,
+    next_mark: f64,
+    mark_inflight: bool,
+    mark_pending: Option<u32>,
+    ended_handled: bool,
+    pub list: Vec<ListSeason>,
+    pub previous: Option<(u32, u32)>,
+    pub next: Option<(u32, u32)>,
+    pub wanted: Vec<(Call, Ticket)>,
+    /// Lines for the journal: decisions and errors, never addresses or titles.
+    pub log: Vec<String>,
+    /// Since when the error has been shown and which button is focused.
+    pub error_focus: usize,
+    pub opened_at: f64,
+}
+
+/// "45:12" → "закончится в 22:47": hours and minutes of now + remaining.
+pub fn ends_at(unix: i64, remaining: f64) -> Option<(u32, u32)> {
+    let (_, _, _, h, m, _) = crate::kinopub::local_time(unix + remaining.max(0.0) as i64)?;
+    Some((h, m))
+}
+
+impl Player {
+    pub fn new(request: PlayRequest, now: f64, store: &Store) -> Player {
+        let mut p = Player {
+            request,
+            trailer: None,
+            phase: Phase::Preparing,
+            title: String::new(),
+            episode_line: None,
+            plot: String::new(),
+            poster: String::new(),
+            details: None,
+            playback: Playback::default(),
+            waiting: [false; 3],
+            links: None,
+            progress: None,
+            streaming_type: None,
+            stream: None,
+            releasing: Vec::new(),
+            window: None,
+            position: 0.0,
+            position_at: now,
+            duration: 0.0,
+            buffered: 0.0,
+            playing: false,
+            buffering: false,
+            started: false,
+            ended: false,
+            paused_since: None,
+            video_info: None,
+            tracks: 0,
+            controls: true,
+            controls_at: now,
+            panel: Panel::None,
+            quality_focus: 0,
+            subtitle_cursor: -1,
+            episodes_focus: (0, 0),
+            primary: None,
+            pending_audio: None,
+            pending_subtitle: None,
+            cues: Vec::new(),
+            cues_for: None,
+            cues_loading: false,
+            subtitle_size: store.subtitle_size(),
+            subtitle_background: store.subtitle_background(),
+            resume_prompt: None,
+            resume_due: false,
+            next_card: None,
+            next_card_done: false,
+            hold: None,
+            info: false,
+            pause_screen_dismissed: false,
+            last_mark: 0.0,
+            next_mark: now + MARK_EVERY,
+            mark_inflight: false,
+            mark_pending: None,
+            ended_handled: false,
+            list: Vec::new(),
+            previous: None,
+            next: None,
+            wanted: Vec::new(),
+            log: Vec::new(),
+            error_focus: 0,
+            opened_at: now,
+        };
+        let id = p.request.id;
+        p.wanted.push((Call::Details(id), Ticket::Details { id }));
+        p
+    }
+
+    /// A trailer plays its address as it is (handlePlayTrailer).
+    pub fn trailer(url: String, title: String, now: f64, store: &Store) -> Player {
+        let request = PlayRequest { id: 0, season: None, episode: None, quality: None, video: None };
+        let mut p = Player::new(request, now, store);
+        p.wanted.clear();
+        p.trailer = Some(url.clone());
+        p.title = title;
+        p.playback = Playback { url, video: 1, ..Playback::default() };
+        p.phase = Phase::Loading;
+        p.log.push("trailer".into());
+        p
+    }
+
+    pub fn is_series(&self) -> bool {
+        self.details.as_ref().is_some_and(Details::is_series)
+    }
+
+    /// Hands an answer to the player; true if it was its.
+    pub fn answer(&mut self, ticket: &Ticket, answer: &Answer, store: &mut Store) -> bool {
+        match ticket {
+            Ticket::Details { id } if *id == self.request.id && self.phase == Phase::Preparing => {
+                match answer.as_deref() {
+                    Ok(Data::Details(d)) => self.got_details((**d).clone()),
+                    _ => self.fail(Problem::NoConnection, "the title's details did not come"),
+                }
+                true
+            }
+            Ticket::MediaLinks { media_id } if self.phase == Phase::Preparing && self.waiting[0] => {
+                if self.media_id() != Some(media_id.as_str()) {
+                    return false;
+                }
+                self.waiting[0] = false;
+                if let Ok(Data::MediaLinks(l)) = answer.as_deref() {
+                    self.links = Some(l.clone());
+                }
+                self.resolve(store);
+                false
+            }
+            Ticket::Progress { id } if *id == self.request.id && self.waiting[1] => {
+                self.waiting[1] = false;
+                if let Ok(Data::Progress(p)) = answer.as_deref() {
+                    self.progress = *p;
+                }
+                self.resolve(store);
+                true
+            }
+            Ticket::Device if self.waiting[2] => {
+                self.waiting[2] = false;
+                if let Ok(Data::Device(d)) = answer.as_deref() {
+                    self.streaming_type = d.streaming_type();
+                }
+                self.resolve(store);
+                false
+            }
+            Ticket::MarkTime => {
+                self.mark_inflight = false;
+                if let Some(t) = self.mark_pending.take() {
+                    self.send_mark(t);
+                }
+                true
+            }
+            Ticket::Subtitles { url } if self.cues_for.as_deref() == Some(url.as_str()) => {
+                self.cues_loading = false;
+                match answer.as_deref() {
+                    Ok(Data::Cues(c)) => {
+                        self.cues = c.clone();
+                        self.log.push(format!("subtitles: {} cues", c.len()));
+                    }
+                    _ => self.log.push("subtitles did not load".into()),
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The video the request names: an episode, or a version of a film.
+    fn chosen(&self) -> Option<&Video> {
+        let d = self.details.as_ref()?;
+        match (self.request.season, self.request.episode) {
+            (Some(s), Some(e)) if d.is_series() => d.episode(s, e),
+            _ if d.is_series() => None,
+            _ => details::find_video(&d.videos, self.request.video.or(self.request.episode)),
+        }
+    }
+
+    fn media_id(&self) -> Option<&str> {
+        self.chosen().map(|v| v.media_id.as_str()).filter(|m| !m.is_empty())
+    }
+
+    fn got_details(&mut self, d: Details) {
+        let series = d.is_series();
+        self.title = d.item.title.clone();
+        self.plot = d.plot.clone();
+        self.poster =
+            [&d.wide, &d.big, &d.medium].iter().find(|p| !p.is_empty()).map_or(String::new(), |p| (*p).clone());
+        self.list = if series {
+            d.seasons
+                .iter()
+                .map(|s| ListSeason { number: s.number, entries: s.episodes.iter().map(entry).collect() })
+                .collect()
+        } else if d.versions().len() > 1 {
+            vec![ListSeason { number: 0, entries: d.videos.iter().map(entry).collect() }]
+        } else {
+            Vec::new()
+        };
+        let (season, episode) = (self.request.season, self.request.episode);
+        if series && let (Some(s), Some(e)) = (season, episode) {
+            (self.previous, self.next) = details::neighbors(&d.seasons, s, e);
+        }
+        self.details = Some(d);
+        let Some(video) = self.chosen().cloned() else {
+            self.fail(Problem::NoStream, "no such episode or video");
+            return;
+        };
+        if series {
+            self.episode_line = Some((season.unwrap_or(0), video.number, video.title.clone()));
+        } else if !video.title.trim().is_empty() && self.list.len() == 1 {
+            self.title = format!("{} — {}", self.title, video.title.trim());
+        }
+        self.episodes_focus = self.list_position(season.unwrap_or(0), video.number);
+        let id = self.request.id;
+        let (number, season) = (video.number.max(1), if series { season } else { None });
+        self.waiting = [!video.media_id.is_empty(), true, true];
+        if !video.media_id.is_empty() {
+            let mid = video.media_id.clone();
+            self.wanted.push((Call::MediaLinks(mid.clone()), Ticket::MediaLinks { media_id: mid }));
+        }
+        self.wanted.push((Call::Progress { id, video: Some(number), season }, Ticket::Progress { id }));
+        self.wanted.push((Call::Device, Ticket::Device));
+    }
+
+    fn list_position(&self, season: u32, number: u32) -> (usize, usize) {
+        let s = self.list.iter().position(|l| l.number == season).unwrap_or(0);
+        let e = self.list.get(s).and_then(|l| l.entries.iter().position(|x| x.number == number)).unwrap_or(0);
+        (s, e)
+    }
+
+    /// Everything is here: picks the stream, the voice, the quality and
+    /// where to start (handlePlay).
+    fn resolve(&mut self, store: &mut Store) {
+        if self.waiting.iter().any(|w| *w) || self.phase != Phase::Preparing {
+            return;
+        }
+        let Some(video) = self.chosen().cloned() else { return };
+        let id = self.request.id;
+        let series = self.is_series();
+        let mut files = video.files.clone();
+        let mut subs = video.subtitles.clone();
+        if let Some(l) = &self.links {
+            if !l.files.is_empty() {
+                files = l.files.clone();
+            }
+            if !l.subtitles.is_empty() {
+                subs = l.subtitles.clone();
+            }
+        }
+        let number = video.number.max(1);
+        let season = if series { self.request.season } else { None };
+        let start = details::merge_resume(
+            self.progress.or(video.watching),
+            store.position(id, Some(number), season),
+            video.duration,
+        );
+        // The card's choice, else the one remembered for the title.
+        let preferred = self.request.quality.clone().or_else(|| store.quality(id).map(str::to_owned));
+        let qualities = details::qualities(&files);
+        let Some(mut url) = details::stream_url(&files, preferred.as_deref(), self.streaming_type.as_deref(), true)
+        else {
+            self.fail(Problem::NoStream, "no stream address");
+            return;
+        };
+        let audio = details::find_audio(&video.audios, store.audio(id));
+        if audio > 0 {
+            url = details::with_audio_index(&url, audio);
+            // The remembered voice sticks across episodes.
+            if let Some(a) = video.audios.get(audio) {
+                store.set_audio(id, details::SavedAudio::of(a));
+            }
+        }
+        let quality =
+            preferred.filter(|q| qualities.contains(&q.as_str())).or(qualities.first().map(|q| (*q).to_owned()));
+        let subtitles = details::selectable_subtitles(&subs);
+        let subtitle = match store.subtitles(id) {
+            Some(SubtitleChoice::Lang { lang, forced }) => {
+                let label = details::subtitle_label(lang, *forced);
+                subtitles.iter().position(|s| details::subtitle_name(s) == label)
+            }
+            _ => None,
+        };
+        self.log.push(format!(
+            "stream: {} · {} qualities, {} · voice {} of {} ({}) · subtitles {} of {} · start {} s",
+            stream_kind(&url),
+            qualities.len(),
+            quality.as_deref().unwrap_or("—"),
+            audio + 1,
+            video.audios.len().max(1),
+            if details::audio_by_address(&url) { "by address" } else { "by the media server" },
+            subtitle.map_or("off".to_owned(), |i| (i + 1).to_string()),
+            subtitles.len(),
+            start
+        ));
+        self.playback = Playback {
+            url,
+            files,
+            audios: video.audios.clone(),
+            subtitles,
+            qualities,
+            quality,
+            streaming_type: self.streaming_type.clone(),
+            start,
+            audio,
+            subtitle,
+            video: number,
+            season,
+            duration: video.duration,
+        };
+        self.duration = video.duration as f64;
+        if let Some(i) = subtitle {
+            self.load_cues(i);
+        }
+        self.resume_due = start > 0;
+        self.phase = Phase::Loading;
+    }
+
+    fn fail(&mut self, problem: Problem, why: &str) {
+        self.log.push(format!("cannot play: {why}"));
+        self.phase = Phase::Failed(problem);
+        self.error_focus = 0;
+        self.controls = true;
+    }
+
+    /// The video window is ready: the stream is asked for.
+    pub fn attach(&mut self, window: &str, open: &Opener, now: f64) {
+        self.window = Some(window.to_owned());
+        if self.phase == Phase::Loading && self.stream.is_none() {
+            self.open_stream(open, now);
+        }
+    }
+
+    fn open_stream(&mut self, open: &Opener, now: f64) {
+        let Some(window) = self.window.clone() else { return };
+        match open(&self.playback.url, &window) {
+            Ok(mut s) => {
+                s.play();
+                self.stream = Some(s);
+                self.started = false;
+                self.position = self.playback.start as f64;
+                self.position_at = now;
+                self.log.push("stream asked for".into());
+            }
+            Err(e) => self.fail(Problem::Unplayable, &crate::media::without_urls(&e)),
+        }
+    }
+
+    fn release_stream(&mut self) {
+        if let Some(mut s) = self.stream.take() {
+            s.unload();
+            self.releasing.push(s);
+        }
+    }
+
+    /// The position now, moved on by the time since the server last told.
+    pub fn time(&self, now: f64) -> f64 {
+        let t = if self.playing && self.started && !self.buffering {
+            self.position + (now - self.position_at).clamp(0.0, 1.5)
+        } else {
+            self.position
+        };
+        if self.duration > 0.0 { t.min(self.duration) } else { t }
+    }
+
+    pub fn wants_window(&self) -> bool {
+        matches!(self.phase, Phase::Loading | Phase::Playing) || self.window.is_some()
+    }
+
+    /// Once a frame: the stream's events, timers and progress.
+    pub fn update(&mut self, store: &mut Store, open: &Opener, now: f64) -> Outcome {
+        self.releasing.retain_mut(|s| !s.released());
+        let events = self.stream.as_mut().map(|s| s.poll()).unwrap_or_default();
+        for e in events {
+            if let Some(o) = self.event(e, store, now) {
+                return o;
+            }
+        }
+        if self.phase != Phase::Playing {
+            return Outcome::None;
+        }
+        let t = self.time(now);
+        // Debounced choices.
+        if let Some((i, at)) = self.pending_audio
+            && now - at >= SELECT_DEBOUNCE
+        {
+            self.pending_audio = None;
+            self.apply_audio(i, store, open, now);
+        }
+        if let Some((i, at)) = self.pending_subtitle
+            && now - at >= SELECT_DEBOUNCE
+        {
+            self.pending_subtitle = None;
+            self.apply_subtitle(i, store);
+        }
+        // Controls hide after 5 s without keys, unless a panel is open or
+        // the video is paused or seeking.
+        if self.controls
+            && self.panel == Panel::None
+            && self.playing
+            && self.hold.is_none()
+            && self.primary.is_none()
+            && now - self.controls_at >= CONTROLS_HIDE
+        {
+            self.controls = false;
+        }
+        if let Some((at, _)) = self.resume_prompt
+            && now - at >= RESUME_PROMPT
+        {
+            self.resume_prompt = None;
+        }
+        // Held seeking grows its step.
+        if let Some(h) = &mut self.hold
+            && now >= h.next_step
+        {
+            let held = now - h.since;
+            let step = if held < 1.5 {
+                10.0
+            } else if held < 4.0 {
+                30.0
+            } else {
+                60.0
+            };
+            let max = if self.duration > 0.0 { self.duration } else { f64::MAX };
+            h.target = (h.target + if h.forward { step } else { -step }).clamp(0.0, max);
+            h.next_step = now + HOLD_EVERY;
+        }
+        // Progress every 10 s while playing.
+        if self.playing && now >= self.next_mark {
+            self.next_mark = now + MARK_EVERY;
+            if (t - self.last_mark).abs() >= 1.0 {
+                self.mark(t, store);
+            }
+        }
+        // The next episode card (proposal 8).
+        if let Some(_next) = self.next
+            && !self.next_card_done
+            && self.next_card.is_none()
+            && self.playing
+            && self.duration > NEXT_CARD_BEFORE * 2.0
+            && self.duration - t <= NEXT_CARD_BEFORE
+        {
+            self.next_card = Some((now, 0));
+            self.next_card_done = true;
+        }
+        if let Some((at, _)) = self.next_card
+            && now - at >= NEXT_COUNTDOWN
+        {
+            self.next_card = None;
+            return self.finish_and_next(store, now);
+        }
+        Outcome::None
+    }
+
+    fn event(&mut self, e: Event, store: &mut Store, now: f64) -> Option<Outcome> {
+        match e {
+            Event::Loaded => self.log.push("media server: loaded".into()),
+            Event::Playing => {
+                if !self.started {
+                    self.started = true;
+                    self.phase = Phase::Playing;
+                    self.controls_at = now;
+                    if std::mem::take(&mut self.resume_due) {
+                        self.resume_prompt = Some((now, 0));
+                    }
+                    if self.playback.start > 0 {
+                        self.seek_to(self.playback.start as f64, now);
+                    }
+                    self.log.push("playing".into());
+                }
+                self.playing = true;
+                self.paused_since = None;
+                self.position_at = now;
+            }
+            Event::Paused => {
+                self.position = self.time(now);
+                self.playing = false;
+                self.paused_since = Some(now);
+                self.pause_screen_dismissed = false;
+                // A pause sends the position (handlePause's flushTime).
+                if self.started {
+                    self.mark(self.position, store);
+                }
+            }
+            Event::SeekDone => self.position_at = now,
+            Event::Time(ms) => {
+                // A late position right after a seek would jump back.
+                if self.hold.is_none() {
+                    self.position = ms as f64 / 1000.0;
+                    self.position_at = now;
+                }
+            }
+            Event::Duration(ms) if ms > 0 => self.duration = ms as f64 / 1000.0,
+            Event::Duration(_) => {}
+            Event::Buffering(b) => {
+                self.buffering = b;
+                if !b {
+                    self.position_at = now;
+                }
+            }
+            Event::BufferedAhead(ms) => self.buffered = ms as f64 / 1000.0,
+            Event::Ended => {
+                self.playing = false;
+                self.ended = true;
+                self.position = self.duration.max(self.position);
+                let t = if self.duration > 0.0 { self.duration } else { self.position };
+                self.mark(t, store);
+                self.controls = true;
+                self.controls_at = now;
+                if self.next.is_some() && !self.ended_handled {
+                    self.ended_handled = true;
+                    return Some(self.go_next(store, now));
+                }
+            }
+            Event::AudioTracks(t) => self.tracks = t.len(),
+            Event::Video { width, height, codec, hdr, fps } => {
+                self.video_info = Some(VideoInfo { width, height, codec, hdr, fps })
+            }
+            Event::Error(text) => {
+                self.log.push(format!("media server error: {}", crate::media::without_urls(&text)));
+                // An error after the start is shown; the position is kept.
+                self.position = self.time(now);
+                self.mark(self.position, store);
+                self.release_stream();
+                self.fail(Problem::Unplayable, "the media server refused");
+            }
+            Event::Other(_) => {}
+        }
+        None
+    }
+
+    /// Sends the position (markTime), one request at a time: the latest
+    /// waits for the one under way.
+    fn mark(&mut self, t: f64, store: &mut Store) {
+        if self.trailer.is_some() || self.request.id == 0 {
+            return;
+        }
+        let s = t.floor();
+        if s <= 0.0 {
+            return;
+        }
+        self.last_mark = t;
+        let s = s as u32;
+        store.set_position(self.request.id, s, Some(self.playback.video), self.playback.season);
+        if self.mark_inflight {
+            self.mark_pending = Some(s);
+        } else {
+            self.send_mark(s);
+        }
+    }
+
+    fn send_mark(&mut self, time: u32) {
+        self.mark_inflight = true;
+        let (id, video, season) = (self.request.id, Some(self.playback.video), self.playback.season);
+        self.wanted.push((Call::MarkTime { id, time, video, season }, Ticket::MarkTime));
+    }
+
+    fn seek_to(&mut self, t: f64, now: f64) {
+        let t = if self.duration > 0.0 { t.clamp(0.0, self.duration) } else { t.max(0.0) };
+        if let Some(s) = &mut self.stream {
+            s.seek((t * 1000.0) as i64);
+        }
+        self.position = t;
+        self.position_at = now;
+        self.ended = false;
+        self.ended_handled = false;
+        // A seek back before the card brings it again.
+        if self.duration - t > NEXT_CARD_BEFORE {
+            self.next_card_done = false;
+            self.next_card = None;
+        }
+    }
+
+    fn show_controls(&mut self, now: f64) {
+        self.controls = true;
+        self.controls_at = now;
+    }
+
+    fn toggle_pause(&mut self, now: f64) {
+        let Some(s) = &mut self.stream else { return };
+        if self.playing {
+            s.pause();
+            self.playing = false;
+            self.position = self.time(now);
+            self.paused_since = Some(now);
+            self.pause_screen_dismissed = false;
+        } else {
+            if self.ended {
+                // Play after the end starts again from the beginning.
+                s.seek(0);
+                self.position = 0.0;
+                self.ended = false;
+            }
+            s.play();
+        }
+    }
+
+    fn reload(&mut self, url: String, open: &Opener, store: &mut Store, now: f64) {
+        let at = self.time(now);
+        self.mark(at, store);
+        self.release_stream();
+        self.playback.url = url;
+        self.playback.start = at as u32;
+        self.phase = Phase::Loading;
+        self.started = false;
+        self.playing = false;
+        self.open_stream(open, now);
+    }
+
+    fn apply_audio(&mut self, index: usize, store: &mut Store, open: &Opener, now: f64) {
+        let Some(audio) = self.playback.audios.get(index) else { return };
+        store.set_audio(self.request.id, details::SavedAudio::of(audio));
+        let next = details::with_audio_index(&self.playback.url, index);
+        if next != self.playback.url {
+            self.log.push(format!("voice {} by address", index + 1));
+            self.reload(next, open, store, now);
+        } else if let Some(s) = &mut self.stream {
+            self.log.push(format!("voice {} by the media server ({} tracks)", index + 1, self.tracks));
+            s.select_audio(index.min(self.tracks.max(1) - 1));
+        }
+        self.playback.audio = index;
+    }
+
+    fn apply_subtitle(&mut self, index: Option<usize>, store: &mut Store) {
+        self.playback.subtitle = index;
+        self.cues.clear();
+        let choice = match index.and_then(|i| self.playback.subtitles.get(i)) {
+            Some(s) => SubtitleChoice::Lang { lang: s.lang.clone(), forced: s.forced },
+            None => SubtitleChoice::Off,
+        };
+        if self.trailer.is_none() {
+            store.set_subtitles(self.request.id, choice);
+        }
+        match index {
+            Some(i) => self.load_cues(i),
+            None => {
+                self.cues_for = None;
+                self.cues_loading = false;
+            }
+        }
+    }
+
+    fn load_cues(&mut self, index: usize) {
+        let Some(sub) = self.playback.subtitles.get(index) else { return };
+        let url = sub.url.clone();
+        self.cues_for = Some(url.clone());
+        self.cues_loading = true;
+        self.wanted.push((Call::Subtitles(url.clone()), Ticket::Subtitles { url }));
+    }
+
+    fn select_quality(&mut self, quality: &str, open: &Opener, store: &mut Store, now: f64) {
+        self.panel = Panel::None;
+        store.set_quality(self.request.id, quality);
+        if self.playback.quality.as_deref() == Some(quality) {
+            return;
+        }
+        let Some(url) =
+            details::stream_url(&self.playback.files, Some(quality), self.playback.streaming_type.as_deref(), true)
+        else {
+            return;
+        };
+        let url = details::with_audio_index(&url, self.playback.audio);
+        self.playback.quality = Some(quality.to_owned());
+        self.log.push(format!("quality {quality}"));
+        self.reload(url, open, store, now);
+    }
+
+    /// The next episode card's way on, in its last 20 seconds: the episode
+    /// counts as seen to its end, as the web app marks it when it ends
+    /// (time = length), so KinoPub ticks it off.
+    fn finish_and_next(&mut self, store: &mut Store, now: f64) -> Outcome {
+        if self.started && !self.ended && self.duration > 0.0 {
+            self.ended = true;
+            self.mark(self.duration, store);
+        }
+        self.go_next(store, now)
+    }
+
+    fn go_next(&mut self, store: &mut Store, now: f64) -> Outcome {
+        match self.next {
+            Some((s, e)) => self.go_to(Some(s), e, store, now),
+            None => Outcome::None,
+        }
+    }
+
+    fn go_to(&mut self, season: Option<u32>, episode: u32, store: &mut Store, now: f64) -> Outcome {
+        let t = self.time(now);
+        if self.started && !self.ended {
+            self.mark(t, store);
+        }
+        Outcome::Episode { season, episode }
+    }
+
+    /// Leaving: the position goes to the server; the stream unloads.
+    pub fn close(&mut self, store: &mut Store, now: f64) {
+        if self.started {
+            let t = self.time(now);
+            self.mark(t, store);
+        }
+        self.release_stream();
+    }
+
+    /// The app went to the background: pause and save the position, as the
+    /// web player does when its page is hidden.
+    pub fn hidden(&mut self, store: &mut Store, now: f64) {
+        if self.playing
+            && let Some(s) = &mut self.stream
+        {
+            s.pause();
+            self.playing = false;
+            self.position = self.time(now);
+            self.paused_since = Some(now);
+        }
+        if self.started {
+            let t = self.time(now);
+            self.mark(t, store);
+        }
+    }
+
+    /// Whether the pause screen shows (proposal 5).
+    pub fn pause_screen(&self, now: f64) -> bool {
+        self.phase == Phase::Playing
+            && !self.pause_screen_dismissed
+            && self.panel == Panel::None
+            && self.paused_since.is_some_and(|at| now - at >= PAUSE_SCREEN_AFTER)
+    }
+
+    fn panel_toggle(&mut self, panel: Panel, now: f64) {
+        self.flush_pending();
+        self.show_controls(now);
+        let available = match panel {
+            Panel::Audio => !self.playback.audios.is_empty(),
+            Panel::Subtitles => !self.playback.subtitles.is_empty(),
+            Panel::Quality => self.playback.qualities.len() > 1,
+            Panel::Episodes => !self.list.is_empty(),
+            Panel::None => true,
+        };
+        if !available {
+            return;
+        }
+        if self.panel == panel {
+            self.panel = Panel::None;
+            return;
+        }
+        self.panel = panel;
+        match panel {
+            Panel::Quality => {
+                let current = self.playback.quality.as_deref();
+                self.quality_focus = self.playback.qualities.iter().position(|q| Some(*q) == current).unwrap_or(0);
+            }
+            Panel::Subtitles => self.subtitle_cursor = self.playback.subtitle.map_or(-1, |i| i as i32),
+            Panel::Episodes => {
+                let (s, e) = (self.playback.season.unwrap_or(0), self.playback.video);
+                self.episodes_focus = self.list_position(s, e);
+            }
+            _ => {}
+        }
+    }
+
+    /// Pending debounced choices apply at once (closing the panel).
+    fn flush_pending(&mut self) {
+        if let Some((i, _)) = self.pending_audio {
+            self.pending_audio = Some((i, f64::NEG_INFINITY));
+        }
+        if let Some((i, _)) = self.pending_subtitle {
+            self.pending_subtitle = Some((i, f64::NEG_INFINITY));
+        }
+    }
+
+    /// A key went up: a held seek jumps (proposal 6).
+    pub fn release(&mut self, b: Button, store: &mut Store, now: f64) {
+        if let Some(h) = self.hold
+            && h.button == b
+        {
+            self.hold = None;
+            self.seek_to(h.target, now);
+            self.show_controls(now);
+            self.mark(h.target, store);
+        }
+    }
+
+    /// A remote button.
+    pub fn press(&mut self, b: Button, repeat: bool, store: &mut Store, open: &Opener, now: f64) -> Outcome {
+        // A held arrow repeats: the hold grows its step instead.
+        if repeat && self.hold.is_some_and(|h| h.button == b) {
+            return Outcome::None;
+        }
+        if repeat && matches!(b, Button::Ok | Button::Back) {
+            return Outcome::None;
+        }
+        if b == Button::Stop {
+            self.close(store, now);
+            return Outcome::Close;
+        }
+        match &self.phase {
+            Phase::Preparing => return if b == Button::Back { Outcome::Close } else { Outcome::None },
+            Phase::Failed(problem) => return self.press_failed(*problem, b, open, store, now),
+            Phase::Loading | Phase::Playing => {}
+        }
+        // The pause screen goes with the first key; OK and Play also play.
+        if self.pause_screen(now) {
+            self.pause_screen_dismissed = true;
+            self.show_controls(now);
+            if matches!(b, Button::Ok | Button::Play) {
+                self.toggle_pause(now);
+            }
+            return Outcome::None;
+        }
+        if b == Button::Info {
+            self.info = !self.info;
+            return Outcome::None;
+        }
+        if !(b == Button::Down && self.panel == Panel::None) {
+            self.show_controls(now);
+        }
+        match b {
+            Button::Play => {
+                if !self.playing {
+                    self.toggle_pause(now);
+                }
+                return Outcome::None;
+            }
+            Button::Pause => {
+                if self.playing {
+                    self.toggle_pause(now);
+                }
+                return Outcome::None;
+            }
+            Button::ChannelUp => {
+                return match self.next {
+                    Some((s, e)) => self.go_to(Some(s), e, store, now),
+                    None => Outcome::None,
+                };
+            }
+            Button::ChannelDown => {
+                return match self.previous {
+                    Some((s, e)) => self.go_to(Some(s), e, store, now),
+                    None => Outcome::None,
+                };
+            }
+            _ => {}
+        }
+        // The resume prompt (proposal 7) takes left, right and OK.
+        if let Some((at, focus)) = self.resume_prompt {
+            match b {
+                Button::Left | Button::Right => {
+                    self.resume_prompt = Some((at, 1 - focus));
+                    return Outcome::None;
+                }
+                Button::Ok => {
+                    self.resume_prompt = None;
+                    if focus == 1 {
+                        self.seek_to(0.0, now);
+                        self.log.push("from the start".into());
+                    }
+                    return Outcome::None;
+                }
+                Button::Back => {
+                    self.resume_prompt = None;
+                    return Outcome::None;
+                }
+                _ => self.resume_prompt = None,
+            }
+        }
+        // The next episode card (proposal 8).
+        if let Some((at, focus)) = self.next_card
+            && self.panel == Panel::None
+        {
+            match b {
+                Button::Left | Button::Right => {
+                    self.next_card = Some((at, 1 - focus));
+                    return Outcome::None;
+                }
+                Button::Ok if focus == 0 => {
+                    self.next_card = None;
+                    return self.finish_and_next(store, now);
+                }
+                Button::Ok | Button::Back => {
+                    self.next_card = None;
+                    return Outcome::None;
+                }
+                _ => {}
+            }
+        }
+        if self.panel != Panel::None {
+            return self.press_panel(b, store, open, now);
+        }
+        if let Some(focus) = self.primary {
+            let mut controls: Vec<Primary> = Vec::new();
+            if self.previous.is_some() {
+                controls.push(Primary::Previous);
+            }
+            controls.push(Primary::Play);
+            if self.next.is_some() {
+                controls.push(Primary::Next);
+            }
+            let i = controls.iter().position(|c| *c == focus).unwrap_or(0);
+            match b {
+                Button::Left => {
+                    self.primary = Some(controls[i.saturating_sub(1)]);
+                    return Outcome::None;
+                }
+                Button::Right => {
+                    self.primary = Some(controls[(i + 1).min(controls.len() - 1)]);
+                    return Outcome::None;
+                }
+                Button::Ok => {
+                    return match focus {
+                        Primary::Previous => {
+                            self.previous.map_or(Outcome::None, |(s, e)| self.go_to(Some(s), e, store, now))
+                        }
+                        Primary::Next => self.go_next(store, now),
+                        Primary::Play => {
+                            self.toggle_pause(now);
+                            Outcome::None
+                        }
+                    };
+                }
+                Button::Up => {
+                    self.primary = None;
+                    return Outcome::None;
+                }
+                Button::Down => {
+                    self.primary = None;
+                    self.controls = false;
+                    return Outcome::None;
+                }
+                _ => {}
+            }
+        }
+        match b {
+            Button::Ok => self.toggle_pause(now),
+            Button::Left | Button::Right | Button::Rewind | Button::Forward => {
+                let forward = matches!(b, Button::Right | Button::Forward);
+                if self.started && self.hold.is_none() {
+                    let max = if self.duration > 0.0 { self.duration } else { f64::MAX };
+                    let target = (self.time(now) + if forward { 10.0 } else { -10.0 }).clamp(0.0, max);
+                    self.hold = Some(Hold { button: b, forward, since: now, next_step: now + HOLD_DELAY, target });
+                }
+            }
+            Button::Up => {}
+            Button::Down => {
+                if self.controls && (self.previous.is_some() || self.next.is_some()) {
+                    self.primary = Some(Primary::Play);
+                    self.show_controls(now);
+                } else {
+                    self.controls = false;
+                }
+            }
+            Button::Back => {
+                self.close(store, now);
+                return Outcome::Close;
+            }
+            Button::Red => self.panel_toggle(Panel::Quality, now),
+            Button::Green => self.panel_toggle(Panel::Audio, now),
+            Button::Yellow => self.panel_toggle(Panel::Subtitles, now),
+            Button::Blue => self.panel_toggle(Panel::Episodes, now),
+            _ => {}
+        }
+        Outcome::None
+    }
+
+    fn press_failed(&mut self, problem: Problem, b: Button, open: &Opener, store: &mut Store, now: f64) -> Outcome {
+        let actions = self.error_actions(problem);
+        match b {
+            Button::Left => self.error_focus = self.error_focus.saturating_sub(1),
+            Button::Right => self.error_focus = (self.error_focus + 1).min(actions.len() - 1),
+            Button::Ok => match actions[self.error_focus.min(actions.len() - 1)] {
+                ErrorAction::Retry => {
+                    if self.playback.url.is_empty() {
+                        return Outcome::Close;
+                    }
+                    self.log.push("retry".into());
+                    self.phase = Phase::Loading;
+                    self.started = false;
+                    let url = self.playback.url.clone();
+                    self.playback.start = self.position as u32;
+                    self.playback.url = url;
+                    self.open_stream(open, now);
+                }
+                ErrorAction::Quality => {
+                    self.phase = Phase::Loading;
+                    self.playback.start = self.position as u32;
+                    self.open_stream(open, now);
+                    self.panel_toggle(Panel::Quality, now);
+                }
+                ErrorAction::Back => return Outcome::Close,
+            },
+            Button::Back | Button::Stop => {
+                self.close(store, now);
+                return Outcome::Close;
+            }
+            _ => {}
+        }
+        Outcome::None
+    }
+
+    /// What the error box offers (proposal 15).
+    pub fn error_actions(&self, problem: Problem) -> Vec<ErrorAction> {
+        let mut a = Vec::new();
+        if problem != Problem::NoStream && !self.playback.url.is_empty() {
+            a.push(ErrorAction::Retry);
+        }
+        if problem == Problem::Unplayable && self.playback.qualities.len() > 1 {
+            a.push(ErrorAction::Quality);
+        }
+        a.push(ErrorAction::Back);
+        a
+    }
+
+    fn press_panel(&mut self, b: Button, store: &mut Store, open: &Opener, now: f64) -> Outcome {
+        match self.panel {
+            Panel::Quality => {
+                let n = self.playback.qualities.len();
+                match b {
+                    Button::Up => self.quality_focus = self.quality_focus.saturating_sub(1),
+                    Button::Down => self.quality_focus = (self.quality_focus + 1).min(n.saturating_sub(1)),
+                    Button::Ok => {
+                        if let Some(q) = self.playback.qualities.get(self.quality_focus).copied() {
+                            self.select_quality(q, open, store, now);
+                        }
+                    }
+                    Button::Back | Button::Red => self.panel = Panel::None,
+                    Button::Green => self.panel_toggle(Panel::Audio, now),
+                    Button::Yellow => self.panel_toggle(Panel::Subtitles, now),
+                    Button::Blue => self.panel_toggle(Panel::Episodes, now),
+                    _ => {}
+                }
+            }
+            Panel::Episodes => {
+                let (s, e) = self.episodes_focus;
+                let seasons = self.list.len();
+                let entries = self.list.get(s).map_or(0, |l| l.entries.len());
+                match b {
+                    Button::Up => self.episodes_focus.1 = e.saturating_sub(1),
+                    Button::Down => self.episodes_focus.1 = (e + 1).min(entries.saturating_sub(1)),
+                    Button::Left if s > 0 => {
+                        let n = self.list[s - 1].entries.len();
+                        self.episodes_focus = (s - 1, e.min(n.saturating_sub(1)));
+                    }
+                    Button::Right if s + 1 < seasons => {
+                        let n = self.list[s + 1].entries.len();
+                        self.episodes_focus = (s + 1, e.min(n.saturating_sub(1)));
+                    }
+                    Button::Ok => {
+                        let Some(season) = self.list.get(s) else { return Outcome::None };
+                        let Some(entry) = season.entries.get(e) else { return Outcome::None };
+                        let target_season = (season.number > 0).then_some(season.number);
+                        let current = (self.playback.season, self.playback.video);
+                        if (target_season, entry.number) == current {
+                            self.panel = Panel::None;
+                            return Outcome::None;
+                        }
+                        return self.go_to(target_season, entry.number, store, now);
+                    }
+                    Button::Back | Button::Blue => self.panel = Panel::None,
+                    Button::Red => self.panel_toggle(Panel::Quality, now),
+                    Button::Green => self.panel_toggle(Panel::Audio, now),
+                    Button::Yellow => self.panel_toggle(Panel::Subtitles, now),
+                    _ => {}
+                }
+            }
+            Panel::Audio => {
+                let n = self.playback.audios.len();
+                let current = self.pending_audio.map_or(self.playback.audio, |(i, _)| i);
+                match b {
+                    Button::Up if current > 0 => self.pending_audio = Some((current - 1, now)),
+                    Button::Down if current + 1 < n => self.pending_audio = Some((current + 1, now)),
+                    Button::Ok | Button::Back | Button::Green => {
+                        self.flush_pending();
+                        self.panel = Panel::None;
+                    }
+                    Button::Red => self.panel_toggle(Panel::Quality, now),
+                    Button::Yellow => self.panel_toggle(Panel::Subtitles, now),
+                    Button::Blue => self.panel_toggle(Panel::Episodes, now),
+                    _ => {}
+                }
+            }
+            Panel::Subtitles => {
+                let n = self.playback.subtitles.len() as i32;
+                let cursor = self.subtitle_cursor;
+                match b {
+                    Button::Up if cursor > -1 => self.move_subtitle_cursor(cursor - 1, now),
+                    Button::Down if cursor < n + 1 => self.move_subtitle_cursor(cursor + 1, now),
+                    Button::Ok | Button::Left | Button::Right if cursor >= n => {
+                        let back = b == Button::Left;
+                        if cursor == n {
+                            let size = self.subtitle_size as i32 + if back { -1 } else { 1 };
+                            self.subtitle_size = size.rem_euclid(crate::store::SUBTITLE_SIZES as i32) as usize;
+                        } else {
+                            self.subtitle_background = !self.subtitle_background;
+                        }
+                        store.set_subtitle_style(self.subtitle_size, self.subtitle_background);
+                    }
+                    Button::Ok | Button::Back | Button::Yellow => {
+                        self.flush_pending();
+                        self.panel = Panel::None;
+                    }
+                    Button::Red => self.panel_toggle(Panel::Quality, now),
+                    Button::Green => self.panel_toggle(Panel::Audio, now),
+                    Button::Blue => self.panel_toggle(Panel::Episodes, now),
+                    _ => {}
+                }
+            }
+            Panel::None => {}
+        }
+        Outcome::None
+    }
+
+    fn move_subtitle_cursor(&mut self, cursor: i32, now: f64) {
+        let n = self.playback.subtitles.len() as i32;
+        self.subtitle_cursor = cursor;
+        if cursor < n {
+            let index = (cursor >= 0).then_some(cursor as usize);
+            self.pending_subtitle = Some((index, now));
+        } else {
+            // Passing the tracks on the way to the size and background
+            // lines does not choose the last of them.
+            self.pending_subtitle = None;
+        }
+    }
+
+    /// The subtitle chosen now (with a choice still waiting to apply).
+    pub fn shown_subtitle(&self) -> Option<usize> {
+        self.pending_subtitle.map_or(self.playback.subtitle, |(i, _)| i)
+    }
+
+    pub fn shown_audio(&self) -> usize {
+        self.pending_audio.map_or(self.playback.audio, |(i, _)| i)
+    }
+
+    /// The pointer pressed on the progress bar at a share of its length.
+    pub fn seek_share(&mut self, share: f64, store: &mut Store, now: f64) {
+        if self.duration > 0.0 && self.started {
+            let t = share.clamp(0.0, 1.0) * self.duration;
+            self.seek_to(t, now);
+            self.mark(t, store);
+            self.show_controls(now);
+        }
+    }
+
+    /// The pointer moved: the controls show.
+    pub fn pointer_moved(&mut self, now: f64) {
+        if self.phase == Phase::Playing {
+            self.show_controls(now);
+        }
+    }
+
+    /// For the test channel: the state without titles or addresses.
+    #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
+    pub fn state_json(&self, now: f64) -> String {
+        let phase = match &self.phase {
+            Phase::Preparing => "preparing".to_owned(),
+            Phase::Loading => "loading".to_owned(),
+            Phase::Playing if self.ended => "ended".to_owned(),
+            Phase::Playing if self.playing => "playing".to_owned(),
+            Phase::Playing => "paused".to_owned(),
+            Phase::Failed(p) => format!("failed-{p:?}").to_lowercase(),
+        };
+        let panel = format!("{:?}", self.panel).to_lowercase();
+        let opt = |v: Option<usize>| v.map_or("null".to_owned(), |v| v.to_string());
+        format!(
+            "{{\"phase\":\"{phase}\",\"position\":{:.1},\"duration\":{:.1},\"buffered\":{:.1},\"buffering\":{},\"controls\":{},\"panel\":\"{panel}\",\
+             \"stream\":\"{}\",\"qualities\":{},\"quality\":{},\"audios\":{},\"audio\":{},\"tracks\":{},\"subtitles\":{},\"subtitle\":{},\"cues\":{},\
+             \"series\":{},\"season\":{},\"video\":{},\"has_previous\":{},\"has_next\":{},\"resume_prompt\":{},\"next_card\":{},\"pause_screen\":{},\
+             \"hold\":{},\"info\":{},\"start\":{},\"marks_waiting\":{},\"video_width\":{},\"video_height\":{},\"trailer\":{},\"windowed\":{}}}",
+            self.time(now),
+            self.duration,
+            self.buffered,
+            self.buffering,
+            self.controls,
+            stream_kind(&self.playback.url),
+            self.playback.qualities.len(),
+            self.playback.quality.as_ref().map_or("null".to_owned(), |q| format!("\"{q}\"")),
+            self.playback.audios.len(),
+            self.shown_audio(),
+            self.tracks,
+            self.playback.subtitles.len(),
+            opt(self.shown_subtitle()),
+            self.cues.len(),
+            self.is_series(),
+            self.playback.season.map_or("null".to_owned(), |s| s.to_string()),
+            self.playback.video,
+            self.previous.is_some(),
+            self.next.is_some(),
+            self.resume_prompt.is_some(),
+            self.next_card
+                .map_or("null".to_owned(), |(at, _)| format!("{:.1}", (NEXT_COUNTDOWN - (now - at)).max(0.0))),
+            self.pause_screen(now),
+            self.hold.map_or("null".to_owned(), |h| format!("{:.1}", h.target)),
+            self.info,
+            self.playback.start,
+            self.mark_inflight as u8 + self.mark_pending.is_some() as u8,
+            self.video_info.as_ref().map_or(0, |v| v.width),
+            self.video_info.as_ref().map_or(0, |v| v.height),
+            self.trailer.is_some(),
+            self.window.is_some()
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorAction {
+    Retry,
+    Quality,
+    Back,
+}
+
+fn entry(v: &Video) -> ListEntry {
+    ListEntry {
+        number: v.number,
+        title: v.title.clone(),
+        duration: v.duration,
+        watched: v.finished(),
+        time: v.progress_time().unwrap_or(0.0),
+    }
+}
+
+/// The kind of a stream address for the journal: "hls (classic, voice by
+/// address)", "hls", "http".
+pub fn stream_kind(url: &str) -> &'static str {
+    let path = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
+    if url.is_empty() {
+        "none"
+    } else if details::audio_by_address(url) {
+        "classic hls"
+    } else if path.ends_with(".m3u8") {
+        "hls"
+    } else {
+        "file"
+    }
+}
+
+/// The subtitle cue lines to show now.
+pub fn cue_lines(p: &Player, now: f64) -> Vec<&str> {
+    let shift = p.playback.subtitle.and_then(|i| p.playback.subtitles.get(i)).map_or(0.0, |s| s.shift);
+    subtitles::active(&p.cues, p.time(now), shift)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// A stream that says it plays and then stays quiet: the tests set the
+    /// position themselves.
+    struct Quiet {
+        events: Vec<Event>,
+        duration: i64,
+    }
+
+    impl Stream for Quiet {
+        fn play(&mut self) {
+            self.events.push(Event::Playing);
+            self.events.push(Event::Duration(self.duration));
+        }
+        fn pause(&mut self) {
+            self.events.push(Event::Paused);
+        }
+        fn seek(&mut self, _ms: i64) {}
+        fn select_audio(&mut self, _index: usize) {}
+        fn poll(&mut self) -> Vec<Event> {
+            std::mem::take(&mut self.events)
+        }
+        fn unload(&mut self) {}
+        fn released(&mut self) -> bool {
+            true
+        }
+    }
+
+    fn opener() -> Box<Opener> {
+        Box::new(|uri: &str, _w: &str| {
+            let duration = uri.rsplit_once('#').and_then(|(_, s)| s.parse::<i64>().ok()).unwrap_or(2400) * 1000;
+            Ok(Box::new(Quiet { events: Vec::new(), duration }) as Box<dyn Stream>)
+        })
+    }
+
+    fn ready(json: &str, request: PlayRequest, store: &mut Store) -> Player {
+        let mut p = Player::new(request, 0.0, store);
+        let d = details::parse_details(json.as_bytes()).unwrap();
+        let id = d.item.id;
+        p.answer(&Ticket::Details { id }, &Ok(Arc::new(Data::Details(Box::new(d)))), store);
+        p
+    }
+
+    fn finish_preparing(p: &mut Player, store: &mut Store, links: details::MediaLinks, progress: Option<Watching>) {
+        let mid = p.media_id().unwrap().to_owned();
+        p.answer(&Ticket::MediaLinks { media_id: mid }, &Ok(Arc::new(Data::MediaLinks(links))), store);
+        p.answer(&Ticket::Progress { id: p.request.id }, &Ok(Arc::new(Data::Progress(progress))), store);
+        let device = details::Device::default();
+        p.answer(&Ticket::Device, &Ok(Arc::new(Data::Device(device))), store);
+    }
+
+    fn series_request() -> PlayRequest {
+        PlayRequest { id: 77, season: Some(1), episode: Some(2), quality: None, video: None }
+    }
+
+    /// Episode 1 was watched to the end: it starts from 0, with no prompt.
+    fn fresh_request() -> PlayRequest {
+        PlayRequest { episode: Some(1), ..series_request() }
+    }
+
+    #[test]
+    fn prepares_a_series_episode_like_the_web_app() {
+        let mut store = Store::open(None);
+        store.set_position(77, 900, Some(2), Some(1));
+        let mut p = ready(details::tests::SERIES, series_request(), &mut store);
+        assert_eq!(p.phase, Phase::Preparing);
+        assert_eq!((p.previous, p.next), (Some((1, 1)), Some((2, 1))));
+        assert_eq!(p.episode_line, Some((1, 2, "B".into())));
+        let links = details::MediaLinks {
+            files: vec![File {
+                quality: "720p".into(),
+                hls: "https://c/master-v1a1.m3u8".into(),
+                ..Default::default()
+            }],
+            subtitles: vec![Subtitle { lang: "eng".into(), url: "https://s/e.srt".into(), ..Default::default() }],
+        };
+        finish_preparing(&mut p, &mut store, links, Some(Watching { status: Some(0), time: Some(600.0) }));
+        // The later of the server's 600 s and the app's own 900 s.
+        assert_eq!(p.phase, Phase::Loading);
+        assert_eq!(p.playback.start, 900);
+        assert_eq!(p.playback.url, "https://c/master-v1a1.m3u8");
+        assert_eq!(p.playback.subtitles.len(), 1);
+        assert!(p.wants_window());
+        let open = opener();
+        p.attach("w", &open, 0.0);
+        // The prompt comes with the picture, however long it was prepared.
+        assert!(p.resume_prompt.is_none());
+        p.update(&mut store, &open, 0.1);
+        assert_eq!(p.phase, Phase::Playing);
+        assert!(p.playing);
+        assert!(p.resume_prompt.is_some());
+        // OK on "From the start" (proposal 7).
+        p.press(Button::Right, false, &mut store, &open, 0.2);
+        p.press(Button::Ok, false, &mut store, &open, 0.3);
+        assert!(p.resume_prompt.is_none());
+        assert!(p.time(0.3) < 1.0);
+    }
+
+    #[test]
+    fn progress_goes_out_every_10_s_one_request_at_a_time() {
+        let mut store = Store::open(None);
+        let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
+        finish_preparing(
+            &mut p,
+            &mut store,
+            details::MediaLinks {
+                files: vec![File { quality: "720p".into(), hls4: "x.m3u8".into(), ..Default::default() }],
+                subtitles: vec![],
+            },
+            None,
+        );
+        let open = opener();
+        p.attach("w", &open, 0.0);
+        p.update(&mut store, &open, 0.0);
+        p.wanted.clear();
+        // Pretend 25 s passed.
+        p.position = 25.0;
+        p.position_at = 10.5;
+        p.update(&mut store, &open, 10.5);
+        let marks: Vec<&Call> =
+            p.wanted.iter().map(|(c, _)| c).filter(|c| matches!(c, Call::MarkTime { .. })).collect();
+        assert_eq!(marks, [&Call::MarkTime { id: 77, time: 25, video: Some(1), season: Some(1) }]);
+        // Another mark waits for the first answer, then the latest goes.
+        p.wanted.clear();
+        p.position = 40.0;
+        p.position_at = 21.0;
+        p.update(&mut store, &open, 21.0);
+        p.position = 41.0;
+        p.position_at = 21.1;
+        p.press(Button::Ok, false, &mut store, &open, 21.1);
+        p.update(&mut store, &open, 21.1);
+        assert!(p.wanted.is_empty(), "the first is under way");
+        p.answer(&Ticket::MarkTime, &Ok(Arc::new(Data::Done)), &mut store);
+        assert_eq!(p.wanted.len(), 1);
+        assert_eq!(store.position(77, Some(1), Some(1)), 41);
+    }
+
+    #[test]
+    fn held_seek_grows_and_jumps_on_release() {
+        let mut store = Store::open(None);
+        let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
+        finish_preparing(
+            &mut p,
+            &mut store,
+            details::MediaLinks {
+                files: vec![File { quality: "720p".into(), hls4: "x.m3u8#2500".into(), ..Default::default() }],
+                subtitles: vec![],
+            },
+            None,
+        );
+        let open = opener();
+        p.attach("w", &open, 0.0);
+        p.update(&mut store, &open, 0.0);
+        p.update(&mut store, &open, 0.0);
+        assert!(p.duration > 2000.0);
+        p.position = 100.0;
+        p.position_at = 0.0;
+        p.playing = false;
+        p.press(Button::Right, false, &mut store, &open, 0.0);
+        assert_eq!(p.hold.map(|h| h.target), Some(110.0));
+        // 0.4 s delay, then a step every 0.2 s: 10 s steps for 1.5 s, then 30 s.
+        let mut t = 0.0;
+        while t < 2.0 {
+            t += 0.05;
+            p.update(&mut store, &open, t);
+        }
+        let target = p.hold.unwrap().target;
+        assert!(target > 160.0 && target < 260.0, "{target}");
+        p.release(Button::Right, &mut store, t);
+        assert!(p.hold.is_none());
+        assert_eq!(p.position, target);
+        // A tap: 10 s back.
+        p.press(Button::Left, false, &mut store, &open, t);
+        p.release(Button::Left, &mut store, t);
+        assert_eq!(p.position, target - 10.0);
+    }
+
+    #[test]
+    fn the_end_goes_to_the_next_episode() {
+        let mut store = Store::open(None);
+        let mut p = ready(details::tests::SERIES, series_request(), &mut store);
+        p.resume_prompt = None;
+        finish_preparing(
+            &mut p,
+            &mut store,
+            details::MediaLinks {
+                files: vec![File { quality: "720p".into(), hls4: "x.m3u8#100".into(), ..Default::default() }],
+                subtitles: vec![],
+            },
+            None,
+        );
+        let open = opener();
+        p.attach("w", &open, 0.0);
+        p.update(&mut store, &open, 0.0);
+        p.update(&mut store, &open, 0.0);
+        p.resume_prompt = None;
+        // The countdown card 20 s before the end (proposal 8).
+        p.position = 85.0;
+        p.position_at = 1.0;
+        p.update(&mut store, &open, 1.0);
+        assert!(p.next_card.is_some());
+        // "Watch now": the episode counts as seen to its end.
+        assert_eq!(
+            p.press(Button::Ok, false, &mut store, &open, 2.0),
+            Outcome::Episode { season: Some(2), episode: 1 }
+        );
+        let end = p.duration as u32;
+        assert!(end > 85 && p.wanted.iter().any(|(c, _)| matches!(c, Call::MarkTime { time, .. } if *time == end)));
+        // CH+ also plays the next one, CH− the previous (proposal 11).
+        assert_eq!(
+            p.press(Button::ChannelDown, false, &mut store, &open, 3.0),
+            Outcome::Episode { season: Some(1), episode: 1 }
+        );
+        // Cancel, then the end itself.
+        p.next_card = Some((3.0, 1));
+        assert_eq!(p.press(Button::Ok, false, &mut store, &open, 3.0), Outcome::None);
+        p.event(Event::Ended, &mut store, 4.0);
+        assert!(p.ended);
+        let mut q = ready(details::tests::SERIES, series_request(), &mut store);
+        q.next = Some((2, 1));
+        assert_eq!(q.event(Event::Ended, &mut store, 1.0), Some(Outcome::Episode { season: Some(2), episode: 1 }));
+    }
+
+    #[test]
+    fn panels_choose_quality_voice_and_subtitles() {
+        let mut store = Store::open(None);
+        let mut p = ready(details::tests::SERIES, PlayRequest { episode: Some(1), ..series_request() }, &mut store);
+        let links = details::MediaLinks {
+            files: vec![
+                File { quality: "1080p".into(), hls: "https://c/1080/master-v1a1.m3u8".into(), ..Default::default() },
+                File { quality: "720p".into(), hls: "https://c/720/master-v1a1.m3u8".into(), ..Default::default() },
+            ],
+            subtitles: vec![
+                Subtitle { lang: "eng".into(), url: "https://s/e.srt".into(), ..Default::default() },
+                Subtitle { lang: "rus".into(), url: "https://s/r.srt".into(), ..Default::default() },
+            ],
+        };
+        finish_preparing(&mut p, &mut store, links, None);
+        let open = opener();
+        p.attach("w", &open, 0.0);
+        p.update(&mut store, &open, 0.0);
+        // Red: quality list; Down, OK: 720p from the same place.
+        p.press(Button::Red, false, &mut store, &open, 1.0);
+        assert_eq!((p.panel, p.quality_focus), (Panel::Quality, 0));
+        p.press(Button::Down, false, &mut store, &open, 1.1);
+        p.press(Button::Ok, false, &mut store, &open, 1.2);
+        assert_eq!(p.panel, Panel::None);
+        assert_eq!(p.playback.url, "https://c/720/master-v1a1.m3u8");
+        assert_eq!(store.quality(77), Some("720p"), "remembered (proposal 9)");
+        // Green: voice 2 by address, after the pause.
+        p.update(&mut store, &open, 1.3);
+        p.press(Button::Green, false, &mut store, &open, 2.0);
+        p.press(Button::Down, false, &mut store, &open, 2.0);
+        p.update(&mut store, &open, 2.2);
+        assert_eq!(p.playback.audio, 0, "not yet");
+        p.update(&mut store, &open, 2.6);
+        assert_eq!(p.playback.url, "https://c/720/master-v1a2.m3u8");
+        assert_eq!(store.audio(77).map(|a| a.id), Some(10));
+        // Yellow: Russian first in the list, then English; OK closes.
+        p.press(Button::Yellow, false, &mut store, &open, 3.0);
+        p.press(Button::Down, false, &mut store, &open, 3.0);
+        p.press(Button::Ok, false, &mut store, &open, 3.1);
+        p.update(&mut store, &open, 3.2);
+        assert_eq!(p.playback.subtitle, Some(0));
+        assert_eq!(details::subtitle_name(&p.playback.subtitles[0]), "Русский");
+        assert!(p.wanted.iter().any(|(_, t)| *t == Ticket::Subtitles { url: "https://s/r.srt".into() }));
+        assert_eq!(store.subtitles(77), Some(&SubtitleChoice::Lang { lang: "rus".into(), forced: false }));
+        // The size and background lines (proposal 10): passing English on
+        // the way does not choose it.
+        p.press(Button::Yellow, false, &mut store, &open, 4.0);
+        p.press(Button::Down, false, &mut store, &open, 4.0);
+        p.press(Button::Down, false, &mut store, &open, 4.0);
+        p.press(Button::Right, false, &mut store, &open, 4.0);
+        assert_eq!(p.subtitle_size, 2);
+        p.press(Button::Down, false, &mut store, &open, 4.0);
+        p.press(Button::Ok, false, &mut store, &open, 4.0);
+        assert!(!p.subtitle_background);
+        p.update(&mut store, &open, 5.0);
+        assert_eq!(p.playback.subtitle, Some(0), "the track stays");
+        // The next playback remembers the subtitles (proposal 9).
+        let mut q = ready(details::tests::SERIES, PlayRequest { episode: Some(1), ..series_request() }, &mut store);
+        finish_preparing(
+            &mut q,
+            &mut store,
+            details::MediaLinks {
+                files: vec![File {
+                    quality: "720p".into(),
+                    hls: "https://c/720/master-v1a1.m3u8".into(),
+                    ..Default::default()
+                }],
+                subtitles: vec![
+                    Subtitle { lang: "eng".into(), url: "u1".into(), ..Default::default() },
+                    Subtitle { lang: "rus".into(), url: "u2".into(), ..Default::default() },
+                ],
+            },
+            None,
+        );
+        assert_eq!(q.playback.subtitle, Some(0));
+        assert_eq!(q.playback.url, "https://c/720/master-v1a2.m3u8", "the voice too");
+        assert_eq!((q.subtitle_size, q.subtitle_background), (2, false));
+    }
+
+    #[test]
+    fn errors_offer_what_can_be_done() {
+        let mut store = Store::open(None);
+        let mut p = ready(details::tests::SERIES, series_request(), &mut store);
+        finish_preparing(
+            &mut p,
+            &mut store,
+            details::MediaLinks {
+                files: vec![
+                    File { quality: "1080p".into(), hls4: "a.m3u8".into(), ..Default::default() },
+                    File { quality: "720p".into(), hls4: "b.m3u8".into(), ..Default::default() },
+                ],
+                subtitles: vec![],
+            },
+            None,
+        );
+        let open = opener();
+        p.attach("w", &open, 0.0);
+        p.update(&mut store, &open, 0.0);
+        p.event(Event::Error("100: Playing error at https://cdn/x".into()), &mut store, 1.0);
+        assert_eq!(p.phase, Phase::Failed(Problem::Unplayable));
+        assert!(p.log.iter().all(|l| !l.contains("://")), "{:?}", p.log);
+        assert_eq!(p.error_actions(Problem::Unplayable), [ErrorAction::Retry, ErrorAction::Quality, ErrorAction::Back]);
+        p.press(Button::Ok, false, &mut store, &open, 2.0);
+        assert_eq!(p.phase, Phase::Loading);
+        // No stream at all: only Back.
+        let mut q = ready(details::tests::SERIES, series_request(), &mut store);
+        finish_preparing(&mut q, &mut store, details::MediaLinks::default(), None);
+        assert_eq!(q.phase, Phase::Failed(Problem::NoStream));
+        assert_eq!(q.press(Button::Ok, false, &mut store, &open, 1.0), Outcome::Close);
+    }
+
+    #[test]
+    fn a_trailer_plays_its_address_without_progress() {
+        let store_dir = None;
+        let mut store = Store::open(store_dir);
+        let mut p = Player::trailer("https://t/x.mp4".into(), "T".into(), 0.0, &store);
+        assert!(p.wanted.is_empty());
+        let open = opener();
+        p.attach("w", &open, 0.0);
+        p.update(&mut store, &open, 0.0);
+        assert_eq!(p.phase, Phase::Playing);
+        p.press(Button::Back, false, &mut store, &open, 1.0);
+        assert!(p.wanted.is_empty(), "no marktime for a trailer");
+        assert_eq!(stream_kind("https://t/x.mp4"), "file");
+    }
+}

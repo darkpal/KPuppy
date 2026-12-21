@@ -74,6 +74,17 @@ pub enum Command {
     /// acts on what plays (`PLAY seek 120`, `PLAY pause`, `PLAY resume`,
     /// `PLAY audio 1`) or stops (`PLAY stop`).
     Play(PlayCommand),
+    /// The made-up KinoPub (src/fake.rs): `FAKE next` turns it on for the
+    /// next launch only, `FAKE off` takes that back, `FAKE state` tells
+    /// what it was sent.
+    Fake(FakeCommand),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FakeCommand {
+    Next,
+    Off,
+    State,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -131,6 +142,12 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
         "STATS" => Command::Stats,
         "TREE" => Command::Tree,
         "PLAYER" => Command::Player,
+        "FAKE" => match need("next, off or state")?.to_ascii_lowercase().as_str() {
+            "next" => Command::Fake(FakeCommand::Next),
+            "off" => Command::Fake(FakeCommand::Off),
+            "state" => Command::Fake(FakeCommand::State),
+            other => return Err(format!("FAKE {other}: next, off or state")),
+        },
         "PRESS" => {
             let name = need("a button")?;
             let button = Button::ALL

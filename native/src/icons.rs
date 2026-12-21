@@ -25,6 +25,16 @@ pub enum Icon {
     Imdb,
     Kinopoisk,
     ThumbUp,
+    // The card's and the player's symbols (▶ ▷ ▲ ★ ≡ + − ✓): the web
+    // app writes them as text, which Roboto has no glyphs for.
+    Play,
+    PlayOutline,
+    TriangleUp,
+    Star,
+    Lines,
+    Plus,
+    Minus,
+    Check,
 }
 
 /// One filled path; `None` colour: white, to be tinted when drawn.
@@ -158,6 +168,18 @@ impl Icon {
                     0xff6600,
                 )],
             ),
+            Icon::Play => (24.0, &[mono!("M8 5v14l11-7z")]),
+            // Outer triangle one way, the hole the other (non-zero winding).
+            Icon::PlayOutline => (24.0, &[mono!("M10 8.64 15.27 12 10 15.36V8.64M8 5v14l11-7L8 5z")]),
+            Icon::TriangleUp => (24.0, &[mono!("M12 5.5 20 18.5H4z")]),
+            Icon::Star => (
+                24.0,
+                &[mono!("M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z")],
+            ),
+            Icon::Lines => (24.0, &[mono!("M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z")]),
+            Icon::Plus => (24.0, &[mono!("M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z")]),
+            Icon::Minus => (24.0, &[mono!("M19 13H5v-2h14v2z")]),
+            Icon::Check => (24.0, &[mono!("M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z")]),
             Icon::ThumbUp => (
                 24.0,
                 &[colored!(
@@ -250,7 +272,7 @@ pub fn rasterize(icon: Icon, size: usize) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 18] = [
+    const ALL: [Icon; 26] = [
         Icon::Home,
         Icon::Search,
         Icon::History,
@@ -269,6 +291,14 @@ mod tests {
         Icon::Imdb,
         Icon::Kinopoisk,
         Icon::ThumbUp,
+        Icon::Play,
+        Icon::PlayOutline,
+        Icon::TriangleUp,
+        Icon::Star,
+        Icon::Lines,
+        Icon::Plus,
+        Icon::Minus,
+        Icon::Check,
     ];
 
     fn alpha(rgba: &[u8], size: usize, x: usize, y: usize) -> u8 {
@@ -284,7 +314,8 @@ mod tests {
             }
             let rgba = rasterize(icon, 36);
             let covered = rgba.chunks(4).filter(|p| p[3] > 128).count();
-            assert!(covered > 36 * 36 / 10 && covered < 36 * 36, "{icon:?}: {covered}");
+            // Thin symbols (−, +, ✓) cover a few per cent; the rest more.
+            assert!(covered > 36 * 36 / 40 && covered < 36 * 36, "{icon:?}: {covered}");
         }
     }
 

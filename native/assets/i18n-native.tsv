@@ -13,3 +13,24 @@ openLater	The title page comes in stage 4	Карточка фильма появ
 sectionLater	This section comes in stage {n}	Этот раздел появится на этапе {n}	Цей розділ з'явиться на етапі {n}	Dieser Bereich kommt in Phase {n}
 exitAgain	Press Back again to exit	Нажмите Back ещё раз, чтобы выйти	Натисніть Back ще раз, щоб вийти	Zum Beenden noch einmal Zurück drücken
 lostMarked	Marked: lost	Отметка «потерялся» поставлена	Позначку «загубився» поставлено	Markiert: verloren
+endsAt	ends at {time}	закончится в {time}	закінчиться о {time}	endet um {time}
+continueFrom	Continue from {time}	Продолжить с {time}	Продовжити з {time}	Fortsetzen ab {time}
+fromStart	From the start	С начала	З початку	Von vorn
+nextIn	Next episode in {n} s	Следующая серия через {n} с	Наступна серія через {n} с	Nächste Folge in {n} s
+watchNow	Watch now	Смотреть сейчас	Дивитися зараз	Jetzt ansehen
+cancel	Cancel	Отмена	Скасувати	Abbrechen
+back	Back	Назад	Назад	Zurück
+remaining	{time} left	Осталось {time}	Залишилося {time}	Noch {time}
+playFailed	Playback failed	Не удалось воспроизвести	Не вдалося відтворити	Wiedergabe fehlgeschlagen
+problemUnplayable	The TV could not play this stream	Телевизор не смог воспроизвести этот поток	Телевізор не зміг відтворити цей потік	Der Fernseher konnte diesen Stream nicht abspielen
+problemNoStream	KinoPub has no stream for this video	У KinoPub нет потока для этого видео	У KinoPub немає потоку для цього відео	KinoPub hat keinen Stream für dieses Video
+otherQuality	Choose another quality	Выбрать другое качество	Вибрати іншу якість	Andere Qualität wählen
+subtitlesOffHint	off	выкл.	вимк.	aus
+subtitleSize	Size	Размер	Розмір	Größe
+subtitleSmall	small	мелкий	дрібний	klein
+subtitleMedium	medium	средний	середній	mittel
+subtitleLarge	large	крупный	великий	groß
+subtitleBackground	Background	Подложка	Підкладка	Hintergrund
+streamInfo	Stream details	Сведения о потоке	Відомості про потік	Stream-Details
+bufferAhead	buffer {n} s	буфер {n} с	буфер {n} с	Puffer {n} s
+searchLater	Search comes in stage 5	Поиск появится на этапе 5	Пошук з'явиться на етапі 5	Die Suche kommt in Phase 5

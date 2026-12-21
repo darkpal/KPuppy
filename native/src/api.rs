@@ -12,9 +12,11 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::kinopub::{self, Country, DeviceCode, Genre, Item, Meta, Page, Poll, Query, User};
+use crate::details::{self, Device, Folder, MediaLinks, Watching};
+use crate::kinopub::{self, Country, DeviceCode, Genre, Item, Page, Poll, Query, User};
 use crate::net::{Request, Response, Transport, sanitize_path};
 use crate::session::{AuthError, Session};
+use crate::subtitles::{self, Cue};
 
 /// Who asked: answers are handed back with it.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,6 +43,52 @@ pub enum Ticket {
     },
     Genres,
     Countries,
+    /// A title's details: the card, its seasons, the player.
+    Details {
+        id: u64,
+    },
+    /// Files and subtitles of a video or episode.
+    MediaLinks {
+        media_id: String,
+    },
+    Similar {
+        id: u64,
+    },
+    /// The series in "I'm watching", to tell whether one is there.
+    WatchingSerials,
+    ToggleWatchlist {
+        id: u64,
+    },
+    Folders,
+    ItemFolders {
+        id: u64,
+    },
+    Bookmark {
+        item: u64,
+        folder: u64,
+        add: bool,
+    },
+    /// Where a video or episode stopped, before playing it.
+    Progress {
+        id: u64,
+    },
+    Device,
+    DeviceSettings,
+    MarkTime,
+    ToggleWatched {
+        id: u64,
+        season: Option<u32>,
+        video: Option<u32>,
+    },
+    Subtitles {
+        url: String,
+    },
+    /// A card's details fetched ahead, while the focus rests on it.
+    Preload {
+        id: u64,
+    },
+    /// The device's details, to give it the web app's settings once.
+    DeviceDefaults,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +111,44 @@ pub enum Call {
     Genres,
     Countries,
     User,
+    Details(u64),
+    MediaLinks(String),
+    Similar(u64),
+    WatchingSerials,
+    ToggleWatchlist(u64),
+    Folders,
+    ItemFolders(u64),
+    Bookmark {
+        item: u64,
+        folder: u64,
+        add: bool,
+    },
+    Progress {
+        id: u64,
+        video: Option<u32>,
+        season: Option<u32>,
+    },
+    Device,
+    /// New settings for the device (JSON), by its id.
+    DeviceSettings(u64, String),
+    MarkTime {
+        id: u64,
+        time: u32,
+        video: Option<u32>,
+        season: Option<u32>,
+    },
+    ToggleWatched {
+        id: u64,
+        video: Option<u32>,
+        season: Option<u32>,
+    },
+    /// A subtitle file, read into cues.
+    Subtitles(String),
+}
+
+/// The cache key of a title's details (the web app's `item:nolinks:<id>`).
+pub fn details_key(id: u64) -> String {
+    format!("item:nolinks:{id}")
 }
 
 impl Call {
@@ -74,10 +160,29 @@ impl Call {
                 Some(format!("items:{path}:{}:{page}:{perpage}", kind.unwrap_or("")))
             }
             Call::Watching => Some("watching_base_v2".into()),
-            Call::Meta(id) => Some(format!("item-meta:{id}")),
+            // The card fields come from the title's details: a card whose
+            // ratings were filled opens at once.
+            Call::Meta(id) => Some(details_key(*id)),
             Call::Genres => Some("genres".into()),
             Call::Countries => Some("countries".into()),
-            Call::DeviceCode | Call::Poll(_) | Call::Notify(_) | Call::User => None,
+            Call::Details(id) => Some(details_key(*id)),
+            Call::MediaLinks(mid) => Some(format!("media-links:{mid}")),
+            Call::Similar(id) => Some(format!("similar:{id}")),
+            Call::WatchingSerials => Some("watching_serials".into()),
+            Call::Folders => Some("bookmarks".into()),
+            Call::Device => Some("device:info".into()),
+            Call::Subtitles(url) => Some(format!("subtitles:{url}")),
+            Call::DeviceCode
+            | Call::Poll(_)
+            | Call::Notify(_)
+            | Call::User
+            | Call::ToggleWatchlist(_)
+            | Call::ItemFolders(_)
+            | Call::Bookmark { .. }
+            | Call::Progress { .. }
+            | Call::DeviceSettings(..)
+            | Call::MarkTime { .. }
+            | Call::ToggleWatched { .. } => None,
         }
     }
 
@@ -85,7 +190,7 @@ impl Call {
     fn priority(&self) -> u8 {
         match self {
             Call::Meta(_) => 2,
-            Call::Genres | Call::Countries | Call::Notify(_) => 1,
+            Call::Genres | Call::Countries | Call::Notify(_) | Call::Similar(_) | Call::DeviceSettings(..) => 1,
             _ => 0,
         }
     }
@@ -98,10 +203,16 @@ pub enum Data {
     Done,
     Page(Page),
     Items(Vec<Item>),
-    Meta(Meta),
     Genres(Vec<Genre>),
     Countries(Vec<Country>),
     User(User),
+    Details(Box<details::Details>),
+    MediaLinks(MediaLinks),
+    Folders(Vec<Folder>),
+    /// Where a video stopped; None when the server does not say.
+    Progress(Option<Watching>),
+    Device(Device),
+    Cues(Vec<Cue>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -257,12 +368,23 @@ impl Api {
     }
 
     /// Drops cached answers whose key contains `pattern` (all with ""), and
-    /// stops requests under way from caching theirs. For stage 4 on
-    /// (bookmarks and progress change what lists show).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// stops requests under way from caching theirs: bookmarks and progress
+    /// change what lists show.
     pub fn invalidate(&mut self, pattern: &str) {
         self.cache.retain(|k, _| !k.contains(pattern));
         self.inflight.retain(|k, _| !k.contains(pattern));
+    }
+
+    /// The same for one key exactly (`item:nolinks:7` and not
+    /// `item:nolinks:70`).
+    pub fn invalidate_key(&mut self, key: &str) {
+        self.cache.remove(key);
+        self.inflight.remove(key);
+    }
+
+    /// Whether an answer for `call` is cached and fresh.
+    pub fn cached(&self, call: &Call) -> bool {
+        call.key().and_then(|k| self.cache.get(&k)).is_some_and(|(at, _)| at.elapsed() < TTL)
     }
 
     /// Forgets queued requests nobody waits for any more.
@@ -441,9 +563,9 @@ fn run(call: &Call, transport: &dyn Transport, session: &Session, base: &str, lo
             }
             Data::Items(items)
         }
-        Call::Meta(id) => {
+        Call::Meta(id) | Call::Details(id) => {
             let r = ok(send(kinopub::item_request(base, *id), true, transport, session, base, log)?)?;
-            Data::Meta(kinopub::parse_meta(&r.body).map_err(bad)?)
+            Data::Details(Box::new(details::parse_details(&r.body).map_err(bad)?))
         }
         Call::Genres => {
             let r = ok(send(kinopub::genres_request(base), true, transport, session, base, log)?)?;
@@ -456,6 +578,64 @@ fn run(call: &Call, transport: &dyn Transport, session: &Session, base: &str, lo
         Call::User => {
             let r = ok(send(kinopub::user_request(base), true, transport, session, base, log)?)?;
             Data::User(kinopub::parse_user(&r.body).map_err(bad)?)
+        }
+        Call::MediaLinks(mid) => {
+            let r = ok(send(details::media_links_request(base, mid), true, transport, session, base, log)?)?;
+            Data::MediaLinks(details::parse_media_links(&r.body).map_err(bad)?)
+        }
+        Call::Similar(id) => {
+            let r = ok(send(details::similar_request(base, *id), true, transport, session, base, log)?)?;
+            Data::Items(details::parse_items(&r.body).map_err(bad)?)
+        }
+        Call::WatchingSerials => {
+            let r = ok(send(kinopub::watching_request(base, true), true, transport, session, base, log)?)?;
+            Data::Items(kinopub::parse_watching(&r.body))
+        }
+        Call::ToggleWatchlist(id) => {
+            ok(send(details::toggle_watchlist_request(base, *id), true, transport, session, base, log)?)?;
+            Data::Done
+        }
+        Call::Folders => {
+            let r = ok(send(details::folders_request(base), true, transport, session, base, log)?)?;
+            Data::Folders(details::parse_folders(&r.body).map_err(bad)?)
+        }
+        Call::ItemFolders(id) => {
+            let r = ok(send(details::item_folders_request(base, *id), true, transport, session, base, log)?)?;
+            Data::Folders(details::parse_folders(&r.body).map_err(bad)?)
+        }
+        Call::Bookmark { item, folder, add } => {
+            ok(send(details::bookmark_request(base, *item, *folder, *add), true, transport, session, base, log)?)?;
+            Data::Done
+        }
+        Call::Progress { id, video, season } => {
+            // As getWatchingProgress: a failed answer means "unknown".
+            let r = send(details::progress_request(base, *id, *video, *season), true, transport, session, base, log)?;
+            Data::Progress(if r.ok() { details::parse_progress(&r.body, *video, *season) } else { None })
+        }
+        Call::Device => {
+            let r = ok(send(details::device_request(base), true, transport, session, base, log)?)?;
+            Data::Device(details::parse_device(&r.body).map_err(bad)?)
+        }
+        Call::DeviceSettings(id, json) => {
+            let settings: serde_json::Value = serde_json::from_str(json).map_err(|e| Failure::Bad(e.to_string()))?;
+            let request = details::device_settings_request(base, *id, &settings);
+            ok(send(request, true, transport, session, base, log)?)?;
+            Data::Done
+        }
+        Call::MarkTime { id, time, video, season } => {
+            let request = details::marktime_request(base, *id, *time, *video, *season);
+            ok(send(request, true, transport, session, base, log)?)?;
+            Data::Done
+        }
+        Call::ToggleWatched { id, video, season } => {
+            // As toggleWatched: the answer is not checked.
+            send(details::toggle_watched_request(base, *id, *video, *season), true, transport, session, base, log)?;
+            Data::Done
+        }
+        Call::Subtitles(url) => {
+            // A file on KinoPub's servers: no token goes with it.
+            let r = ok(send(crate::net::Request::get(url.clone()), false, transport, session, base, log)?)?;
+            Data::Cues(subtitles::parse(&r.body))
         }
     };
     Ok(Arc::new(data))

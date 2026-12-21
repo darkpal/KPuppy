@@ -443,12 +443,13 @@ impl Feed {
                 true
             }
             Ticket::Meta { id } => {
-                if let Ok(Data::Meta(meta)) = answer.as_deref() {
+                if let Ok(Data::Details(details)) = answer.as_deref() {
+                    let meta = details.meta();
                     self.home_changed = true;
                     for row in &mut self.rows {
                         if row.source == Source::Watching {
                             for item in row.items.iter_mut().filter(|i| i.id == *id) {
-                                item.fill_meta(meta);
+                                item.fill_meta(&meta);
                             }
                         }
                     }
@@ -563,6 +564,16 @@ impl Feed {
         }
     }
 
+    /// "Continue watching" asks again (playing changed it); its cards stay
+    /// until the answer, and their details are asked for again.
+    pub fn refresh_watching(&mut self) {
+        for row in self.rows.iter_mut().filter(|r| r.source == Source::Watching) {
+            row.requested = false;
+            row.failed = None;
+        }
+        self.meta_requested.clear();
+    }
+
     /// Nothing to show on the home screen because rows failed (no network):
     /// the screen offers to try again.
     pub fn home_failed(&self) -> Option<&Failure> {
@@ -597,7 +608,7 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kinopub::{Meta, Page, Pagination};
+    use crate::kinopub::{Page, Pagination};
     use std::sync::Arc;
 
     fn item(id: u64) -> Item {
@@ -674,10 +685,18 @@ mod tests {
         assert!(!feed.rows[0].has_more);
         let metas: Vec<&Ticket> = feed.wanted.iter().map(|(_, t)| t).collect();
         assert_eq!(metas, [&Ticket::Meta { id: 5 }]);
-        let meta = Meta { imdb: 8.0, kinopoisk: 7.5, percent: 90, quality: 2160, year: 2019 };
-        feed.answer(&Ticket::Meta { id: 5 }, &Ok(Arc::new(Data::Meta(meta))));
+        let mut details = crate::details::Details::default();
+        details.item = Item { imdb: 8.0, kinopoisk: 7.5, percent: 90, quality: 2160, year: 2019, ..item(5) };
+        details.videos = vec![crate::details::Video {
+            number: 1,
+            duration: 1000,
+            watching: Some(crate::details::Watching { status: Some(0), time: Some(250.0) }),
+            ..Default::default()
+        }];
+        feed.answer(&Ticket::Meta { id: 5 }, &Ok(Arc::new(Data::Details(Box::new(details)))));
         assert_eq!(feed.rows[0].items[0].quality, 2160);
         assert_eq!(feed.rows[0].items[0].year, 2020, "kept");
+        assert_eq!(feed.rows[0].items[0].watched, 0.25, "a film's progress bar");
     }
 
     #[test]

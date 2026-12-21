@@ -2,10 +2,11 @@
 //! it can be tested on any machine.
 //!
 //! Screens form a stack: the sign-in screen or the browsing screens (menu,
-//! home rows, grids, profile) at the bottom, the diagnostics screen above
-//! them (opened from anywhere with the arrow combination), and the report
-//! pager or the stage 0 probe screen (remote codes and system facts) on
-//! top. Back returns to the screen below.
+//! home rows, grids, profile) at the bottom; over them a title's card, its
+//! seasons, the cards of similar titles and the player; the diagnostics
+//! screen above them (opened from anywhere with the arrow combination),
+//! and the report pager or the stage 0 probe screen (remote codes and
+//! system facts) on top. Back returns to the screen below, as it was.
 //!
 //! KinoPub is reached through `api::Api`: each frame `network` sends what
 //! the screens ask for and hands the answers back to them.
@@ -13,19 +14,23 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::api::{Api, Call, Data, Ticket};
+use crate::api::{Answer, Api, Call, Data, Ticket};
 use crate::auth::{Auth, Phase};
-use crate::browse::{Browse, Outcome};
+use crate::browse::{Area, Browse, MenuId, Outcome};
 use crate::i18n::{Lang, tr};
 use crate::input::{
     BackAction, BackGate, Button, Combo, EventLog, HoldToExit, SC_POINTER_CLICK, SC_WEBOS_CURSOR_HIDE,
     SC_WEBOS_CURSOR_SHOW, SeenKeys, classify, describe_key, describe_key_short,
 };
+use crate::item::ItemPage;
 use crate::journal::Journal;
 use crate::net::Transport;
+use crate::player::{Opener, Player, Stream};
 use crate::sdl::{Event, event_type_name, window_event, window_event_name};
+use crate::seasons::SeasonsPage;
 use crate::session::Session;
 use crate::stats::FrameStats;
+use crate::store::Store;
 
 /// The home screen of the last run, in the app's data folder (proposal 4).
 pub const HOME_FILE: &str = "home.json";
@@ -36,6 +41,17 @@ pub const SESSION_FILE: &str = "kinopub-session.json";
 pub const NAVIGATION_FILE: &str = "navigation.log";
 /// What the device was last registered as (POST /v1/device/notify).
 pub const REGISTRATION_FILE: &str = "device-registration";
+/// The web app's device settings were given to this install
+/// (applyPreferredDeviceDefaultsOnce).
+pub const DEFAULTS_FILE: &str = "device-defaults-applied";
+/// A card's details are fetched once the focus rests on it this long
+/// (proposal 15 of the UX document).
+const PRELOAD_AFTER: f64 = 0.3;
+/// The stream is prepared once the focus rests on "Play" this long
+/// (proposal 13 of the player document) …
+const PREPARE_AFTER: f64 = 0.6;
+/// … and kept this long.
+const PREPARED_FOR: f64 = 60.0;
 /// The home screen is saved at most this often, seconds.
 const HOME_SAVE_EVERY: f64 = 5.0;
 
@@ -59,6 +75,13 @@ pub enum Screen {
     /// Signing in to KinoPub: the base screen while there is no session.
     Auth,
     Browse,
+    /// A title's card; its state is in `App::items`, one per card on the
+    /// stack.
+    Item,
+    /// A series' seasons (`App::seasons`).
+    Seasons,
+    /// The player (`App::player`).
+    Player,
     Probe,
     Diagnostics,
     Report(ReportView),
@@ -69,6 +92,9 @@ impl Screen {
         match self {
             Screen::Auth => "auth",
             Screen::Browse => "browse",
+            Screen::Item => "card",
+            Screen::Seasons => "seasons",
+            Screen::Player => "player",
             Screen::Probe => "probe",
             Screen::Diagnostics => "diagnostics",
             Screen::Report(_) => "report",
@@ -132,6 +158,28 @@ pub struct App {
     pub navigation_log: Option<std::fs::File>,
     /// A remote key was pressed: the main loop hides the pointer.
     pub hide_pointer: bool,
+    /// Cards on the stack, bottom first.
+    pub items: Vec<ItemPage>,
+    pub seasons: Vec<SeasonsPage>,
+    pub player: Option<Player>,
+    /// Streams unloading; the video window stays until they let go.
+    pub releasing: Vec<Box<dyn Stream>>,
+    /// Positions, voices and choices kept between runs.
+    pub store: Store,
+    /// Opens a stream in the video window (the media server on the TV).
+    pub opener: Box<Opener>,
+    /// The webOS window the video shows in, made by the main loop.
+    pub video_window: Option<String>,
+    /// The side menu is open over a card or the seasons.
+    pub menu_over: bool,
+    /// The card whose details were fetched ahead (UX proposal 15).
+    preloaded: Option<u64>,
+    /// Wide posters of preloaded cards, for the main loop to fetch.
+    pub prefetch: Vec<String>,
+    /// A playback prepared while "Play" had the focus, and when.
+    prepared: Option<(Player, f64)>,
+    /// The device settings step: waiting for the device's details.
+    defaults_wanted: bool,
 }
 
 impl Default for App {
@@ -148,7 +196,7 @@ fn registration(hardware: &str) -> String {
 
 /// Writes a file only the app can read (what the user watched is in it),
 /// whole or not at all.
-fn write_private(dir: &std::path::Path, name: &str, data: &[u8]) {
+pub(crate) fn write_private(dir: &std::path::Path, name: &str, data: &[u8]) {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let tmp = dir.join(format!("{name}.tmp"));
@@ -200,6 +248,20 @@ impl App {
             home_saved_at: f64::NEG_INFINITY,
             navigation_log: None,
             hide_pointer: false,
+            items: Vec::new(),
+            seasons: Vec::new(),
+            player: None,
+            releasing: Vec::new(),
+            store: Store::open(None),
+            opener: Box::new(|uri: &str, _window: &str| {
+                Ok(Box::new(crate::player::SimStream::new(uri)) as Box<dyn Stream>)
+            }),
+            video_window: None,
+            menu_over: false,
+            preloaded: None,
+            prefetch: Vec::new(),
+            prepared: None,
+            defaults_wanted: false,
         }
     }
 
@@ -209,6 +271,7 @@ impl App {
         let path = network.dir.as_ref().map(|d| d.join(SESSION_FILE));
         let session = Arc::new(Session::open(path));
         let logged_in = session.logged_in();
+        self.store = Store::open(network.dir.clone());
         self.api = Some(Api::new(Arc::clone(&network.transport), session, network.base.clone(), 3));
         if logged_in {
             let saved = network.dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(HOME_FILE)).ok());
@@ -223,6 +286,8 @@ impl App {
             {
                 self.journal.log(ms(now), "info", "device registration out of date: registering again");
                 api.request(Call::Notify(network.hardware.clone()), Ticket::Notify);
+            } else {
+                self.want_defaults(&network);
             }
         } else {
             self.journal.log(ms(now), "info", "not signed in: sign-in screen");
@@ -260,9 +325,31 @@ impl App {
                 self.browse.wants_user = false;
                 api.request(Call::User, Ticket::User);
             }
+            for page in &mut self.items {
+                for (call, ticket) in page.wanted.drain(..) {
+                    api.request(call, ticket);
+                }
+            }
+            for page in &mut self.seasons {
+                for (call, ticket) in page.wanted.drain(..) {
+                    api.request(call, ticket);
+                }
+            }
+            let prepared = self.prepared.as_mut().map(|(p, _)| p);
+            for player in self.player.iter_mut().chain(prepared) {
+                for (call, ticket) in player.wanted.drain(..) {
+                    api.request(call, ticket);
+                }
+            }
+            if self.defaults_wanted {
+                self.defaults_wanted = false;
+                api.request(Call::Device, Ticket::DeviceDefaults);
+            }
         }
         let mut changed = false;
-        for (ticket, answer) in api.poll() {
+        let answers = api.poll();
+        let mut pages_answered: Vec<(Ticket, Answer)> = Vec::new();
+        for (ticket, answer) in answers {
             if let Some(auth) = &mut self.auth
                 && auth.answer(&ticket, &answer, now)
             {
@@ -285,14 +372,67 @@ impl App {
                     {
                         let _ = std::fs::write(dir.join(REGISTRATION_FILE), registration(&network.hardware));
                     }
+                    // Then the device's settings, once (registerDevice, then
+                    // applyPreferredDeviceDefaultsOnce).
+                    if let Some(network) = &self.network {
+                        let dir = network.dir.clone();
+                        if dir.is_some_and(|d| !d.join(DEFAULTS_FILE).exists()) {
+                            self.defaults_wanted = true;
+                        }
+                    }
                 }
-                _ => changed |= self.browse.feed.answer(&ticket, &answer),
+                Ticket::DeviceDefaults => match answer.as_deref() {
+                    Ok(Data::Device(device)) => {
+                        let settings = crate::details::preferred_settings(device);
+                        api.request(Call::DeviceSettings(device.id, settings.to_string()), Ticket::DeviceSettings);
+                    }
+                    _ => self.journal.log(ms(now), "info", "device settings: the device's details did not come"),
+                },
+                Ticket::DeviceSettings => {
+                    let result = answer.as_ref().map_or_else(|e| e.to_string(), |_| "done".to_owned());
+                    self.journal.log(ms(now), "info", &format!("device settings of the web app: {result}"));
+                    if answer.is_ok() {
+                        api.invalidate("device:info");
+                        if let Some(dir) = self.network.as_ref().and_then(|n| n.dir.as_ref()) {
+                            let _ = std::fs::write(dir.join(DEFAULTS_FILE), "1");
+                        }
+                    }
+                }
+                Ticket::Preload { id } => {
+                    if let Ok(Data::Details(d)) = answer.as_deref()
+                        && !d.wide.is_empty()
+                        && self.preloaded == Some(id)
+                    {
+                        self.prefetch.push(d.wide.clone());
+                    }
+                }
+                Ticket::ToggleWatchlist { .. } if answer.is_ok() => {
+                    api.invalidate("watching");
+                    pages_answered.push((ticket, answer));
+                }
+                Ticket::Bookmark { .. } if answer.is_ok() => {
+                    api.invalidate("bookmarks");
+                    pages_answered.push((ticket, answer));
+                }
+                Ticket::ToggleWatched { id, .. } if answer.is_ok() => {
+                    api.invalidate("watching");
+                    api.invalidate("history");
+                    api.invalidate_key(&crate::api::details_key(id));
+                    pages_answered.push((ticket, answer));
+                }
+                Ticket::Row { .. } | Ticket::Meta { .. } | Ticket::Grid { .. } | Ticket::Genres | Ticket::Countries => {
+                    changed |= self.browse.feed.answer(&ticket, &answer)
+                }
+                _ => pages_answered.push((ticket, answer)),
             }
         }
         for line in api.log.drain(..) {
             self.journal.log(ms(now), "net", &line);
         }
         let logged_out = std::mem::take(&mut api.logged_out);
+        for (ticket, answer) in pages_answered {
+            self.page_answer(&ticket, &answer, now);
+        }
         if let Some(auth) = &mut self.auth {
             for line in auth.log.drain(..) {
                 self.journal.log(ms(now), "auth", &line);
@@ -308,6 +448,30 @@ impl App {
         }
         if self.browse.feed.home_changed && now - self.home_saved_at >= HOME_SAVE_EVERY {
             self.save_home(now);
+        }
+    }
+
+    /// Hands an answer to the cards, the seasons and the player.
+    fn page_answer(&mut self, ticket: &Ticket, answer: &Answer, now: f64) {
+        for page in &mut self.items {
+            let remembered = self.store.quality(page.id).map(str::to_owned);
+            page.answer(ticket, answer, remembered.as_deref(), now);
+        }
+        for page in &mut self.seasons {
+            page.answer(ticket, answer);
+        }
+        if let Some(p) = &mut self.player {
+            p.answer(ticket, answer, &mut self.store);
+        }
+        if let Some((p, _)) = &mut self.prepared {
+            p.answer(ticket, answer, &mut self.store);
+        }
+    }
+
+    /// Asks for the device's settings once per install, if not done yet.
+    fn want_defaults(&mut self, network: &Network) {
+        if network.dir.as_ref().is_some_and(|d| !d.join(DEFAULTS_FILE).exists()) {
+            self.defaults_wanted = true;
         }
     }
 
@@ -341,6 +505,8 @@ impl App {
             self.api = Some(Api::new(Arc::clone(&network.transport), session, network.base.clone(), 3));
         }
         self.browse = Browse::new(crate::probe::unix_now() as i64, self.lang);
+        self.close_pages(now);
+        self.prepared = None;
         let mut auth = Auth::new(now);
         auth.notice = notice;
         self.auth = Some(auth);
@@ -388,8 +554,202 @@ impl App {
         self.screens.last().unwrap_or(&Screen::Browse)
     }
 
-    fn on_browse(&self) -> bool {
-        *self.top() == Screen::Browse
+    /// The remembered quality of a title, for its card.
+    fn remembered(&self, id: u64) -> Option<String> {
+        self.store.quality(id).map(str::to_owned)
+    }
+
+    /// Opens a title's card over the current screen.
+    pub fn open_item(&mut self, id: u64, preview: Option<crate::kinopub::Item>, now: f64) {
+        // The title is not logged: what the user opens is private.
+        let page = ItemPage::new(id, preview, now);
+        self.items.push(page);
+        self.push(Screen::Item, now);
+    }
+
+    fn open_seasons(&mut self, now: f64) {
+        let Some(page) = self.items.last() else { return };
+        let page = SeasonsPage::new(page.id, page.details.clone());
+        self.seasons.push(page);
+        self.push(Screen::Seasons, now);
+    }
+
+    /// Starts playing: from the prepared playback if it is the same one.
+    fn play(&mut self, request: crate::item::PlayRequest, now: f64) {
+        let prepared = self.prepared.take().filter(|(p, at)| p.request == request && now - at < PREPARED_FOR);
+        let player = match prepared {
+            Some((mut p, _)) => {
+                p.opened_at = now;
+                self.journal.log(ms(now), "play", "playback prepared ahead is used");
+                p
+            }
+            None => Player::new(request, now, &self.store),
+        };
+        self.player = Some(player);
+        self.push(Screen::Player, now);
+    }
+
+    fn play_trailer(&mut self, url: String, title: String, now: f64) {
+        let title = format!("{title} - {}", tr(self.lang, "trailer"));
+        self.player = Some(Player::trailer(url, title, now, &self.store));
+        self.push(Screen::Player, now);
+    }
+
+    /// Leaves the player: the position goes out, the stream unloads, and
+    /// what playing changed is asked for again.
+    fn close_player(&mut self, now: f64) {
+        let Some(mut p) = self.player.take() else { return };
+        p.close(&mut self.store, now);
+        self.finish_player(p, now);
+        if self.screens.last() == Some(&Screen::Player) {
+            self.screens.pop();
+            self.journal.log(ms(now), "info", "screen player closed");
+        }
+    }
+
+    /// The player's last requests, journal lines and streams.
+    fn finish_player(&mut self, mut p: Player, now: f64) {
+        // Prepared before this playback, it holds the old place.
+        self.prepared = None;
+        for line in p.log.drain(..) {
+            self.journal.log(ms(now), "play", &line);
+        }
+        self.releasing.append(&mut p.releasing);
+        let id = p.request.id;
+        if let Some(api) = &mut self.api {
+            for (call, ticket) in p.wanted.drain(..) {
+                if matches!(call, Call::MarkTime { .. }) {
+                    api.request(call, ticket);
+                }
+            }
+            if id != 0 {
+                // invalidatePlaybackLists, and the card's progress.
+                api.invalidate("watching");
+                api.invalidate("history");
+                api.invalidate_key(&crate::api::details_key(id));
+            }
+        }
+        if id != 0 {
+            for page in self.items.iter_mut().filter(|page| page.id == id) {
+                page.reload();
+            }
+            for page in self.seasons.iter_mut().filter(|page| page.id == id) {
+                page.reload();
+            }
+            self.browse.feed.refresh_watching();
+        }
+    }
+
+    /// Another episode or version of the same title, in the same player.
+    fn switch_episode(&mut self, season: Option<u32>, episode: u32, now: f64) {
+        let Some(mut old) = self.player.take() else { return };
+        old.close(&mut self.store, now);
+        let request = crate::item::PlayRequest {
+            id: old.request.id,
+            season,
+            episode: Some(episode),
+            quality: old.playback.quality.clone(),
+            video: if season.is_none() { Some(episode) } else { None },
+        };
+        self.journal.log(ms(now), "play", if season.is_some() { "next episode" } else { "another version" });
+        self.finish_player(old, now);
+        self.player = Some(Player::new(request, now, &self.store));
+    }
+
+    /// Closes every card, the seasons and the player (back to browsing).
+    fn close_pages(&mut self, now: f64) {
+        self.close_player(now);
+        self.items.clear();
+        self.seasons.clear();
+        self.menu_over = false;
+        self.screens.retain(|s| !matches!(s, Screen::Item | Screen::Seasons | Screen::Player));
+        if self.screens.is_empty() {
+            self.screens.push(if self.auth.is_some() { Screen::Auth } else { Screen::Browse });
+        }
+    }
+
+    /// What a card asked for.
+    fn item_outcome(&mut self, outcome: crate::item::Outcome, now: f64) {
+        use crate::item::Outcome as O;
+        match outcome {
+            O::None => {}
+            O::Back => self.pop(now),
+            O::Menu => self.open_menu_over(now),
+            O::Play(request) => self.play(request, now),
+            O::Seasons => self.open_seasons(now),
+            O::Open(item) => self.open_item(item.id, Some(item), now),
+            O::Genre { id, kind } => {
+                let menu = match kind.as_str() {
+                    "serial" => MenuId::Series,
+                    "concert" => MenuId::Concerts,
+                    "3D" => MenuId::ThreeD,
+                    "documovie" => MenuId::Docs,
+                    "tvshow" => MenuId::TvShows,
+                    _ => MenuId::Movies,
+                };
+                self.close_pages(now);
+                if let Some(section) = menu.section() {
+                    let filters = crate::feed::Filters { genre: Some(id), ..crate::feed::Filters::default() };
+                    self.browse.feed.grids[section.index()].set_filters(filters);
+                }
+                self.browse.select(menu, now);
+                self.browse.focus_grid(0, now, true);
+                self.journal.log(ms(now), "info", &format!("section {} opened with a genre", menu.name()));
+            }
+            O::Person => {
+                let text = tr(self.lang, "searchLater");
+                self.browse.show_toast(text, now);
+            }
+            O::Trailer { url, title } => self.play_trailer(url, title, now),
+        }
+    }
+
+    fn seasons_outcome(&mut self, outcome: crate::seasons::Outcome, now: f64) {
+        use crate::seasons::Outcome as O;
+        match outcome {
+            O::None => {}
+            O::Back => self.pop(now),
+            O::Menu => self.open_menu_over(now),
+            O::Play { season, episode } => {
+                let Some(page) = self.seasons.last() else { return };
+                let id = page.id;
+                let quality = self.items.iter().rev().find(|i| i.id == id).and_then(|i| i.quality.clone());
+                let request =
+                    crate::item::PlayRequest { id, season: Some(season), episode: Some(episode), quality, video: None };
+                self.play(request, now);
+            }
+        }
+    }
+
+    fn player_outcome(&mut self, outcome: crate::player::Outcome, now: f64) {
+        use crate::player::Outcome as O;
+        match outcome {
+            O::None => {}
+            O::Close => self.close_player(now),
+            O::Episode { season, episode } => self.switch_episode(season, episode, now),
+        }
+    }
+
+    /// The side menu over a card: the keys go to it until it closes.
+    fn open_menu_over(&mut self, now: f64) {
+        self.menu_over = true;
+        self.browse.open_menu(now);
+    }
+
+    fn press_menu_over(&mut self, b: Button, now: f64) {
+        let before = self.browse.menu.selected;
+        let outcome = self.browse.press(b, now);
+        if outcome == Outcome::BackFromMenu {
+            self.browse.area = Area::Content;
+        }
+        if self.browse.area == Area::Content {
+            self.menu_over = false;
+            if b == Button::Ok {
+                // A section was chosen: the cards close.
+                self.close_pages(now);
+                self.note_section(before, now);
+            }
+        }
     }
 
     fn base_point(&self, x: i32, y: i32) -> (f32, f32) {
@@ -411,11 +771,9 @@ impl App {
                     self.request_exit("Back");
                 }
             }
-            Outcome::Open(_) => {
-                // The title is not logged: what the user opens is private.
-                self.journal.log(ms(now), "info", "card opened (the title page comes in stage 4)");
-                let text = tr(self.lang, "openLater");
-                self.browse.show_toast(text, now);
+            Outcome::Open(id) => {
+                let preview = self.browse.find_item(id).cloned();
+                self.open_item(id, preview, now);
             }
             Outcome::Logout => self.sign_out(None, now),
         }
@@ -428,7 +786,18 @@ impl App {
 
     fn pop(&mut self, now: f64) {
         if self.screens.len() > 1 {
+            match self.screens.last() {
+                Some(Screen::Player) => return self.close_player(now),
+                Some(Screen::Item) => {
+                    self.items.pop();
+                }
+                Some(Screen::Seasons) => {
+                    self.seasons.pop();
+                }
+                _ => {}
+            }
             let closed = self.screens.pop().unwrap();
+            self.menu_over = false;
             self.journal.log(ms(now), "info", &format!("screen {} closed", closed.name()));
         }
     }
@@ -464,9 +833,9 @@ impl App {
                 self.cursor = Some((x, y));
                 self.motion_events += 1;
                 self.log.push(now, "MOUSE MOTION".into());
-                if moved && self.on_browse() {
+                if moved {
                     let (bx, by) = self.base_point(x, y);
-                    self.browse.pointer_moved(bx, by, now);
+                    self.pointer_moved(bx, by, now);
                 }
             }
             Event::MouseButton { down, button, clicks, x, y } => {
@@ -483,28 +852,23 @@ impl App {
                 if button == 1 {
                     if down {
                         self.seen.record(SC_POINTER_CLICK, 1, || "щелчок колесом при курсоре (OK)".to_owned());
-                        if self.on_browse() {
-                            let (bx, by) = self.base_point(x, y);
-                            let before = self.browse.menu.selected;
-                            let outcome = self.browse.click(bx, by, now);
-                            self.note_section(before, now);
-                            self.outcome(outcome, now);
-                        } else {
+                        let (bx, by) = self.base_point(x, y);
+                        if !self.click_at(bx, by, now) {
                             self.act(Button::Ok, false, now);
                         }
                     } else {
                         self.seen.record_release(SC_POINTER_CLICK, 1);
-                        self.release(Button::Ok);
+                        self.release(Button::Ok, now);
                     }
                 }
             }
             Event::MouseWheel { x, y, flipped } => {
                 self.wheel.0 += x;
                 self.wheel.1 += y;
-                if self.on_browse() && y != 0 {
+                if y != 0 {
                     let px = self.cursor.map_or(960.0, |(cx, cy)| self.base_point(cx, cy).0);
                     let notches = if flipped { -y } else { y };
-                    self.browse.wheel(px, notches, now);
+                    self.wheel_on_screen(px, notches, now);
                 }
                 let flipped = if flipped { " · flipped" } else { "" };
                 let text = format!("MOUSE WHEEL x {x} y {y}{flipped}");
@@ -517,7 +881,10 @@ impl App {
                     | window_event::EXPOSED
                     | window_event::RESTORED
                     | window_event::FOCUS_GAINED => self.visible = true,
-                    window_event::HIDDEN | window_event::MINIMIZED => self.visible = false,
+                    window_event::HIDDEN | window_event::MINIMIZED => {
+                        self.visible = false;
+                        self.hidden(now);
+                    }
                     window_event::SIZE_CHANGED | window_event::RESIZED => self.size_changed = true,
                     window_event::CLOSE => self.request_exit("window closed"),
                     _ => {}
@@ -544,6 +911,180 @@ impl App {
         }
     }
 
+    /// The pointer moved, in base units.
+    fn pointer_moved(&mut self, x: f32, y: f32, now: f64) {
+        match self.top() {
+            Screen::Browse => self.browse.pointer_moved(x, y, now),
+            Screen::Item if !self.menu_over => {
+                if let Some(page) = self.items.last_mut() {
+                    page.pointer_moved(x, y, now);
+                }
+            }
+            Screen::Item | Screen::Seasons if self.menu_over => self.browse.pointer_moved(x, y, now),
+            Screen::Seasons => {
+                if let Some(page) = self.seasons.last_mut() {
+                    page.pointer_moved(x, y);
+                }
+            }
+            Screen::Player => {
+                if let Some(p) = &mut self.player {
+                    p.pointer_moved(now);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A click at a point; false when nothing there takes it (then it is OK).
+    fn click_at(&mut self, x: f32, y: f32, now: f64) -> bool {
+        match self.top() {
+            Screen::Browse => {
+                let before = self.browse.menu.selected;
+                let outcome = self.browse.click(x, y, now);
+                self.note_section(before, now);
+                self.outcome(outcome, now);
+                true
+            }
+            Screen::Item | Screen::Seasons if self.menu_over || x < crate::browse::MENU_W => {
+                // The side menu: a click on it opens it, or chooses there.
+                if !self.menu_over {
+                    self.open_menu_over(now);
+                    return true;
+                }
+                let before = self.browse.menu.selected;
+                let outcome = self.browse.click(x, y, now);
+                if outcome == Outcome::BackFromMenu || self.browse.area == Area::Content {
+                    self.menu_over = false;
+                    if self.browse.menu.selected != before || self.browse.area == Area::Content {
+                        self.close_pages(now);
+                        self.note_section(before, now);
+                    }
+                }
+                true
+            }
+            Screen::Item => {
+                let Some(id) = self.items.last().map(|p| p.id) else { return false };
+                let remembered = self.remembered(id);
+                let outcome = match self.items.last_mut() {
+                    Some(page) => page.click(x, y, remembered.as_deref(), now),
+                    None => return false,
+                };
+                self.item_outcome(outcome, now);
+                true
+            }
+            Screen::Seasons => {
+                let outcome = match self.seasons.last_mut() {
+                    Some(page) => page.click(x, y),
+                    None => return false,
+                };
+                self.seasons_outcome(outcome, now);
+                true
+            }
+            Screen::Player => {
+                self.player_click(x, y, now);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The pointer on the player: the bar seeks, buttons and hints act.
+    fn player_click(&mut self, x: f32, y: f32, now: f64) {
+        use crate::player::{Panel, Primary};
+        use crate::player_ui::Hit;
+        let view = self.browse.view;
+        let Some((hit, _)) = crate::player_ui::hit_at(x, y) else {
+            // Elsewhere: closes a panel, or pauses and plays (handleSurfaceClick).
+            let b =
+                if self.player.as_ref().is_some_and(|p| p.panel != Panel::None) { Button::Back } else { Button::Ok };
+            return self.act(b, false, now);
+        };
+        let Some(p) = &mut self.player else { return };
+        let opener: &Opener = &*self.opener;
+        let outcome = match hit {
+            Hit::Bar => {
+                p.seek_share(crate::player_ui::bar_share(x, view), &mut self.store, now);
+                crate::player::Outcome::None
+            }
+            Hit::Primary(which) => {
+                p.primary = Some(which);
+                let o = p.press(Button::Ok, false, &mut self.store, opener, now);
+                if which == Primary::Play {
+                    p.primary = None;
+                }
+                o
+            }
+            Hit::Hint(panel) => {
+                let b = match panel {
+                    Panel::Quality => Button::Red,
+                    Panel::Audio => Button::Green,
+                    Panel::Subtitles => Button::Yellow,
+                    _ => Button::Blue,
+                };
+                p.press(b, false, &mut self.store, opener, now)
+            }
+            Hit::Item(i) => {
+                match p.panel {
+                    Panel::Quality => p.quality_focus = i,
+                    Panel::Audio => {}
+                    Panel::Subtitles => p.subtitle_cursor = i as i32 - 1,
+                    Panel::Episodes => p.episodes_focus.1 = i,
+                    Panel::None => {}
+                }
+                if p.panel == Panel::Audio {
+                    // A click chooses at once.
+                    let current = p.shown_audio();
+                    let key = if i > current { Button::Down } else { Button::Up };
+                    for _ in 0..i.abs_diff(current) {
+                        p.press(key, false, &mut self.store, opener, now);
+                    }
+                    p.press(Button::Ok, false, &mut self.store, opener, now)
+                } else {
+                    p.press(Button::Ok, false, &mut self.store, opener, now)
+                }
+            }
+            Hit::Season(i) => {
+                let n = p.list.get(i).map_or(0, |s| s.entries.len());
+                p.episodes_focus = (i, p.episodes_focus.1.min(n.saturating_sub(1)));
+                crate::player::Outcome::None
+            }
+            Hit::Resume(i) => {
+                if let Some((at, _)) = p.resume_prompt {
+                    p.resume_prompt = Some((at, i));
+                }
+                p.press(Button::Ok, false, &mut self.store, opener, now)
+            }
+            Hit::Next(i) => {
+                if let Some((at, _)) = p.next_card {
+                    p.next_card = Some((at, i));
+                }
+                p.press(Button::Ok, false, &mut self.store, opener, now)
+            }
+            Hit::Error(i) => {
+                p.error_focus = i;
+                p.press(Button::Ok, false, &mut self.store, opener, now)
+            }
+        };
+        self.player_outcome(outcome, now);
+    }
+
+    fn wheel_on_screen(&mut self, x: f32, notches: i32, now: f64) {
+        match self.top() {
+            Screen::Browse => self.browse.wheel(x, notches, now),
+            Screen::Item => {
+                if let Some(page) = self.items.last_mut() {
+                    page.wheel(notches);
+                }
+            }
+            Screen::Seasons => {
+                if let Some(page) = self.seasons.last_mut() {
+                    page.wheel(notches, now);
+                }
+            }
+            _ => {}
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn handle_key(
         &mut self,
@@ -560,7 +1101,7 @@ impl App {
         if !down {
             self.seen.record_release(scancode, keycode);
             if let Some(b) = button {
-                self.release(b);
+                self.release(b, now);
             }
             return;
         }
@@ -585,16 +1126,21 @@ impl App {
             _ => {}
         }
         let Some(b) = button else { return };
-        if self.cursor_visible != Some(false) && matches!(self.top(), Screen::Browse | Screen::Auth) {
+        if self.cursor_visible != Some(false)
+            && matches!(self.top(), Screen::Browse | Screen::Auth | Screen::Item | Screen::Seasons | Screen::Player)
+        {
             self.hide_pointer = true;
         }
         self.act(b, repeat, now);
     }
 
-    fn release(&mut self, b: Button) {
+    fn release(&mut self, b: Button, now: f64) {
         self.held.retain(|&h| h != b);
         if b == Button::Ok {
             self.hold.up();
+        }
+        if let Some(p) = &mut self.player {
+            p.release(b, &mut self.store, now);
         }
     }
 
@@ -604,7 +1150,9 @@ impl App {
         if !self.held.contains(&b) {
             self.held.push(b);
         }
-        if !repeat && self.combo.press(b, now) && matches!(self.top(), Screen::Browse | Screen::Probe | Screen::Auth) {
+        let combo_screens =
+            matches!(self.top(), Screen::Browse | Screen::Probe | Screen::Auth | Screen::Item | Screen::Seasons);
+        if !repeat && self.combo.press(b, now) && combo_screens {
             self.diag_focus = DIAG_REPORT;
             self.push(Screen::Diagnostics, now);
             return;
@@ -659,6 +1207,34 @@ impl App {
                 self.note_section(before, now);
                 self.outcome(outcome, now);
             }
+            Some(Screen::Item | Screen::Seasons) if self.menu_over => {
+                if !(repeat && matches!(b, Button::Ok | Button::Back)) {
+                    self.press_menu_over(b, now);
+                }
+            }
+            Some(Screen::Item) => {
+                if repeat && matches!(b, Button::Ok | Button::Back) {
+                    return;
+                }
+                let Some(id) = self.items.last().map(|p| p.id) else { return };
+                let remembered = self.remembered(id);
+                let Some(page) = self.items.last_mut() else { return };
+                let outcome = page.press(b, remembered.as_deref(), now);
+                self.item_outcome(outcome, now);
+            }
+            Some(Screen::Seasons) => {
+                if repeat && matches!(b, Button::Ok | Button::Back) {
+                    return;
+                }
+                let Some(page) = self.seasons.last_mut() else { return };
+                let outcome = page.press(b, now);
+                self.seasons_outcome(outcome, now);
+            }
+            Some(Screen::Player) => {
+                let Some(p) = &mut self.player else { return };
+                let outcome = p.press(b, repeat, &mut self.store, &*self.opener, now);
+                self.player_outcome(outcome, now);
+            }
             Some(Screen::Report(view)) => match b {
                 Button::Back if !repeat => self.pop(now),
                 Button::Left | Button::Up => view.page = view.page.saturating_sub(1),
@@ -683,7 +1259,7 @@ impl App {
         self.journal.log(ms(now), "ctrl", &format!("press {}", b.label()));
         self.log.push(now, format!("CONTROL PRESS {}", b.label()));
         self.act(b, false, now);
-        self.release(b);
+        self.release(b, now);
         self.drain_focus_events(now);
     }
 
@@ -693,9 +1269,7 @@ impl App {
     pub fn pointer_to(&mut self, x: f32, y: f32, now: f64) {
         let (sx, sy) = self.pointer_scale;
         self.cursor = Some(((x / sx.max(1e-3)) as i32, (y / sy.max(1e-3)) as i32));
-        if self.on_browse() {
-            self.browse.pointer_moved(x, y, now);
-        }
+        self.pointer_moved(x, y, now);
         self.drain_focus_events(now);
     }
 
@@ -704,14 +1278,9 @@ impl App {
     pub fn click(&mut self, now: f64) {
         let Some((cx, cy)) = self.cursor else { return };
         let (x, y) = self.base_point(cx, cy);
-        if self.on_browse() {
-            let before = self.browse.menu.selected;
-            let outcome = self.browse.click(x, y, now);
-            self.note_section(before, now);
-            self.outcome(outcome, now);
-        } else {
+        if !self.click_at(x, y, now) {
             self.act(Button::Ok, false, now);
-            self.release(Button::Ok);
+            self.release(Button::Ok, now);
         }
         self.drain_focus_events(now);
     }
@@ -720,9 +1289,7 @@ impl App {
     #[cfg(feature = "test-channel")]
     pub fn wheel_at_pointer(&mut self, notches: i32, now: f64) {
         let x = self.cursor.map_or(960.0, |(cx, cy)| self.base_point(cx, cy).0);
-        if self.on_browse() {
-            self.browse.wheel(x, notches, now);
-        }
+        self.wheel_on_screen(x, notches, now);
     }
 
     /// Opens a screen for the control channel: a menu section, the
@@ -754,6 +1321,84 @@ impl App {
             self.request_exit("OK held");
         }
         self.drain_focus_events(now);
+        for page in &mut self.items {
+            page.update(now);
+        }
+        self.releasing.retain_mut(|s| !s.released());
+        // The player: events, timers, and the window once the last stream
+        // let go of it.
+        if let Some(p) = &mut self.player {
+            if p.window.is_none()
+                && p.wants_window()
+                && self.releasing.is_empty()
+                && let Some(w) = &self.video_window
+            {
+                p.attach(w, &*self.opener, now);
+            }
+            let outcome = p.update(&mut self.store, &*self.opener, now);
+            let lines: Vec<String> = p.log.drain(..).collect();
+            for line in lines {
+                self.journal.log(ms(now), "play", &line);
+            }
+            self.player_outcome(outcome, now);
+        }
+        self.preload(now);
+        self.prepare(now);
+    }
+
+    /// The details of a card the focus rests on (UX proposal 15).
+    fn preload(&mut self, now: f64) {
+        if *self.top() != Screen::Browse || self.browse.menu_open() || now - self.browse.focus_since < PRELOAD_AFTER {
+            return;
+        }
+        let Some(id) = self.browse.focused_item().map(|i| i.id) else { return };
+        if self.preloaded == Some(id) {
+            return;
+        }
+        self.preloaded = Some(id);
+        if let Some(api) = &mut self.api
+            && !api.cached(&Call::Details(id))
+        {
+            api.request(Call::Meta(id), Ticket::Preload { id });
+        }
+    }
+
+    /// The stream prepared while "Play" has the focus (proposal 13): the
+    /// title, its links, the position and the device are fetched, so OK
+    /// only has to load the stream.
+    fn prepare(&mut self, now: f64) {
+        if let Some((_, at)) = &self.prepared
+            && now - at >= PREPARED_FOR
+        {
+            self.prepared = None;
+        }
+        if *self.top() != Screen::Item || self.menu_over {
+            return;
+        }
+        let Some(page) = self.items.last() else { return };
+        let Some(since) = page.play_focus_since else { return };
+        if now - since < PREPARE_AFTER || page.focus != crate::item::Focus::Play {
+            return;
+        }
+        let Some(request) = page.play_request() else { return };
+        if self.prepared.as_ref().is_some_and(|(p, _)| p.request == request) {
+            return;
+        }
+        self.prepared = Some((Player::new(request, now, &self.store), now));
+    }
+
+    /// The app went to the background: playback pauses and keeps its place.
+    pub fn hidden(&mut self, now: f64) {
+        if let Some(p) = &mut self.player {
+            p.hidden(&mut self.store, now);
+        }
+    }
+
+    /// Before exiting: the player leaves its position and unloads.
+    pub fn shutdown_player(&mut self, now: f64) {
+        self.close_player(now);
+        self.prepared = None;
+        self.store.flush();
     }
 }
 
@@ -827,14 +1472,45 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_card_says_when_it_comes() {
+    fn a_card_opens_over_the_rows_and_back_returns() {
         let mut app = with_data();
         press(&mut app, SC_RETURN, 1.0);
-        assert_eq!(app.browse.toast.as_ref().map(|t| t.0.as_str()), Some(tr(Lang::Ru, "openLater")));
+        assert_eq!(*app.top(), Screen::Item);
+        assert_eq!(app.items.len(), 1);
+        assert!(app.items[0].preview.is_some(), "the row's card shows at once");
         assert!(app.journal.entries().all(|e| !e.text.contains("1000")), "the card's id is not logged");
         assert!(app.exit.is_none(), "OK on the browsing screens never exits");
         app.update(10.0);
         assert!(app.exit.is_none());
+        // Left from the first button: the side menu over the card; Right
+        // back to the card; Back closes it.
+        press(&mut app, SC_LEFT, 11.0);
+        assert!(app.menu_over && app.browse.menu_open());
+        press(&mut app, SC_RIGHT, 11.1);
+        assert!(!app.menu_over && *app.top() == Screen::Item);
+        press(&mut app, SC_WEBOS_BACK, 12.0);
+        assert_eq!(*app.top(), Screen::Browse);
+        assert!(app.items.is_empty());
+    }
+
+    #[test]
+    fn a_film_plays_and_leaving_marks_the_position() {
+        let mut app = with_data();
+        press(&mut app, SC_RETURN, 1.0);
+        let d = crate::details::parse_details(crate::details::tests::MOVIE.as_bytes()).unwrap();
+        let id = app.items[0].id;
+        let answer = Ok(Arc::new(Data::Details(Box::new(crate::details::Details {
+            item: crate::kinopub::Item { id, ..d.item.clone() },
+            ..d
+        }))));
+        app.page_answer(&Ticket::Details { id }, &answer, 1.5);
+        press(&mut app, SC_RETURN, 2.0);
+        assert_eq!(*app.top(), Screen::Player);
+        assert!(app.player.as_ref().is_some_and(|p| p.phase == crate::player::Phase::Preparing));
+        // Back while preparing leaves at once.
+        press(&mut app, SC_WEBOS_BACK, 2.5);
+        assert_eq!(*app.top(), Screen::Item);
+        assert!(app.player.is_none());
     }
 
     #[test]
@@ -973,7 +1649,8 @@ mod tests {
         app.handle(&Event::MouseMotion { x: wx, y: wy }, 1.0, &Names);
         assert_eq!((app.browse.home.row, app.browse.home.col), (1, 2), "hover focuses the card");
         app.handle(&Event::MouseButton { down: true, button: 1, clicks: 1, x: wx, y: wy }, 2.0, &Names);
-        assert_eq!(app.browse.toast.as_ref().map(|t| t.0.as_str()), Some(tr(Lang::Ru, "openLater")));
+        assert_eq!(*app.top(), Screen::Item, "a click opens the card");
+        press(&mut app, SC_WEBOS_BACK, 2.5);
         app.handle(&Event::MouseWheel { x: 0, y: -2, flipped: false }, 3.0, &Names);
         assert_eq!(app.browse.home.scroll_y.target(), 200.0);
         // A click on empty space does nothing.

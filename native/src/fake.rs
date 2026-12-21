@@ -1,0 +1,548 @@
+//! Test builds only: a made-up KinoPub inside the app, so the card, the
+//! seasons and the player can be checked on the TV and on a computer
+//! without touching the owner's account (native/SPEC.md sections 9 and 11).
+//!
+//! It answers the requests the app makes at `BASE` with titles
+//! from native/testdata, and its streams are public test streams (Big Buck
+//! Bunny at Mux, Apple's bipbop with two voices and subtitles). Positions,
+//! "watched" marks, "I'm watching" and bookmarks live in memory, and
+//! `state()` reports them for the scenarios.
+//!
+//! It is switched on for one launch by the control channel (`FAKE next`)
+//! or by `KPUPPY_FAKE=1`; the app then keeps its session, home screen and
+//! playback file in a separate folder.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::net::{Body, NetError, Request, Response, Transport};
+
+/// Reserved, so nothing that slips past the fake can reach a real server.
+pub const BASE: &str = "https://kinopub.fake.invalid";
+/// The marker in the data folder that turns it on for the next launch.
+pub const MARKER: &str = "fake-kinopub";
+/// The folder its session and data live in, inside the data folder.
+pub const DIR: &str = "fake";
+
+const MUX: &str = "https://test-streams.mux.dev/x36xhzz";
+/// Mux's variants by quality.
+const MUX_FILES: [(&str, &str); 3] = [
+    ("1080p", "url_8/193039199_mp4_h264_aac_fhd_7.m3u8"),
+    ("720p", "url_0/193039199_mp4_h264_aac_hd_7.m3u8"),
+    ("480p", "url_6/193039199_mp4_h264_aac_hq_7.m3u8"),
+];
+const MUX_SECONDS: u32 = 634;
+const BIPBOP: &str =
+    "https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_ts/master.m3u8";
+
+const CATALOG: &str = include_str!("../testdata/catalog.tsv");
+const POSTERS: [(&str, &[u8]); 44] = [
+    ("bucket-of-blood", include_bytes!("../testdata/posters/bucket-of-blood.jpg")),
+    ("anatomy-of-a-murder", include_bytes!("../testdata/posters/anatomy-of-a-murder.jpg")),
+    ("atomic-submarine", include_bytes!("../testdata/posters/atomic-submarine.jpg")),
+    ("attack-of-the-puppet-people", include_bytes!("../testdata/posters/attack-of-the-puppet-people.jpg")),
+    ("beginning-of-the-end", include_bytes!("../testdata/posters/beginning-of-the-end.jpg")),
+    ("carnival-of-souls", include_bytes!("../testdata/posters/carnival-of-souls.jpg")),
+    ("day-of-the-triffids", include_bytes!("../testdata/posters/day-of-the-triffids.jpg")),
+    ("deadly-mantis", include_bytes!("../testdata/posters/deadly-mantis.jpg")),
+    ("fabulous-world-of-jules-verne", include_bytes!("../testdata/posters/fabulous-world-of-jules-verne.jpg")),
+    ("fighting-devil-dogs", include_bytes!("../testdata/posters/fighting-devil-dogs.jpg")),
+    ("forbidden-planet", include_bytes!("../testdata/posters/forbidden-planet.jpg")),
+    ("giant-gila-monster", include_bytes!("../testdata/posters/giant-gila-monster.jpg")),
+    ("house-on-haunted-hill", include_bytes!("../testdata/posters/house-on-haunted-hill.jpg")),
+    ("teenage-werewolf", include_bytes!("../testdata/posters/teenage-werewolf.jpg")),
+    ("incredible-shrinking-man", include_bytes!("../testdata/posters/incredible-shrinking-man.jpg")),
+    ("invasion-of-the-body-snatchers", include_bytes!("../testdata/posters/invasion-of-the-body-snatchers.jpg")),
+    ("jason-and-the-argonauts", include_bytes!("../testdata/posters/jason-and-the-argonauts.jpg")),
+    ("king-dinosaur", include_bytes!("../testdata/posters/king-dinosaur.jpg")),
+    ("lost-planet-airmen", include_bytes!("../testdata/posters/lost-planet-airmen.jpg")),
+    ("masked-marvel", include_bytes!("../testdata/posters/masked-marvel.jpg")),
+    ("monster-on-the-campus", include_bytes!("../testdata/posters/monster-on-the-campus.jpg")),
+    ("night-tide", include_bytes!("../testdata/posters/night-tide.jpg")),
+    ("plan-9-from-outer-space", include_bytes!("../testdata/posters/plan-9-from-outer-space.jpg")),
+    ("time-machine", include_bytes!("../testdata/posters/time-machine.jpg")),
+    ("reptilicus", include_bytes!("../testdata/posters/reptilicus.jpg")),
+    ("radar-men-from-the-moon", include_bytes!("../testdata/posters/radar-men-from-the-moon.jpg")),
+    ("robot-monster", include_bytes!("../testdata/posters/robot-monster.jpg")),
+    ("silent-enemy", include_bytes!("../testdata/posters/silent-enemy.jpg")),
+    ("tarantula", include_bytes!("../testdata/posters/tarantula.jpg")),
+    ("target-earth", include_bytes!("../testdata/posters/target-earth.jpg")),
+    ("teenagers-from-outer-space", include_bytes!("../testdata/posters/teenagers-from-outer-space.jpg")),
+    ("7th-voyage-of-sinbad", include_bytes!("../testdata/posters/7th-voyage-of-sinbad.jpg")),
+    ("creation-of-the-humanoids", include_bytes!("../testdata/posters/creation-of-the-humanoids.jpg")),
+    ("day-the-earth-stood-still", include_bytes!("../testdata/posters/day-the-earth-stood-still.jpg")),
+    ("magnificent-seven", include_bytes!("../testdata/posters/magnificent-seven.jpg")),
+    ("monolith-monsters", include_bytes!("../testdata/posters/monolith-monsters.jpg")),
+    ("thing-from-another-world", include_bytes!("../testdata/posters/thing-from-another-world.jpg")),
+    ("war-of-the-worlds", include_bytes!("../testdata/posters/war-of-the-worlds.jpg")),
+    ("land-unknown", include_bytes!("../testdata/posters/land-unknown.jpg")),
+    ("tobor-the-great", include_bytes!("../testdata/posters/tobor-the-great.jpg")),
+    ("vertigo", include_bytes!("../testdata/posters/vertigo.jpg")),
+    ("west-side-story", include_bytes!("../testdata/posters/west-side-story.jpg")),
+    ("world-without-end", include_bytes!("../testdata/posters/world-without-end.jpg")),
+    ("zombies-of-the-stratosphere", include_bytes!("../testdata/posters/zombies-of-the-stratosphere.jpg")),
+];
+const TYPES: [(&str, usize); 7] =
+    [("movie", 60), ("serial", 30), ("concert", 10), ("3D", 6), ("documovie", 10), ("docuserial", 8), ("tvshow", 8)];
+
+#[derive(Clone, Debug)]
+struct Title {
+    id: u64,
+    kind: &'static str,
+    title: String,
+    year: u32,
+    poster: String,
+    quality: u32,
+}
+
+#[derive(Default)]
+struct State {
+    /// (id, season, video) → (time, status).
+    progress: BTreeMap<(u64, u32, u32), (u32, i32)>,
+    watchlist: BTreeSet<u64>,
+    folders: BTreeMap<u64, BTreeSet<u64>>,
+    streaming_type: u64,
+    marks: Vec<String>,
+    toggles: u32,
+    settings_applied: u32,
+}
+
+pub struct Fake {
+    titles: Vec<Title>,
+    state: Mutex<State>,
+}
+
+/// A series' seasons and episodes: 2 seasons of 4 (3 seasons for every
+/// third id).
+fn shape(id: u64) -> Vec<u32> {
+    if id.is_multiple_of(3) { vec![4, 4, 3] } else { vec![4, 4] }
+}
+
+fn is_series(kind: &str) -> bool {
+    matches!(kind, "serial" | "docuserial" | "tvshow")
+}
+
+fn response(status: u16, body: Vec<u8>) -> Result<Response, NetError> {
+    Ok(Response { status, body, elapsed: Duration::from_millis(5) })
+}
+
+fn json_response(v: Value) -> Result<Response, NetError> {
+    response(200, v.to_string().into_bytes())
+}
+
+fn query(url: &str) -> BTreeMap<String, String> {
+    url.split_once('?')
+        .map(|(_, q)| q)
+        .unwrap_or("")
+        .split('&')
+        .filter_map(|p| p.split_once('='))
+        .map(|(k, v)| (k.to_owned(), v.replace("%2C", ",").replace('+', " ")))
+        .collect()
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        Fake::new()
+    }
+}
+
+impl Fake {
+    pub fn new() -> Fake {
+        let films: Vec<(String, u32, String)> = CATALOG
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .filter_map(|l| {
+                let mut f = l.split('\t');
+                Some((f.next()?.to_owned(), f.next()?.parse().ok()?, f.next()?.to_owned()))
+            })
+            .collect();
+        let mut titles = Vec::new();
+        let mut id = 1000u64;
+        for (kind, count) in TYPES {
+            for i in 0..count {
+                let (poster, year, title) = &films[(i * 7 + kind.len()) % films.len()];
+                let embedded = POSTERS.iter().any(|(n, _)| n == poster);
+                titles.push(Title {
+                    id,
+                    kind,
+                    title: title.clone(),
+                    year: (*year + (i as u32 * 13) % 60).min(2026),
+                    poster: if embedded { format!("{BASE}/posters/{poster}.jpg") } else { String::new() },
+                    quality: [2160, 1080, 1080, 720][i % 4],
+                });
+                id += 1;
+            }
+        }
+        let state = State { streaming_type: 4, ..State::default() };
+        Fake { titles, state: Mutex::new(state) }
+    }
+
+    fn title(&self, id: u64) -> Option<&Title> {
+        self.titles.iter().find(|t| t.id == id)
+    }
+
+    fn card(&self, t: &Title) -> Value {
+        json!({
+            "id": t.id, "title": t.title, "type": t.kind, "year": t.year,
+            "posters": {"small": "", "medium": t.poster, "big": t.poster, "wide": t.poster},
+            "imdb_rating": 3.5 + (t.id % 50) as f64 / 10.0, "kinopoisk_rating": 5.5 + (t.id % 35) as f64 / 10.0,
+            "rating_percentage": 50 + t.id % 50, "quality": t.quality,
+        })
+    }
+
+    fn of_kind(&self, kind: &str) -> Vec<&Title> {
+        self.titles.iter().filter(|t| t.kind == kind).collect()
+    }
+
+    fn page(&self, items: Vec<Value>, q: &BTreeMap<String, String>) -> Value {
+        let perpage = q.get("perpage").and_then(|p| p.parse().ok()).unwrap_or(20usize).max(1);
+        let page = q.get("page").and_then(|p| p.parse().ok()).unwrap_or(1usize).max(1);
+        let total = items.len().div_ceil(perpage).max(1);
+        let slice: Vec<Value> = items.into_iter().skip((page - 1) * perpage).take(perpage).collect();
+        json!({"items": slice, "pagination": {"total": total, "current": page, "perpage": perpage, "total_items": total * perpage}})
+    }
+
+    /// One video or episode as /v1/items/<id> sends it.
+    fn video(&self, s: &State, id: u64, season: u32, number: u32, title: &str, links: bool) -> Value {
+        let media = id * 100 + season as u64 * 10 + number as u64;
+        let (time, status) = s.progress.get(&(id, season, number)).copied().unwrap_or((0, -1));
+        // Every fourth title plays Apple's stream, which has two voices.
+        let two_voices = id.is_multiple_of(4);
+        let files: Vec<Value> = if two_voices {
+            vec![json!({"quality": "1080p", "url": {"hls4": BIPBOP, "hls2": BIPBOP}})]
+        } else {
+            MUX_FILES
+                .iter()
+                .map(|(q, path)| {
+                    let variant = format!("{MUX}/{path}");
+                    json!({"quality": q, "url": {"hls4": format!("{MUX}/x36xhzz.m3u8"), "hls": variant, "http": variant}})
+                })
+                .collect()
+        };
+        // Like nolinks=1: the qualities without their addresses.
+        let files: Vec<Value> =
+            if links { files } else { files.iter().map(|f| json!({"quality": f["quality"], "url": {}})).collect() };
+        json!({
+            "id": media, "number": number, "title": title,
+            "thumbnail": "", "duration": MUX_SECONDS,
+            "watched": if status == 1 { 1 } else { 0 },
+            "watching": {"status": status, "time": time},
+            "audios": [
+                {"id": 1, "index": 1, "codec": "aac", "channels": 2, "lang": "rus", "type": {"id": 1, "title": "Дубляж"}, "author": {"id": 5, "title": "Студия"}},
+                {"id": 2, "index": 2, "codec": "ac3", "channels": 6, "lang": "eng", "type": {"id": 3, "title": "Оригинал"}, "author": null},
+            ],
+            "subtitles": [
+                {"lang": "rus", "shift": 0, "embed": false, "forced": false, "file": "rus.srt", "url": format!("{BASE}/subs/{media}-rus.srt")},
+                {"lang": "eng", "shift": 0, "embed": false, "forced": false, "file": "eng.srt", "url": format!("{BASE}/subs/{media}-eng.srt")},
+            ],
+            "files": files,
+        })
+    }
+
+    fn details(&self, t: &Title, s: &State) -> Value {
+        let mut item = self.card(t);
+        item["plot"] = Value::String(format!(
+            "Подставной KinoPub тестовой сборки. {} — описание в три строки, чтобы проверить, как карточка обрезает длинный текст и что видно в полной информации. Видео — открытые тестовые потоки.",
+            t.title
+        ));
+        item["director"] = "Анна Режиссёрова, Пётр Постановщиков".into();
+        item["cast"] =
+            "Актёр Первый, Актриса Вторая, Актёр Третий, Актриса Четвёртая, Актёр Пятый, Актриса Шестая, Актёр Седьмой"
+                .into();
+        item["countries"] = json!([{"id": 1, "title": "США"}, {"id": 2, "title": "Франция"}]);
+        item["genres"] =
+            json!([{"id": 2, "title": "Драма", "type": "movie"}, {"id": 4, "title": "Фантастика", "type": "movie"}]);
+        item["duration"] = json!({"average": if is_series(t.kind) { 2700 } else { 5400 }, "total": 54000});
+        item["finished"] = json!(t.id % 2);
+        if t.id.is_multiple_of(2) {
+            item["trailer"] = json!({"id": 1, "url": format!("{MUX}/{}", MUX_FILES[1].1)});
+        }
+        if is_series(t.kind) {
+            let seasons: Vec<Value> = shape(t.id)
+                .iter()
+                .enumerate()
+                .map(|(si, &n)| {
+                    let season = si as u32 + 1;
+                    let episodes: Vec<Value> =
+                        (1..=n).map(|e| self.video(s, t.id, season, e, &format!("Серия номер {e}"), false)).collect();
+                    json!({"number": season, "episodes": episodes})
+                })
+                .collect();
+            item["seasons"] = Value::Array(seasons);
+        } else {
+            let mut videos = vec![self.video(s, t.id, 0, 1, "", false)];
+            if t.id.is_multiple_of(5) {
+                videos.push(self.video(s, t.id, 0, 2, "Режиссёрская версия", false));
+            }
+            item["videos"] = Value::Array(videos);
+        }
+        item
+    }
+
+    fn media(&self, mid: u64) -> Option<(u64, u32, u32)> {
+        let (id, rest) = (mid / 100, mid % 100);
+        self.title(id).map(|_| (id, (rest / 10) as u32, (rest % 10) as u32))
+    }
+
+    fn subtitles(media: &str) -> Vec<u8> {
+        let lang = if media.ends_with("eng.srt") { "Subtitle" } else { "Субтитр" };
+        let mut out = String::new();
+        for i in 0..160u32 {
+            let (a, b) = (i * 4 + 1, i * 4 + 3);
+            out.push_str(&format!(
+                "{}\r\n00:{:02}:{:02},000 --> 00:{:02}:{:02},500\r\n{lang} {}\r\n\r\n",
+                i + 1,
+                a / 60,
+                a % 60,
+                b / 60,
+                b % 60,
+                i + 1
+            ));
+        }
+        out.into_bytes()
+    }
+
+    /// What the scenarios check: positions sent, marks and lists.
+    pub fn state(&self) -> String {
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        json!({
+            "marks": s.marks.len(),
+            "last_marks": s.marks.iter().rev().take(5).collect::<Vec<_>>(),
+            "toggles": s.toggles,
+            "watchlist": s.watchlist.len(),
+            "bookmarked": s.folders.values().map(BTreeSet::len).sum::<usize>(),
+            "settings_applied": s.settings_applied,
+            "streaming_type": s.streaming_type,
+        })
+        .to_string()
+    }
+
+    fn get(&self, path: &str, url: &str) -> Result<Response, NetError> {
+        let q = query(url);
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let num = |k: &str| q.get(k).and_then(|v| v.parse::<u64>().ok());
+        match path {
+            "/v1/items" => {
+                let kind = q.get("type").map_or("movie", String::as_str).to_owned();
+                let items: Vec<Value> = self.of_kind(&kind).into_iter().map(|t| self.card(t)).collect();
+                json_response(self.page(items, &q))
+            }
+            "/v1/items/fresh" | "/v1/items/hot" | "/v1/items/popular" => {
+                let kind = q.get("type").map_or("movie", String::as_str).to_owned();
+                let items: Vec<Value> = self.of_kind(&kind).into_iter().rev().map(|t| self.card(t)).collect();
+                json_response(self.page(items, &q))
+            }
+            "/v1/items/similar" => {
+                let id = num("id").unwrap_or(0);
+                let kind = self.title(id).map_or("movie", |t| t.kind);
+                let items: Vec<Value> =
+                    self.of_kind(kind).into_iter().filter(|t| t.id != id).take(10).map(|t| self.card(t)).collect();
+                json_response(json!({"items": items}))
+            }
+            "/v1/items/media-links" => {
+                let Some((id, season, number)) = num("mid").and_then(|m| self.media(m)) else {
+                    return response(404, b"{}".to_vec());
+                };
+                let v = self.video(&s, id, season, number, "", true);
+                json_response(json!({"id": num("mid"), "files": v["files"], "subtitles": v["subtitles"]}))
+            }
+            "/v1/watching/movies" => {
+                let items: Vec<Value> =
+                    self.of_kind("movie").into_iter().skip(2).take(4).map(|t| self.card(t)).collect();
+                json_response(json!({"items": items}))
+            }
+            "/v1/watching/serials" => {
+                let mut items: Vec<Value> = Vec::new();
+                for t in self
+                    .of_kind("serial")
+                    .into_iter()
+                    .take(3)
+                    .chain(self.titles.iter().filter(|t| s.watchlist.contains(&t.id)))
+                {
+                    let total: u32 = shape(t.id).iter().sum();
+                    let watched =
+                        s.progress.iter().filter(|((id, _, _), (_, st))| *id == t.id && *st == 1).count() as u32;
+                    let mut c = self.card(t);
+                    c["total"] = json!(total);
+                    c["watched"] = json!(watched);
+                    c["new"] = json!(total - watched.min(total));
+                    if !items.iter().any(|i| i["id"] == c["id"]) {
+                        items.push(c);
+                    }
+                }
+                json_response(json!({"items": items}))
+            }
+            "/v1/watching" => {
+                let Some(t) = num("id").and_then(|id| self.title(id)) else { return response(404, b"{}".to_vec()) };
+                json_response(json!({"item": self.details(t, &s)}))
+            }
+            "/v1/watching/marktime" => {
+                let (id, time) = (num("id").unwrap_or(0), num("time").unwrap_or(0) as u32);
+                let (video, season) = (num("video").unwrap_or(1) as u32, num("season").unwrap_or(0) as u32);
+                let status = if time + 60 >= MUX_SECONDS { 1 } else { 0 };
+                s.progress.insert((id, season, video), (time, status));
+                s.marks.push(format!("s{season}e{video} {time}"));
+                json_response(json!({"status": 200}))
+            }
+            "/v1/watching/toggle" => {
+                let (id, video, season) =
+                    (num("id").unwrap_or(0), num("video").unwrap_or(1) as u32, num("season").unwrap_or(0) as u32);
+                let entry = s.progress.entry((id, season, video)).or_insert((0, -1));
+                *entry = if entry.1 == 1 { (0, -1) } else { (entry.0, 1) };
+                s.toggles += 1;
+                json_response(json!({"status": 200}))
+            }
+            "/v1/genres" => json_response(json!({"items": [
+                {"id": 2, "title": "Драма", "type": "movie"}, {"id": 4, "title": "Фантастика", "type": "movie"},
+                {"id": 3, "title": "Комедия", "type": "movie"},
+            ]})),
+            "/v1/countries" => {
+                json_response(json!({"items": [{"id": 1, "title": "США"}, {"id": 2, "title": "Франция"}]}))
+            }
+            "/v1/user" => json_response(
+                json!({"user": {"username": "fake", "avatar": "", "subscription": {"active": true, "end_time": 1798761600, "days": 99}}}),
+            ),
+            "/v1/bookmarks" => {
+                let items: Vec<Value> = [(1u64, "Избранное"), (2, "Посмотреть позже"), (3, "Для детей")]
+                    .iter()
+                    .map(|(id, title)| json!({"id": id, "title": title, "count": s.folders.get(id).map_or(0, BTreeSet::len)}))
+                    .collect();
+                json_response(json!({"items": items}))
+            }
+            "/v1/bookmarks/get-item-folders" => {
+                let item = num("item").unwrap_or(0);
+                let folders: Vec<Value> = s
+                    .folders
+                    .iter()
+                    .filter(|(_, ids)| ids.contains(&item))
+                    .map(|(id, _)| json!({"id": id, "title": ""}))
+                    .collect();
+                json_response(json!({"folders": folders}))
+            }
+            "/v1/device/info" => {
+                let st = s.streaming_type;
+                json_response(json!({"device": {"id": 42, "settings": {
+                    "streamingType": {"value": [
+                        {"id": 1, "label": "HLS", "selected": u8::from(st == 1)},
+                        {"id": 2, "label": "HLS2", "selected": u8::from(st == 2)},
+                        {"id": 4, "label": "HLS4", "selected": u8::from(st == 4)},
+                    ]},
+                    "serverLocation": {"value": [{"id": 7, "label": "Германия", "selected": 1}, {"id": 8, "label": "Нидерланды", "selected": 0}]},
+                }}}))
+            }
+            p if p.starts_with("/v1/items/") => {
+                let id = p.trim_start_matches("/v1/items/").parse::<u64>().unwrap_or(0);
+                match self.title(id) {
+                    Some(t) => json_response(json!({"item": self.details(t, &s)})),
+                    None => response(404, b"{}".to_vec()),
+                }
+            }
+            p if p.starts_with("/posters/") => {
+                let name = p.trim_start_matches("/posters/").trim_end_matches(".jpg");
+                match POSTERS.iter().find(|(n, _)| *n == name) {
+                    Some((_, bytes)) => response(200, bytes.to_vec()),
+                    None => response(404, Vec::new()),
+                }
+            }
+            p if p.starts_with("/subs/") => response(200, Self::subtitles(p)),
+            _ => response(404, b"{}".to_vec()),
+        }
+    }
+
+    fn post(&self, path: &str, url: &str, body: Option<&Body>) -> Result<Response, NetError> {
+        let q = query(url);
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let json_body: Value = match body {
+            Some(Body::Json(j)) => serde_json::from_str(j).unwrap_or(Value::Null),
+            _ => Value::Null,
+        };
+        let field = |k: &str| json_body[k].as_u64().unwrap_or(0);
+        match path {
+            "/v1/device/notify" => json_response(json!({"status": 200})),
+            "/v1/watching/togglewatchlist" => {
+                let id = q.get("id").and_then(|v| v.parse().ok()).unwrap_or(0);
+                if !s.watchlist.remove(&id) {
+                    s.watchlist.insert(id);
+                }
+                json_response(json!({"status": 200}))
+            }
+            "/v1/bookmarks/add" => {
+                s.folders.entry(field("folder")).or_default().insert(field("item"));
+                json_response(json!({"status": 200}))
+            }
+            "/v1/bookmarks/remove-item" => {
+                if let Some(ids) = s.folders.get_mut(&field("folder")) {
+                    ids.remove(&field("item"));
+                }
+                json_response(json!({"status": 200}))
+            }
+            p if p.starts_with("/v1/device/") && p.ends_with("/settings") => {
+                if let Some(t) = json_body["streamingType"].as_u64() {
+                    s.streaming_type = t;
+                }
+                s.settings_applied += 1;
+                json_response(json!({"status": 200}))
+            }
+            // Signing in: a code that is approved at once.
+            "/oauth2/device" => json_response(json!({
+                "code": "fake-code", "user_code": "FAKE00", "verification_uri": "https://kino.pub/device",
+                "expires_in": 300, "interval": 1, "access_token": "fake", "refresh_token": "fake", "expires_in_token": 3600,
+            })),
+            "/oauth2/token" => {
+                json_response(json!({"access_token": "fake", "refresh_token": "fake", "expires_in": 315360000}))
+            }
+            _ => response(404, b"{}".to_vec()),
+        }
+    }
+}
+
+impl Transport for Fake {
+    fn send(&self, request: &Request) -> Result<Response, NetError> {
+        let Some(rest) = request.url.strip_prefix(BASE) else {
+            return Err(NetError::Connection("the made-up KinoPub answers only its own addresses".into()));
+        };
+        let path = rest.split('?').next().unwrap_or("");
+        match request.method {
+            "POST" => self.post(path, rest, request.body.as_ref()),
+            _ => self.get(path, rest),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::details;
+
+    #[test]
+    fn answers_what_the_card_and_the_player_ask() {
+        let fake = Fake::new();
+        let movie = fake.of_kind("movie")[0].id;
+        let get = |url: String| fake.send(&Request::get(url)).unwrap();
+        let r = get(format!("{BASE}/v1/items/{movie}?nolinks=1"));
+        let d = details::parse_details(&r.body).unwrap();
+        assert_eq!(d.item.id, movie);
+        assert!(!d.videos.is_empty() && d.seasons.is_empty());
+        let series = fake.of_kind("serial")[0].id;
+        let d = details::parse_details(&get(format!("{BASE}/v1/items/{series}?nolinks=1")).body).unwrap();
+        assert!(d.seasons.len() >= 2);
+        let mid = &d.seasons[0].episodes[0].media_id;
+        let links = details::parse_media_links(&get(format!("{BASE}/v1/items/media-links?mid={mid}")).body).unwrap();
+        assert!(!links.files.is_empty() && links.subtitles.len() == 2);
+        // A position goes in and comes back as progress.
+        get(format!("{BASE}/v1/watching/marktime?id={series}&time=120&video=1&season=1"));
+        let p = details::parse_progress(
+            &get(format!("{BASE}/v1/watching?id={series}&video=1&season=1")).body,
+            Some(1),
+            Some(1),
+        );
+        assert_eq!(p.and_then(|w| w.time), Some(120.0));
+        assert!(fake.state().contains("\"marks\":1"));
+        let subs = crate::subtitles::parse(&get(links.subtitles[0].url.clone()).body);
+        assert!(subs.len() > 100);
+        assert!(fake.send(&Request::get("https://example.com/x".into())).is_err());
+    }
+}

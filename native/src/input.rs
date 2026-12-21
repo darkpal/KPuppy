@@ -39,6 +39,14 @@ pub const SC_WEBOS_EXIT: i32 = 505;
 /// Play on LG's Magic Remote (MR20GA, webOS 5.4.1): not in SDL_webOS.h, seen
 /// on the owner's TV.
 pub const SC_WEBOS_PLAY: i32 = 450;
+/// The 0 key (digits arrive as keyboard 1–9 and 0, 30–39).
+pub const SC_0: i32 = 39;
+pub const SC_PAUSE: i32 = 72;
+pub const SC_STOP: i32 = 120;
+pub const SC_AUDIO_STOP: i32 = 260;
+pub const SC_AUDIO_PLAY: i32 = 261;
+pub const SC_AUDIO_REWIND: i32 = 285;
+pub const SC_AUDIO_FORWARD: i32 = 286;
 
 pub const SDLK_ESCAPE: i32 = 27;
 pub const SDLK_AC_BACK: i32 = 0x4000_010E;
@@ -85,11 +93,20 @@ pub enum Button {
     /// keyboard.
     ChannelUp,
     ChannelDown,
+    /// The media keys: Play and Pause on the owner's Magic Remote (450 and
+    /// 72), Stop, rewind and fast forward on remotes that have them.
+    Play,
+    Pause,
+    Stop,
+    Rewind,
+    Forward,
+    /// The 0 key: stream details in the player (proposal 12).
+    Info,
 }
 
 impl Button {
     /// Number of buttons, for tables indexed by `Button as usize`.
-    pub const COUNT: usize = 13;
+    pub const COUNT: usize = 19;
     #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
     pub const ALL: [Button; Button::COUNT] = [
         Button::Up,
@@ -105,6 +122,12 @@ impl Button {
         Button::Blue,
         Button::ChannelUp,
         Button::ChannelDown,
+        Button::Play,
+        Button::Pause,
+        Button::Stop,
+        Button::Rewind,
+        Button::Forward,
+        Button::Info,
     ];
 
     pub const COLORS: [Button; 4] = [Button::Red, Button::Green, Button::Yellow, Button::Blue];
@@ -124,6 +147,12 @@ impl Button {
             Button::Blue => "Blue",
             Button::ChannelUp => "ChannelUp",
             Button::ChannelDown => "ChannelDown",
+            Button::Play => "Play",
+            Button::Pause => "Pause",
+            Button::Stop => "Stop",
+            Button::Rewind => "Rewind",
+            Button::Forward => "Forward",
+            Button::Info => "0",
         }
     }
 }
@@ -146,6 +175,12 @@ pub fn classify(scancode: i32, keycode: i32) -> Option<Button> {
         SC_WEBOS_BLUE | SC_F4 => Button::Blue,
         SC_WEBOS_CH_UP | SC_PAGEUP => Button::ChannelUp,
         SC_WEBOS_CH_DOWN | SC_PAGEDOWN => Button::ChannelDown,
+        SC_WEBOS_PLAY | SC_AUDIO_PLAY => Button::Play,
+        SC_PAUSE => Button::Pause,
+        SC_STOP | SC_AUDIO_STOP => Button::Stop,
+        SC_AUDIO_REWIND => Button::Rewind,
+        SC_AUDIO_FORWARD => Button::Forward,
+        SC_0 => Button::Info,
         _ => match keycode {
             SDLK_AC_BACK | SDLK_ESCAPE => Button::Back,
             _ => return None,

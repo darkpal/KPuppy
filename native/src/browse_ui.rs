@@ -84,35 +84,57 @@ pub struct Painter<'a> {
 }
 
 impl Painter<'_> {
-    fn px(&self, v: f32) -> f32 {
+    pub(crate) fn px(&self, v: f32) -> f32 {
         (v * self.s).round()
     }
 
-    fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: Color) {
+    pub(crate) fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: Color) {
         let (x0, y0) = (self.px(x), self.px(y));
         let (x1, y1) = (self.px(x + w), self.px(y + h));
         self.gfx.rect(x0, y0, x1 - x0, y1 - y0, c);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: Color) {
+    pub(crate) fn round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: Color) {
         let (x0, y0) = (self.px(x), self.px(y));
         let (x1, y1) = (self.px(x + w), self.px(y + h));
         self.gfx.round_rect(x0, y0, x1 - x0, y1 - y0, r * self.s, c);
     }
 
-    /// A rounded box with a border `t` wide.
-    #[allow(clippy::too_many_arguments)]
-    fn bordered(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, border: Color, fill: Color) {
-        self.round_rect(x, y, w, h, r, border);
-        self.round_rect(x + t, y + t, w - 2.0 * t, h - 2.0 * t, (r - t).max(0.0), fill);
+    /// `text` in at most `max_lines` lines of `max_w` base units.
+    pub(crate) fn lines(&mut self, font: usize, size: f32, text: &str, max_w: f32, max_lines: usize) -> Vec<String> {
+        let style = self.style(font, size);
+        self.text.lines(style, text, max_w * self.s, max_lines)
     }
 
-    fn style(&self, font: usize, size: f32) -> Style {
+    /// A vertical gradient in base units.
+    pub(crate) fn gradient(&mut self, x: f32, y: f32, w: f32, h: f32, top: Color, bottom: Color) {
+        let (x0, y0) = (self.px(x), self.px(y));
+        let (x1, y1) = (self.px(x + w), self.px(y + h));
+        self.gfx.gradient(x0, y0, x1 - x0, y1 - y0, top, bottom);
+    }
+
+    /// A rounded box with a border `t` wide, painted as CSS does: the fill
+    /// under the whole box, the border over it, so either may be see-through.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn bordered(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, border: Color, fill: Color) {
+        self.round_rect(x, y, w, h, r, fill);
+        self.outline(x, y, w, h, r, t, border);
+    }
+
+    /// The border of a rounded box, `t` wide, inside it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn outline(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, c: Color) {
+        let (x0, y0) = (self.px(x), self.px(y));
+        let (x1, y1) = (self.px(x + w), self.px(y + h));
+        self.gfx.round_outline(x0, y0, x1 - x0, y1 - y0, r * self.s, (t * self.s).max(1.0), c);
+    }
+
+    pub(crate) fn style(&self, font: usize, size: f32) -> Style {
         Style { font, px: (size * self.s).max(6.0) }
     }
 
-    fn measure(&mut self, font: usize, size: f32, text: &str) -> f32 {
+    pub(crate) fn measure(&mut self, font: usize, size: f32, text: &str) -> f32 {
         let style = self.style(font, size);
         self.text.measure(style, text) / self.s
     }
@@ -120,7 +142,17 @@ impl Painter<'_> {
     /// Text in a CSS line box of `line` height whose top is at `y`; returns
     /// the width drawn in base units.
     #[allow(clippy::too_many_arguments)]
-    fn text_box(&mut self, font: usize, size: f32, line: f32, x: f32, y: f32, text: &str, c: Color, max_w: f32) -> f32 {
+    pub(crate) fn text_box(
+        &mut self,
+        font: usize,
+        size: f32,
+        line: f32,
+        x: f32,
+        y: f32,
+        text: &str,
+        c: Color,
+        max_w: f32,
+    ) -> f32 {
         let style = self.style(font, size);
         let baseline = self.px(y) + self.text.baseline_in(style, line * self.s);
         let x = self.px(x);
@@ -129,18 +161,18 @@ impl Painter<'_> {
 
     /// Text centred horizontally on `cx`.
     #[allow(clippy::too_many_arguments)]
-    fn text_centred(&mut self, font: usize, size: f32, line: f32, cx: f32, y: f32, text: &str, c: Color) {
+    pub(crate) fn text_centred(&mut self, font: usize, size: f32, line: f32, cx: f32, y: f32, text: &str, c: Color) {
         let w = self.measure(font, size, text);
         self.text_box(font, size, line, cx - w / 2.0, y, text, c, w + 2.0);
     }
 
-    fn icon(&mut self, icon: Icon, x: f32, y: f32, size: f32, c: Color) {
+    pub(crate) fn icon(&mut self, icon: Icon, x: f32, y: f32, size: f32, c: Color) {
         let (x, y, size) = (self.px(x), self.px(y), self.px(size));
         self.text.draw_icon(self.gfx, icon, x, y, size, c);
     }
 
     /// Clips to a base-unit rectangle, within the clip already in effect.
-    fn clip(&mut self, x: f32, y: f32, w: f32, h: f32) {
+    pub(crate) fn clip(&mut self, x: f32, y: f32, w: f32, h: f32) {
         let (x0, y0) = (self.px(x) as i32, self.px(y) as i32);
         let (x1, y1) = (self.px(x + w) as i32, self.px(y + h) as i32);
         let mut r = (x0, y0, x1, y1);
@@ -152,18 +184,18 @@ impl Painter<'_> {
         self.gfx.clip(Some(rect));
     }
 
-    fn unclip(&mut self) {
+    pub(crate) fn unclip(&mut self) {
         self.clips.pop();
         self.gfx.clip(self.clips.last().copied());
     }
 
-    fn poster_key(&self, item: &Item, style: &CardStyle, scale: f32) -> ImageKey {
+    pub(crate) fn poster_key(&self, item: &Item, style: &CardStyle, scale: f32) -> ImageKey {
         let _ = scale;
         ImageKey { id: item.id, width: self.px(style.poster_w) as u32, height: self.px(style.poster_h) as u32 }
     }
 
     /// The poster texture and its age if ready; otherwise asks for it.
-    fn poster(&mut self, item: &Item, style: &CardStyle, priority: i32) -> Option<(ImageTexture, f32)> {
+    pub(crate) fn poster(&mut self, item: &Item, style: &CardStyle, priority: i32) -> Option<(ImageTexture, f32)> {
         if item.poster.is_empty() {
             return None;
         }
@@ -171,7 +203,7 @@ impl Painter<'_> {
         self.images.get(key, priority, || Source::Url(item.poster.clone()))
     }
 
-    fn prefetch(&mut self, item: &Item, style: &CardStyle, priority: i32) {
+    pub(crate) fn prefetch(&mut self, item: &Item, style: &CardStyle, priority: i32) {
         if !item.poster.is_empty() {
             let key = self.poster_key(item, style, 1.0);
             self.images.prefetch(key, priority, || Source::Url(item.poster.clone()));
@@ -192,23 +224,23 @@ pub fn rating_text(value: f32) -> String {
     if value > 0.0 { format!("{value:.1}") } else { "—".to_owned() }
 }
 
-fn ease(t: f32) -> f32 {
+pub(crate) fn ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     1.0 - (1.0 - t) * (1.0 - t)
 }
 
-struct CardDraw<'a> {
-    x: f32,
-    y: f32,
+pub(crate) struct CardDraw<'a> {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
     /// None: an empty card of a row or grid still loading.
-    item: Option<&'a Item>,
-    style: CardStyle,
-    focused: bool,
+    pub(crate) item: Option<&'a Item>,
+    pub(crate) style: CardStyle,
+    pub(crate) focused: bool,
     /// 1 normally; up to 1 + FOCUS_SCALE while focused.
-    scale: f32,
-    poster: Option<(ImageTexture, f32)>,
+    pub(crate) scale: f32,
+    pub(crate) poster: Option<(ImageTexture, f32)>,
     /// Seconds the card has had the focus (for the scrolling title).
-    focus_age: f64,
+    pub(crate) focus_age: f64,
 }
 
 impl CardDraw<'_> {
@@ -224,7 +256,7 @@ impl CardDraw<'_> {
 
 /// How much a card is grown: the focused one grows in, the one that just
 /// lost the focus shrinks back.
-fn card_scale(b: &Browse, key: FocusKey, now: f64) -> f32 {
+pub(crate) fn card_scale(b: &Browse, key: FocusKey, now: f64) -> f32 {
     if key == b.focus {
         1.0 + FOCUS_SCALE * ease(((now - b.focus_since) / FOCUS_GROW) as f32)
     } else if key == b.focus_prev.0 {
@@ -432,7 +464,7 @@ fn draw_grid(p: &mut Painter, b: &Browse) {
 }
 
 /// Eight dots on a circle, the brightest turning once a second.
-fn draw_spinner(p: &mut Painter, cx: f32, cy: f32, radius: f32) {
+pub(crate) fn draw_spinner(p: &mut Painter, cx: f32, cy: f32, radius: f32) {
     let turn = (p.now % 1.0) as f32;
     for i in 0..8 {
         let a = i as f32 / 8.0 * std::f32::consts::TAU;
@@ -627,7 +659,7 @@ fn format_date(unix: i64, lang: Lang) -> String {
     }
 }
 
-fn draw_cards(p: &mut Painter, cards: &[CardDraw]) {
+pub(crate) fn draw_cards(p: &mut Painter, cards: &[CardDraw]) {
     let normal: Vec<&CardDraw> = cards.iter().filter(|c| !c.focused && c.scale <= 1.0).collect();
     card_pass(p, &normal);
     // Cards still shrinking back, then the focused one, over the others.
@@ -638,7 +670,7 @@ fn draw_cards(p: &mut Painter, cards: &[CardDraw]) {
     }
 }
 
-fn card_pass(p: &mut Painter, cards: &[&CardDraw]) {
+pub(crate) fn card_pass(p: &mut Painter, cards: &[&CardDraw]) {
     let b = CardStyle::BORDER;
     // Focused card: shadow and red fill (border and caption).
     for c in cards.iter().filter(|c| c.focused) {
@@ -711,7 +743,7 @@ fn marquee(p: &mut Painter, c: &CardDraw, title: &str, first: &str, x: f32, y: f
 
 /// Quality and year badges, new episodes, the ratings bar and the bar of
 /// watched episodes.
-fn card_overlays(p: &mut Painter, c: &CardDraw, item: &Item) {
+pub(crate) fn card_overlays(p: &mut Painter, c: &CardDraw, item: &Item) {
     let st = &c.style;
     let (px0, py0, pw, ph) = c.poster_box();
     let badge = |p: &mut Painter, x_right: Option<f32>, x: f32, y: f32, text: &str, font: usize, bg: Color| {
@@ -734,9 +766,13 @@ fn card_overlays(p: &mut Painter, c: &CardDraw, item: &Item) {
     if let Some(e) = episodes.filter(|e| e.new > 0) {
         badge(p, Some(right), 0.0, y, &format!("+{}", e.new), BOLD, RED);
     }
-    // Watched episodes along the bottom edge (proposal 6).
-    if let Some(e) = episodes {
-        let share = (e.watched as f32 / e.total as f32).clamp(0.0, 1.0);
+    // Watched episodes, or how much of a film was watched, along the bottom
+    // edge (proposal 6).
+    let watched = match episodes {
+        Some(e) => Some((e.watched as f32 / e.total as f32).clamp(0.0, 1.0)),
+        None => (item.watched > 0.0).then_some(item.watched.min(1.0)),
+    };
+    if let Some(share) = watched {
         p.rect(px0, py0 + ph - 4.0, pw, 4.0, PROGRESS_BG);
         p.rect(px0, py0 + ph - 4.0, (pw * share).round(), 4.0, RED);
     }
@@ -745,7 +781,7 @@ fn card_overlays(p: &mut Painter, c: &CardDraw, item: &Item) {
     }
     // Ratings bar: three equal columns (left, centre, right) inside 6 px.
     let h = st.rating_icon.max(st.ratings_px) + 8.0;
-    let (bx, by, bw) = (px0 + 6.0, py0 + ph - 6.0 - h - if episodes.is_some() { 2.0 } else { 0.0 }, pw - 12.0);
+    let (bx, by, bw) = (px0 + 6.0, py0 + ph - 6.0 - h - if watched.is_some() { 2.0 } else { 0.0 }, pw - 12.0);
     p.round_rect(bx, by, bw, h, 4.0, RATINGS_BG);
     let inner_w = bw - 12.0;
     let col_w = (inner_w - 8.0) / 3.0;
@@ -779,7 +815,7 @@ fn card_overlays(p: &mut Painter, c: &CardDraw, item: &Item) {
     }
 }
 
-fn draw_menu(p: &mut Painter, b: &Browse) {
+pub(crate) fn draw_menu(p: &mut Painter, b: &Browse) {
     let view_h = b.view.1;
     let open = b.menu_open();
     let w = if open { MENU_W_OPEN } else { MENU_W };
@@ -810,7 +846,7 @@ fn draw_menu(p: &mut Painter, b: &Browse) {
     menu_item(p, b, MenuId::ALL.len() - 1, profile_top, w, open);
 }
 
-fn menu_item(p: &mut Painter, b: &Browse, i: usize, y: f32, w: f32, open: bool) {
+pub(crate) fn menu_item(p: &mut Painter, b: &Browse, i: usize, y: f32, w: f32, open: bool) {
     let id = MenuId::ALL[i];
     let focused = open && b.menu.focus == i;
     let selected = b.menu.selected == id;
@@ -845,7 +881,7 @@ pub fn clock_text(unix: i64, lang: Lang) -> Option<String> {
     })
 }
 
-fn draw_clock(p: &mut Painter, view: (f32, f32)) {
+pub(crate) fn draw_clock(p: &mut Painter, view: (f32, f32)) {
     let Some(text) = clock_text(p.unix, p.lang) else { return };
     let w = p.measure(MEDIUM, 26.0, &text) + 28.0;
     let (x, y) = (view.0 - 24.0 - w, 16.0 + p.top_inset);
@@ -853,7 +889,7 @@ fn draw_clock(p: &mut Painter, view: (f32, f32)) {
     p.text_box(MEDIUM, 26.0, 44.0, x + 14.0, y, &text, RATING_TEXT, w);
 }
 
-fn draw_toast(p: &mut Painter, b: &Browse) {
+pub(crate) fn draw_toast(p: &mut Painter, b: &Browse) {
     let Some((text, at)) = &b.toast else { return };
     let age = p.now - at;
     if !(0.0..TOAST_SECONDS).contains(&age) {

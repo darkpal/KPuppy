@@ -14,6 +14,9 @@ mod browse_ui;
 mod compat;
 #[cfg(feature = "test-channel")]
 mod control;
+mod details;
+#[cfg(feature = "test-channel")]
+mod fake;
 mod feed;
 mod fonts;
 mod gfx;
@@ -21,17 +24,24 @@ mod i18n;
 mod icons;
 mod images;
 mod input;
+mod item;
+mod item_ui;
 mod journal;
 mod kinopub;
 mod locale;
 mod luna;
 mod media;
 mod net;
+mod player;
+mod player_ui;
 mod probe;
 mod report;
 mod sdl;
+mod seasons;
 mod session;
 mod stats;
+mod store;
+mod subtitles;
 mod text;
 mod ui;
 #[cfg(feature = "test-channel")]
@@ -492,6 +502,13 @@ fn main() {
     };
     install_crash_handlers();
     let mut app = App::new(journal);
+    // On the TV the player's streams go to the media server; elsewhere a
+    // simulated stream stands in (native/SPEC.md section 5).
+    if cfg!(target_arch = "arm") {
+        app.opener = Box::new(|uri: &str, window: &str| {
+            media::Media::load(uri, window, APP_ID).map(|m| Box::new(m) as Box<dyn player::Stream>)
+        });
+    }
     app.journal.log(
         uptime_ms(),
         "info",
@@ -505,7 +522,11 @@ fn main() {
     let mut control = test_build::start(&mut app);
 
     // KinoPub: the session and the last home screen from the data folder.
-    let net_dir = data_dir.as_ref().map(|(d, _)| d.clone());
+    #[cfg_attr(not(feature = "test-channel"), allow(unused_mut))]
+    let mut net_dir = data_dir.as_ref().map(|(d, _)| d.clone());
+    // Test builds: the made-up KinoPub for this launch, with its own folder.
+    #[cfg(feature = "test-channel")]
+    let fake = test_build::fake_kinopub(&mut app, &mut net_dir);
     let (lang, lang_source) = locale::initial(net_dir.as_deref());
     app.set_language(lang, 0.0);
     app.journal.log(uptime_ms(), "info", &format!("interface language {} ({lang_source})", lang.code()));
@@ -513,8 +534,15 @@ fn main() {
     // KinoPub sees the device as the web app on this TV: same user agent,
     // same entry in the account's device list (no app name).
     let (hardware, user_agent) = kinopub::web_identity(probe::webos_release().as_deref());
-    let transport: Arc<dyn net::Transport> = Arc::new(net::Http::new(user_agent));
-    let api_base = kinopub::base_url();
+    #[cfg_attr(not(feature = "test-channel"), allow(unused_mut))]
+    let mut transport: Arc<dyn net::Transport> = Arc::new(net::Http::new(user_agent));
+    #[cfg_attr(not(feature = "test-channel"), allow(unused_mut))]
+    let mut api_base = kinopub::base_url();
+    #[cfg(feature = "test-channel")]
+    if let Some(f) = &fake {
+        transport = Arc::clone(f) as Arc<dyn net::Transport>;
+        api_base = fake::BASE.to_owned();
+    }
     if api_base != kinopub::BASE_URL {
         app.journal.log(uptime_ms(), "warn", "KinoPub requests go to a test server (KPUPPY_API_BASE)");
     }
@@ -837,9 +865,10 @@ fn main() {
                 &view,
                 &images.stats,
                 &frame_info,
+                fake.as_deref(),
                 now,
             ));
-            view.test_banner = Some(test_build::banner(&control));
+            view.test_banner = Some(test_build::banner(&control, fake.is_some()));
         }
         if app.report_requested {
             app.report_requested = false;
@@ -882,7 +911,16 @@ fn main() {
         let video_lines = test_build::video_lines(&control);
         #[cfg(not(feature = "test-channel"))]
         let video_lines: Option<Vec<String>> = None;
-        gfx.transparent = video_lines.is_some();
+        // The player's video window: made when it wants one, removed once
+        // the player is gone and every stream let go of it.
+        manage_video_window(&mut app, &sdl);
+        for url in app.prefetch.drain(..) {
+            let key = item_ui::banner_key(&url, base, scale);
+            images.prefetch(key, 5, || images::Source::Url(url.clone()));
+        }
+        let player_shows =
+            *app.top() == Screen::Player && app.player.as_ref().is_some_and(|p| p.phase != player::Phase::Preparing);
+        gfx.transparent = video_lines.is_some() || player_shows;
         let t_begin = Instant::now();
         gfx.begin(draw_w, draw_h, ui::BG);
         images.begin_frame(now);
@@ -890,7 +928,7 @@ fn main() {
         if let Some(lines) = &video_lines {
             let mut screen = ui::Screen { gfx: &mut gfx, text: &mut text, s: scale, width: draw_w as f32 };
             ui::draw_video_probe(&mut screen, lines);
-        } else if matches!(app.top(), Screen::Browse | Screen::Auth) {
+        } else if matches!(app.top(), Screen::Browse | Screen::Auth | Screen::Item | Screen::Seasons | Screen::Player) {
             let mut painter = browse_ui::Painter {
                 gfx: &mut gfx,
                 text: &mut text,
@@ -904,6 +942,9 @@ fn main() {
             };
             match (app.top(), &app.auth) {
                 (Screen::Auth, Some(auth)) => browse_ui::draw_auth(&mut painter, auth, base),
+                (Screen::Item | Screen::Seasons | Screen::Player, _) => {
+                    draw_pages(&mut painter, &app, base);
+                }
                 _ => browse_ui::draw(&mut painter, &app.browse),
             }
             if app.back.is_armed(now) {
@@ -1063,6 +1104,28 @@ fn main() {
     }
     #[cfg(feature = "test-channel")]
     test_build::stop_video(&mut control, &sdl);
+    // The player leaves its position, then its streams unload before the
+    // video window goes (at most a few seconds).
+    let now = start.elapsed().as_secs_f64();
+    app.shutdown_player(now);
+    let waited = Instant::now();
+    while !app.releasing.is_empty() && waited.elapsed() < Duration::from_secs(4) {
+        app.releasing.retain_mut(|s| !s.released());
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    if let Some(api) = &mut app.api {
+        // The last position must leave: a moment for the request.
+        let sent = Instant::now();
+        while api.busy() > 0 && sent.elapsed() < Duration::from_millis(1500) {
+            let _ = api.poll();
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+    if let Some(id) = app.video_window.take()
+        && id != DESKTOP_WINDOW
+    {
+        sdl.webos_destroy_exported_window(&id);
+    }
     app.save_home_now();
     if let Some(api) = &mut app.api {
         api.shutdown();
@@ -1082,6 +1145,86 @@ fn main() {
     sdl.quit();
     // Marked clean only after SDL shut down without crashing.
     app.journal.close(probe::unix_now());
+}
+
+/// Stands in for the video window off the TV (the simulated player needs
+/// none).
+const DESKTOP_WINDOW: &str = "desktop";
+
+/// Makes the player's video window when it wants one; removes it once the
+/// player is gone and its streams let go.
+fn manage_video_window(app: &mut App, sdl: &Sdl) {
+    let wants = app.player.as_ref().is_some_and(|p| p.wants_window());
+    if wants && app.video_window.is_none() {
+        let id = if sdl.has_webos_extensions() { sdl.webos_create_exported_window(0) } else { None };
+        match id {
+            Some(id) => {
+                let screen = sdl::Rect { x: 0, y: 0, w: 1920, h: 1080 };
+                let placed = sdl.webos_set_exported_window(&id, screen, screen);
+                app.journal.log(uptime_ms(), "play", &format!("video window created, placed: {placed}"));
+                app.video_window = Some(id);
+            }
+            None => app.video_window = Some(DESKTOP_WINDOW.to_owned()),
+        }
+    } else if !wants
+        && app.player.is_none()
+        && app.releasing.is_empty()
+        && let Some(id) = app.video_window.take()
+        && id != DESKTOP_WINDOW
+    {
+        sdl.webos_destroy_exported_window(&id);
+        app.journal.log(uptime_ms(), "play", "video window removed");
+    }
+}
+
+/// The k-th screen of a kind in the stack (cards and seasons keep their
+/// state in lists, bottom first).
+fn nth_of(app: &App, index: usize, kind: &Screen) -> usize {
+    app.screens[..=index].iter().filter(|s| *s == kind).count().saturating_sub(1)
+}
+
+/// Draws a screen of the stack by its index: the browsing screens, a card,
+/// the seasons.
+fn draw_stack_screen(p: &mut browse_ui::Painter, app: &App, index: usize, base: (f32, f32)) {
+    match &app.screens[index] {
+        Screen::Item => {
+            if let Some(page) = app.items.get(nth_of(app, index, &Screen::Item)) {
+                item_ui::draw_item(p, page, base);
+            }
+        }
+        Screen::Seasons => {
+            if let Some(page) = app.seasons.get(nth_of(app, index, &Screen::Seasons)) {
+                item_ui::draw_seasons(p, page, base);
+            }
+        }
+        Screen::Browse => {
+            browse_ui::draw(p, &app.browse);
+            return;
+        }
+        _ => return,
+    }
+    // The side menu (collapsed, or open over the card), the clock and the
+    // toast, as over the browsing screens.
+    browse_ui::draw_menu(p, &app.browse);
+    browse_ui::draw_clock(p, base);
+    browse_ui::draw_toast(p, &app.browse);
+}
+
+/// The cards, the seasons and the player.
+fn draw_pages(p: &mut browse_ui::Painter, app: &App, base: (f32, f32)) {
+    let top = app.screens.len() - 1;
+    match (app.top(), &app.player) {
+        (Screen::Player, Some(player)) if player.phase == player::Phase::Preparing => {
+            // Preparing: the screen below stays, with a spinner over it.
+            if top > 0 {
+                draw_stack_screen(p, app, top - 1, base);
+            }
+            p.round_rect(base.0 / 2.0 - 60.0, base.1 / 2.0 - 60.0, 120.0, 120.0, 16.0, gfx::Color([0, 0, 0, 160]));
+            browse_ui::draw_spinner(p, base.0 / 2.0, base.1 / 2.0, 26.0);
+        }
+        (Screen::Player, Some(player)) => player_ui::draw(p, player, base),
+        _ => draw_stack_screen(p, app, top, base),
+    }
 }
 
 /// Test builds only: the control channel's side in the app (native/SPEC.md,
@@ -1113,6 +1256,35 @@ mod test_build {
         video: Option<crate::video_probe::Probe>,
         video_noted: String,
         video_window: Option<String>,
+    }
+
+    /// The made-up KinoPub, if this launch asked for it (`FAKE next` left
+    /// the marker, which is used once, or KPUPPY_FAKE=1): the app keeps its
+    /// session, home screen and playback file in `fake/` and is signed in.
+    pub fn fake_kinopub(
+        app: &mut App,
+        net_dir: &mut Option<std::path::PathBuf>,
+    ) -> Option<std::sync::Arc<crate::fake::Fake>> {
+        let dir = net_dir.clone()?;
+        let marker = dir.join(crate::fake::MARKER);
+        let asked = marker.exists() || std::env::var("KPUPPY_FAKE").is_ok_and(|v| v == "1");
+        let _ = std::fs::remove_file(&marker);
+        if !asked {
+            return None;
+        }
+        let fake_dir = dir.join(crate::fake::DIR);
+        let _ = std::fs::create_dir_all(&fake_dir);
+        let session = crate::session::Session::open(Some(fake_dir.join(crate::app::SESSION_FILE)));
+        if !session.logged_in() {
+            session.set(&crate::kinopub::Tokens {
+                access: "fake".into(),
+                refresh: "fake".into(),
+                expires_in: 315_360_000,
+            });
+        }
+        app.journal.log(uptime_ms(), "warn", "made-up KinoPub for this launch (test build)");
+        *net_dir = Some(fake_dir);
+        Some(std::sync::Arc::new(crate::fake::Fake::new()))
     }
 
     /// Starts listening with a fresh code. The code is shown on screen and
@@ -1235,14 +1407,15 @@ mod test_build {
         }
     }
 
-    pub fn banner(channel: &Channel) -> String {
+    pub fn banner(channel: &Channel, fake: bool) -> String {
         let state = match channel.control.status() {
             Status::Listening { code } => format!("канал управления: порт {}, код {code}", control::PORT),
             Status::Paired { peer } => format!("канал управления: подключён {peer}"),
             Status::Locked => "канал управления заблокирован: неверный код 5 раз, перезапустите приложение".to_owned(),
             Status::Failed(e) => format!("канал управления не работает: {e}"),
         };
-        format!("ТЕСТОВАЯ СБОРКА {} · пакет {PACKAGE_VERSION} · {state}", version_label())
+        let kinopub = if fake { " · ПОДСТАВНОЙ KINOPUB" } else { "" };
+        format!("ТЕСТОВАЯ СБОРКА {} · пакет {PACKAGE_VERSION}{kinopub} · {state}", version_label())
     }
 
     fn json_list<T>(items: impl IntoIterator<Item = T>, f: impl Fn(T) -> String) -> String {
@@ -1253,6 +1426,9 @@ mod test_build {
         match screen {
             Screen::Auth => "auth",
             Screen::Browse => app.browse.page_name(),
+            Screen::Item => "card",
+            Screen::Seasons => "seasons",
+            Screen::Player => "player",
             Screen::Probe => "probe",
             Screen::Diagnostics => "diagnostics",
             Screen::Report(_) => "report",
@@ -1316,6 +1492,18 @@ mod test_build {
                     let (x, y) = b.grid_cell(grid, grid.index, now);
                     let kinds = crate::browse::filter_kinds(section);
                     let set = json_list(kinds.iter(), |&k| format!("{}", crate::browse::filter_set(&data.filters, k)));
+                    // Where the titles the owner allows for tests on the
+                    // real account are (IMDb above 0 and below 5): positions
+                    // only, no names.
+                    let low = json_list(
+                        data.items
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, i)| i.imdb > 0.0 && i.imdb < 5.0)
+                            .map(|(n, _)| n)
+                            .take(30),
+                        |n| n.to_string(),
+                    );
                     let dropdown = match &grid.dropdown {
                         Some(d) => format!(
                             "{{\"kind\":\"{:?}\",\"focus\":{},\"options\":{}}}",
@@ -1326,7 +1514,7 @@ mod test_build {
                         None => "null".to_owned(),
                     };
                     format!(
-                        "{{\"role\":\"grid\",\"section\":\"{}\",\"index\":{},\"items\":{},\"total_items\":{},\"loading\":{},\"loading_more\":{},\"has_more\":{},\"failed\":{},\"columns\":{columns},\"card_width\":{},\"card_x\":{x:.0},\"card_y\":{y:.0},\"grid_top\":{:.0},\"scroll_y\":{:.0},\"max_scroll\":{:.0},\"moving\":{},\"area\":\"{}\",\"filter_focus\":{},\"chips\":{},\"filters_set\":{set},\"dropdown\":{dropdown}}}",
+                        "{{\"role\":\"grid\",\"section\":\"{}\",\"index\":{},\"items\":{},\"total_items\":{},\"loading\":{},\"loading_more\":{},\"has_more\":{},\"failed\":{},\"columns\":{columns},\"card_width\":{},\"card_x\":{x:.0},\"card_y\":{y:.0},\"grid_top\":{:.0},\"scroll_y\":{:.0},\"max_scroll\":{:.0},\"moving\":{},\"area\":\"{}\",\"filter_focus\":{},\"chips\":{},\"filters_set\":{set},\"dropdown\":{dropdown},\"imdb_below_5\":{low}}}",
                         m.name(),
                         grid.index,
                         data.items.len(),
@@ -1392,9 +1580,34 @@ mod test_build {
     pub fn tree(app: &App, view: &ui::View) -> String {
         let now = crate::START.get().map_or(0.0, |s| s.elapsed().as_secs_f64());
         let stack = json_list(&app.screens, |s| format!("\"{}\"", screen_name(app, s)));
+        let menu_over = || {
+            format!(
+                "{{\"role\":\"menu\",\"open\":{},\"focus\":\"{}\"}}",
+                app.menu_over,
+                crate::browse::MenuId::ALL[app.browse.menu.focus].name()
+            )
+        };
         let (focus, elements) = match app.top() {
             Screen::Auth => auth_tree(app),
             Screen::Browse => browse_tree(app, now),
+            Screen::Item => match app.items.last() {
+                Some(page) => (
+                    if app.menu_over { "menu".to_owned() } else { page.focus_text() },
+                    format!("[{},{}]", crate::item_ui::item_tree(page), menu_over()),
+                ),
+                None => ("none".to_owned(), "[]".to_owned()),
+            },
+            Screen::Seasons => match app.seasons.last() {
+                Some(page) => (
+                    if app.menu_over { "menu".to_owned() } else { page.focus_text() },
+                    format!("[{},{}]", crate::item_ui::seasons_tree(page), menu_over()),
+                ),
+                None => ("none".to_owned(), "[]".to_owned()),
+            },
+            Screen::Player => match &app.player {
+                Some(p) => ("player".to_owned(), format!("[{{\"role\":\"player\",\"state\":{}}}]", p.state_json(now))),
+                None => ("none".to_owned(), "[]".to_owned()),
+            },
             Screen::Probe => {
                 let keys = [
                     Button::Red,
@@ -1540,6 +1753,7 @@ mod test_build {
         view: &ui::View,
         images: &ImageStats,
         frame: &FrameInfo,
+        fake: Option<&crate::fake::Fake>,
         now: f64,
     ) -> Vec<Sender<Reply>> {
         channel.note_status(app);
@@ -1568,12 +1782,13 @@ mod test_build {
                 }
                 Command::Stats => stats(app, view, images, now),
                 Command::Tree => tree(app, view),
-                Command::Player => match &channel.video {
-                    Some(probe) => format!(
+                Command::Player => match (&app.player, &channel.video) {
+                    (Some(p), _) => format!("{{\"ok\":true,\"player\":{}}}", p.state_json(now)),
+                    (None, Some(probe)) => format!(
                         "{{\"ok\":true,\"player\":{}}}",
                         serde_json::to_string(&probe.state()).unwrap_or_else(|_| "null".into())
                     ),
-                    None => "{\"ok\":true,\"player\":null}".to_owned(),
+                    (None, None) => "{\"ok\":true,\"player\":null}".to_owned(),
                 },
                 Command::Play(control::PlayCommand::Stop) => {
                     if channel.video.take().is_some() {
@@ -1624,6 +1839,25 @@ mod test_build {
                     "{\"ok\":true}".to_owned()
                 }
                 Command::Info => info(view, frame),
+                Command::Fake(c) => {
+                    use crate::control::FakeCommand;
+                    let marker = app.journal.dir().map(|d| d.join(crate::fake::MARKER));
+                    match (c, marker) {
+                        (FakeCommand::State, _) => match fake {
+                            Some(f) => format!("{{\"ok\":true,\"fake\":{}}}", f.state()),
+                            None => "{\"ok\":true,\"fake\":null}".to_owned(),
+                        },
+                        (FakeCommand::Next, Some(m)) => match std::fs::write(&m, "1") {
+                            Ok(()) => "{\"ok\":true,\"next_launch\":\"fake\"}".to_owned(),
+                            Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e.to_string())),
+                        },
+                        (FakeCommand::Off, Some(m)) => {
+                            let _ = std::fs::remove_file(m);
+                            "{\"ok\":true,\"next_launch\":\"kinopub\"}".to_owned()
+                        }
+                        (_, None) => "{\"ok\":false,\"error\":\"no data folder\"}".to_owned(),
+                    }
+                }
             };
             let _ = request.reply.send(Reply::Json(answer));
         }

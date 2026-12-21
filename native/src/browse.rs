@@ -40,7 +40,7 @@ use crate::feed::{self, Feed, FilterKind, Filters, RATINGS, SORTS, Section};
 use crate::i18n::{Lang, tr};
 use crate::icons::Icon;
 use crate::input::Button;
-use crate::kinopub::User;
+use crate::kinopub::{Item, User};
 
 // Side menu (src/styles/sidemenu.css), with items 56 units high instead of
 // the web app's 64, so all fourteen fit on the screen without scrolling (the
@@ -571,6 +571,22 @@ impl Browse {
             wants_user: false,
             last_shown: Vec::new(),
         }
+    }
+
+    /// The title of the focused card; cards still loading have none.
+    pub fn focused_item(&self) -> Option<&Item> {
+        match self.focus {
+            FocusKey::Home(r, c) => self.feed.rows.get(r)?.items.get(c),
+            FocusKey::Grid(s, i) => self.feed.grids.get(s.index())?.items.get(i),
+            FocusKey::None => None,
+        }
+    }
+
+    /// A title shown in a row or a grid, by its id.
+    pub fn find_item(&self, id: u64) -> Option<&Item> {
+        let rows = self.feed.rows.iter().flat_map(|r| r.items.iter());
+        let grids = self.feed.grids.iter().flat_map(|g| g.items.iter());
+        rows.chain(grids).find(|i| i.id == id)
     }
 
     pub fn grid(&self) -> Option<&GridView> {

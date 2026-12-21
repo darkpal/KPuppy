@@ -1,7 +1,3 @@
-// The player screen (stage 4) is the user; until then only the test
-// build's player research calls this module.
-#![cfg_attr(not(feature = "test-channel"), allow(dead_code))]
-
 //! The player's link to the TV's media server (uMediaServer and its
 //! Starfish pipeline) over the system bus: load an address into a webOS
 //! exported window, play, pause, seek, choose an audio track, unload, and
@@ -10,7 +6,7 @@
 
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -79,7 +75,14 @@ pub struct Media {
     /// The server's messages as `describe` puts them, for the player
     /// research (the first 40).
     pub raw: Vec<String>,
+    /// Unloading: its call, and when it was asked.
+    unload: Option<(Option<u64>, Instant)>,
+    /// The server answered the unload (or never had the stream).
+    released: bool,
 }
+
+/// How long an unload may take before the stream counts as released.
+const UNLOAD_WAIT: Duration = Duration::from_secs(3);
 
 impl Media {
     /// Asks the media server to load `uri`, its picture in the exported
@@ -109,7 +112,66 @@ impl Media {
             media_id: None,
             waiting: Vec::new(),
             raw: Vec::new(),
+            unload: None,
+            released: false,
         })
+    }
+
+    /// Asks the server to unload the stream without waiting for it: the
+    /// player keeps the video window until [`Media::released`] says so.
+    pub fn unload(&mut self) {
+        if self.unload.is_some() {
+            return;
+        }
+        let Ok(bus) = bus() else {
+            self.released = true;
+            return;
+        };
+        if let Some(call) = self.subscribe_call.take() {
+            bus.cancel(call);
+        }
+        let call = self.media_id.as_ref().and_then(|id| {
+            let args = serde_json::json!({ "mediaId": id }).to_string();
+            bus.call(&format!("{SERVICE}/unload"), &args, false, self.tx.clone()).ok()
+        });
+        if call.is_none() && self.load_call.is_none() {
+            self.released = true;
+        }
+        self.unload = Some((call, Instant::now()));
+    }
+
+    /// Whether an unloaded stream let its decoder go: the server answered,
+    /// or it never had the stream, or it took too long.
+    pub fn released(&mut self) -> bool {
+        if self.released {
+            return true;
+        }
+        let Some((call, since)) = self.unload else { return false };
+        while let Ok(reply) = self.rx.try_recv() {
+            if Some(reply.call) == call {
+                self.released = true;
+            } else if Some(reply.call) == self.load_call {
+                // The load answered after all: unload what it made.
+                self.load_call = None;
+                let id = serde_json::from_str::<Value>(&reply.payload)
+                    .ok()
+                    .and_then(|v| v.get("mediaId").and_then(Value::as_str).map(str::to_owned));
+                match (id, bus()) {
+                    (Some(id), Ok(bus)) => {
+                        let args = serde_json::json!({ "mediaId": id }).to_string();
+                        let call = bus.call(&format!("{SERVICE}/unload"), &args, false, self.tx.clone()).ok();
+                        self.media_id = Some(id);
+                        self.unload = Some((call, Instant::now()));
+                        return false;
+                    }
+                    _ => self.released = true,
+                }
+            }
+        }
+        if since.elapsed() > UNLOAD_WAIT {
+            self.released = true;
+        }
+        self.released
     }
 
     fn command(&mut self, method: &str, mut args: Value) {
@@ -182,8 +244,12 @@ impl Media {
 }
 
 impl Drop for Media {
-    /// Unloads the stream, so the server frees the decoder at once.
+    /// Unloads the stream, so the server frees the decoder at once; a
+    /// stream already unloaded is not asked again.
     fn drop(&mut self) {
+        if self.unload.is_some() {
+            return;
+        }
         let Ok(bus) = bus() else { return };
         if let Some(call) = self.subscribe_call.take() {
             bus.cancel(call);

@@ -130,6 +130,8 @@ pub struct Gfx {
     pub quads: u32,
     /// Bytes in image textures that exist now.
     pub image_bytes: usize,
+    /// The card's text scrim (see [`Gfx::summary_scrim`]), made on first use.
+    scrim: Option<ImageTexture>,
     /// Image textures uploaded during the current frame, and their bytes.
     pub uploads: u32,
     pub upload_bytes: usize,
@@ -208,6 +210,7 @@ impl Gfx {
                 draw_calls: 0,
                 quads: 0,
                 image_bytes: 0,
+                scrim: None,
                 uploads: 0,
                 upload_bytes: 0,
             })
@@ -296,6 +299,16 @@ impl Gfx {
         self.bind(self.atlas);
         let (u, v) = self.white_uv;
         self.quad(x, y, w, h, [u, v, u, v], [color; 2], None);
+    }
+
+    /// A rectangle shaded from `top` to `bottom` (CSS linear-gradient).
+    pub fn gradient(&mut self, x: f32, y: f32, w: f32, h: f32, top: Color, bottom: Color) {
+        if w <= 0.0 || h <= 0.0 || (top.0[3] == 0 && bottom.0[3] == 0) {
+            return;
+        }
+        self.bind(self.atlas);
+        let (u, v) = self.white_uv;
+        self.quad(x, y, w, h, [u, v, u, v], [top, bottom], None);
     }
 
     /// Filled rectangle with rounded corners of radius `r`.
@@ -433,6 +446,46 @@ impl Gfx {
         }
         unsafe { self.gl.delete_texture(image.texture) };
         self.image_bytes = self.image_bytes.saturating_sub(image.bytes());
+    }
+
+    /// Outline of a rounded rectangle, `t` wide, inside the bounds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn round_outline(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, color: Color) {
+        self.shape(x, y, w, h, r, t.max(0.5), color);
+    }
+
+    /// The dark glow behind the card's text, `.item-summary::before` of the
+    /// web app: `radial-gradient(ellipse 125% 90% at 0% 100%, …)` over the
+    /// box, from a small texture made once and stretched.
+    pub fn summary_scrim(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        if self.scrim.is_none() {
+            const N: usize = 128;
+            const STOPS: [(f32, f32); 5] = [(0.0, 0.72), (0.42, 0.64), (0.62, 0.42), (0.78, 0.18), (0.94, 0.0)];
+            let alpha = |d: f32| {
+                let i = STOPS.iter().position(|s| s.0 > d).unwrap_or(STOPS.len());
+                match i {
+                    0 => STOPS[0].1,
+                    i if i == STOPS.len() => STOPS[i - 1].1,
+                    i => {
+                        let ((d0, a0), (d1, a1)) = (STOPS[i - 1], STOPS[i]);
+                        a0 + (a1 - a0) * (d - d0) / (d1 - d0)
+                    }
+                }
+            };
+            let mut rgba = Vec::with_capacity(N * N * 4);
+            for j in 0..N {
+                for i in 0..N {
+                    let u = (i as f32 + 0.5) / N as f32;
+                    let v = 1.0 - (j as f32 + 0.5) / N as f32;
+                    let d = ((u / 1.25).powi(2) + (v / 0.9).powi(2)).sqrt();
+                    rgba.extend_from_slice(&[3, 7, 5, (alpha(d) * 255.0).round() as u8]);
+                }
+            }
+            self.scrim = self.create_image(N as u32, N as u32, &rgba);
+        }
+        if let Some(t) = self.scrim {
+            self.image(&t, x, y, w, h, 0.0, 255);
+        }
     }
 
     /// Rectangle outline of thickness `t`, drawn inside the bounds.

@@ -28,7 +28,7 @@ pub fn base_url() -> String {
 
 // ---------- Values ----------
 
-fn num(v: &Value) -> f64 {
+pub(crate) fn num(v: &Value) -> f64 {
     match v {
         Value::Number(n) => n.as_f64().unwrap_or(0.0),
         Value::String(s) => s.trim().parse().unwrap_or(0.0),
@@ -37,7 +37,7 @@ fn num(v: &Value) -> f64 {
     }
 }
 
-fn text(v: &Value) -> String {
+pub(crate) fn text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
@@ -45,7 +45,7 @@ fn text(v: &Value) -> String {
     }
 }
 
-fn parse(body: &[u8]) -> Result<Value, String> {
+pub(crate) fn parse(body: &[u8]) -> Result<Value, String> {
     serde_json::from_slice(body).map_err(|e| format!("JSON: {e}"))
 }
 
@@ -71,6 +71,9 @@ pub struct Item {
     pub percent: u8,
     /// Series in "I'm watching": episodes in all, watched and new.
     pub episodes: Option<Episodes>,
+    /// Share of a film watched, 0 to 1, from its details ("Continue
+    /// watching" cards; proposal 6).
+    pub watched: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -81,7 +84,7 @@ pub struct Episodes {
 }
 
 impl Item {
-    fn from_json(v: &Value) -> Item {
+    pub(crate) fn from_json(v: &Value) -> Item {
         let posters = &v["posters"];
         let poster =
             ["medium", "big", "small"].iter().map(|k| text(&posters[*k])).find(|s| !s.is_empty()).unwrap_or_default();
@@ -105,6 +108,7 @@ impl Item {
             kinopoisk: num(&v["kinopoisk_rating"]) as f32,
             percent: num(&v["rating_percentage"]).clamp(0.0, 100.0) as u8,
             episodes,
+            watched: 0.0,
         }
     }
 
@@ -131,6 +135,7 @@ impl Item {
         if self.year == 0 {
             self.year = meta.year;
         }
+        self.watched = meta.watched;
     }
 }
 
@@ -142,6 +147,8 @@ pub struct Meta {
     pub percent: u8,
     pub quality: u16,
     pub year: u16,
+    /// Share of a film watched, 0 to 1.
+    pub watched: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -187,22 +194,6 @@ pub fn first_item_fields(body: &[u8]) -> Option<String> {
     let mut names: Vec<&str> = first.keys().map(String::as_str).collect();
     names.sort_unstable();
     Some(names.join(", "))
-}
-
-pub fn parse_meta(body: &[u8]) -> Result<Meta, String> {
-    let v = parse(body)?;
-    let item = &v["item"];
-    if !item.is_object() {
-        return Err("no item".into());
-    }
-    let full = Item::from_json(item);
-    Ok(Meta {
-        imdb: full.imdb,
-        kinopoisk: full.kinopoisk,
-        percent: full.percent,
-        quality: full.quality,
-        year: full.year,
-    })
 }
 
 // ---------- Catalog queries ----------
@@ -327,7 +318,7 @@ fn named_items(body: &[u8]) -> Result<Vec<Value>, String> {
     Ok(v["items"].as_array().cloned().unwrap_or_default())
 }
 
-fn title_of(v: &Value) -> String {
+pub(crate) fn title_of(v: &Value) -> String {
     let t = text(&v["title"]);
     if t.is_empty() { text(&v["name"]) } else { t }
 }
@@ -636,8 +627,7 @@ mod tests {
         );
         assert_eq!(items[0].episodes, Some(Episodes { total: 10, watched: 4, new: 2 }));
         assert!(parse_watching(b"<html>").is_empty());
-        let meta = parse_meta(br#"{"item":{"id":7,"year":2021,"quality":1080,"imdb_rating":7.1,"kinopoisk_rating":6.9,"rating_percentage":80}}"#)
-            .unwrap();
+        let meta = Meta { year: 2021, quality: 1080, percent: 80, ..Meta::default() };
         let mut item = items[0].clone();
         item.fill_meta(&meta);
         assert_eq!((item.year, item.quality, item.percent), (2021, 1080, 80));
