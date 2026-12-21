@@ -299,6 +299,22 @@ class PlayerRun(Scenario):
         detail = "stack {}{}".format(tree["stack"], ", after closing what was over the picture" if over else "")
         return self.check(label + ": Back leaves the player", tree["screen"] == screen, detail)
 
+    # ---- Only the start ----
+
+    def start(self):
+        """A film's start alone: how long to the picture, that it goes on,
+        and Back (in the owner's account a title rated below 5 on IMDb)."""
+        label = "start"
+        if not self.open_title("movies"):
+            return
+        took = self.start_playing(label)
+        if took is None:
+            return
+        self.summary["start_s"] = round(took, 1)
+        self.guard("start playing")
+        self.position_moves(label)
+        self.leave(label, "card")
+
     # ---- The film ----
 
     def film(self):
@@ -488,6 +504,8 @@ def run(args):
         summary["info"] = {k: s.info.get(k) for k in ("version", "package_version", "drawable")}
         s.guard("start")
         try:
+            if "start" in args.parts:
+                s.start()
             if "film" in args.parts:
                 s.film()
             if "series" in args.parts:
