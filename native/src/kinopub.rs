@@ -180,6 +180,15 @@ pub fn parse_watching(body: &[u8]) -> Vec<Item> {
         .unwrap_or_default()
 }
 
+/// The field names of a list's first item, sorted ("id, posters, title, …").
+pub fn first_item_fields(body: &[u8]) -> Option<String> {
+    let v = parse(body).ok()?;
+    let first = v["items"].as_array()?.first()?.as_object()?;
+    let mut names: Vec<&str> = first.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    Some(names.join(", "))
+}
+
 pub fn parse_meta(body: &[u8]) -> Result<Meta, String> {
     let v = parse(body)?;
     let item = &v["item"];
@@ -714,5 +723,17 @@ mod tests {
         let back = month_ago_unix(now);
         assert!(now - back > 27 * 86_400 && now - back < 33 * 86_400, "{}", now - back);
         assert_eq!(month_ago_unix(now), back, "stable");
+    }
+}
+
+#[cfg(test)]
+mod field_tests {
+    #[test]
+    fn field_names_survive_the_journal() {
+        let body = br#"{"items":[{"title":"x","id":1,"posters":{},"time":5,"duration":90}]}"#;
+        let fields = super::first_item_fields(body).unwrap();
+        assert_eq!(fields, "duration, id, posters, time, title");
+        let line = crate::journal::sanitize(&format!("watching/movies item fields: {fields}"));
+        assert_eq!(line, format!("watching/movies item fields: {fields}"));
     }
 }

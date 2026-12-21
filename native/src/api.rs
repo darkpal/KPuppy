@@ -431,6 +431,12 @@ fn run(call: &Call, transport: &dyn Transport, session: &Session, base: &str, lo
                 let r = send(kinopub::watching_request(base, serials), true, transport, session, base, log)?;
                 if r.ok() {
                     items.extend(kinopub::parse_watching(&r.body));
+                    // Which fields the lists carry (names only): whether a
+                    // watched bar for movies is possible (proposal 6).
+                    if let Some(fields) = kinopub::first_item_fields(&r.body) {
+                        let list = if serials { "serials" } else { "movies" };
+                        log.push(format!("watching/{list} item fields: {fields}"));
+                    }
                 }
             }
             Data::Items(items)
