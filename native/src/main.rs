@@ -780,8 +780,11 @@ fn main() {
             let mut screen = ui::Screen { gfx: &mut gfx, text: &mut text, s: scale, width: draw_w as f32 };
             ui::draw(&mut screen, &app, &view, now, cursor_px);
         }
+        let t_built = Instant::now();
         gfx.end();
+        let t_flushed = Instant::now();
         images.end_frame(&mut gfx);
+        let t_images = Instant::now();
         text.end_frame();
         #[cfg_attr(not(feature = "test-channel"), allow(unused_mut))]
         let mut frame_notes: Vec<&str> = Vec::new();
@@ -834,15 +837,19 @@ fn main() {
                     other => other.name(),
                 };
                 slow_detail = format!(
-                    "events {:.0} · draw {:.0} · swap {:.0} ms; {screen}; {events} events, {} journal lines, {} layouts, {} glyphs, {} uploads, {} draw calls{}",
+                    "events {:.0} · draw {:.0} (build {:.0}, flush {:.0}, posters {:.0}) · swap {:.0} ms; {screen}; {events} events, {} journal lines, {} layouts, {} glyphs, {} uploads, {} draw calls, {} quads{}",
                     part(last_frame_end, t_input),
                     part(t_input, t_draw),
+                    part(t_input, t_built),
+                    part(t_built, t_flushed),
+                    part(t_flushed, t_images),
                     part(t_draw, end),
                     app.journal.total - journal_before,
                     text.layouts_built - layouts_before,
                     text.rasterized - glyphs_before,
                     gfx.uploads,
                     gfx.draw_calls,
+                    gfx.quads,
                     frame_notes.iter().map(|n| format!("; {n}")).collect::<String>()
                 );
             }
