@@ -127,7 +127,7 @@ fn button_code(app: &App, b: Button) -> Option<String> {
 
 pub fn draw(sc: &mut Screen, app: &App, view: &View, now: f64, cursor_px: Option<(f32, f32)>) {
     match app.top() {
-        Page::Browse => {}
+        Page::Browse | Page::Auth => {}
         Page::Probe => draw_probe(sc, app, view, now),
         Page::Diagnostics => draw_diagnostics(sc, app, view, now),
         Page::Report(report) => draw_report(sc, report),

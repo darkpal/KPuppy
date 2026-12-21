@@ -7,12 +7,19 @@
 //! just outside the screen (`prefetch`), with a priority: lower is sooner.
 //! What is no longer asked for leaves the queue, so fast scrolling does not
 //! leave a backlog of posters nobody will see.
+//!
+//! Posters from KinoPub are downloaded by the same workers and kept on disk
+//! (`DiskCache`), so the next run shows them without the network; the
+//! folder is trimmed to its size, oldest files first. Errors never contain
+//! a poster's address (it names the title).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Instant;
+
+use crate::net::{NetError, Request, Transport};
 
 use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace;
@@ -37,11 +44,82 @@ impl ImageKey {
 
 /// Decoding jobs waiting at most; the rest is asked for again next frame.
 const MAX_QUEUE: usize = 64;
+/// Frames before a poster that failed for lack of network is tried again
+/// (about ten seconds).
+const RETRY_FRAMES: u64 = 600;
+
+/// Where a poster's JPEG comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    /// A file on disk (tests).
+    #[cfg_attr(not(test), allow(dead_code))]
+    File(PathBuf),
+    /// Downloaded once into the disk cache, then read from there.
+    Url(String),
+}
 
 struct Job {
     key: ImageKey,
-    path: PathBuf,
+    source: Source,
     priority: i32,
+}
+
+/// Downloaded posters on disk, by a hash of their address.
+pub struct DiskCache {
+    pub dir: PathBuf,
+    /// Bytes the folder may hold; trimmed to 80 % of it when over.
+    pub limit: u64,
+}
+
+impl DiskCache {
+    pub fn path(&self, url: &str) -> PathBuf {
+        self.dir.join(format!("{:016x}.jpg", url_hash(url)))
+    }
+
+    /// Deletes the oldest files until the folder is under 80 % of the limit;
+    /// returns the bytes kept and the files deleted.
+    pub fn trim(&self) -> (u64, usize) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else { return (0, 0) };
+        let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let meta = e.metadata().ok()?;
+                meta.is_file().then(|| (meta.modified().unwrap_or(std::time::UNIX_EPOCH), meta.len(), e.path()))
+            })
+            .collect();
+        let mut total: u64 = files.iter().map(|f| f.1).sum();
+        if total <= self.limit {
+            return (total, 0);
+        }
+        files.sort_by_key(|f| f.0);
+        let mut deleted = 0;
+        for (_, len, path) in files {
+            if total <= self.limit / 5 * 4 {
+                break;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                total -= len;
+                deleted += 1;
+            }
+        }
+        (total, deleted)
+    }
+}
+
+/// FNV-1a: stable across runs and builds, unlike the standard hasher.
+pub fn url_hash(url: &str) -> u64 {
+    let mut fnv: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in url.bytes() {
+        fnv ^= b as u64;
+        fnv = fnv.wrapping_mul(0x0100_0000_01b3);
+    }
+    fnv
+}
+
+/// What the workers need to fetch posters from the network.
+pub struct Fetcher {
+    pub transport: Arc<dyn Transport>,
+    pub cache: Option<DiskCache>,
 }
 
 #[derive(Default)]
@@ -71,6 +149,8 @@ struct Decoded {
     key: ImageKey,
     rgba: Result<Vec<u8>, String>,
     timing: Timing,
+    /// Failed for lack of network: worth another try later.
+    retry: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -114,11 +194,22 @@ pub struct ImageStats {
     pub pending: usize,
     pub last_error: Option<String>,
     pub last_timing: Timing,
+    /// Posters downloaded, read from the disk cache, and failed downloads.
+    pub downloaded: u64,
+    pub from_disk: u64,
+    pub download_failed: u64,
+    pub download_ms: Average,
 }
 
 enum Slot {
-    Ready { texture: ImageTexture, used: u64 },
+    Ready {
+        texture: ImageTexture,
+        used: u64,
+        ready_at: f64,
+    },
     Failed,
+    /// No network: asked for again from this frame on.
+    Retry(u64),
 }
 
 pub struct Images {
@@ -126,8 +217,8 @@ pub struct Images {
     results: mpsc::Receiver<Decoded>,
     workers: Vec<JoinHandle<()>>,
     slots: HashMap<ImageKey, Slot>,
-    /// Asked for this frame: priority and file.
-    wanted: HashMap<ImageKey, (i32, PathBuf)>,
+    /// Asked for this frame: priority and source.
+    wanted: HashMap<ImageKey, (i32, Source)>,
     /// Decoded and waiting for upload.
     pending: Vec<Decoded>,
     frame: u64,
@@ -138,17 +229,28 @@ pub struct Images {
     pub uploads_per_frame: usize,
     pub upload_ms_per_frame: f32,
     pub stats: ImageStats,
+    /// The frame clock, seconds: when textures became ready.
+    now: f64,
+    /// Download and decode counters the workers keep.
+    counters: Arc<Mutex<ImageStats>>,
 }
 
 impl Images {
-    pub fn new(workers: usize, budget: usize) -> Images {
+    pub fn new(workers: usize, budget: usize, fetcher: Option<Fetcher>) -> Images {
         let shared = Arc::new(Shared { queue: Mutex::new(Queue::default()), wake: Condvar::new() });
         let (tx, results) = mpsc::channel();
+        let fetcher = fetcher.map(Arc::new);
+        let counters = Arc::new(Mutex::new(ImageStats::default()));
         let workers = (0..workers.max(1))
             .filter_map(|i| {
                 let shared = Arc::clone(&shared);
                 let tx = tx.clone();
-                std::thread::Builder::new().name(format!("kpuppy-image-{i}")).spawn(move || worker(&shared, &tx)).ok()
+                let fetcher = fetcher.clone();
+                let counters = Arc::clone(&counters);
+                std::thread::Builder::new()
+                    .name(format!("kpuppy-image-{i}"))
+                    .spawn(move || worker(&shared, &tx, fetcher.as_deref(), &counters))
+                    .ok()
             })
             .collect();
         Images {
@@ -163,39 +265,53 @@ impl Images {
             uploads_per_frame: 4,
             upload_ms_per_frame: 2.0,
             stats: ImageStats::default(),
+            now: 0.0,
+            counters,
         }
+    }
+
+    /// The frame clock, set before drawing: fade-ins count from it.
+    pub fn begin_frame(&mut self, now: f64) {
+        self.now = now;
     }
 
     pub fn workers(&self) -> usize {
         self.workers.len()
     }
 
-    /// The texture of a poster drawn this frame, if it is ready; otherwise
-    /// asks for it.
-    pub fn get(&mut self, key: ImageKey, priority: i32, path: impl FnOnce() -> PathBuf) -> Option<ImageTexture> {
+    /// The texture of a poster drawn this frame and seconds since it became
+    /// ready, if it is; otherwise asks for it.
+    pub fn get(
+        &mut self,
+        key: ImageKey,
+        priority: i32,
+        source: impl FnOnce() -> Source,
+    ) -> Option<(ImageTexture, f32)> {
         match self.slots.get_mut(&key) {
-            Some(Slot::Ready { texture, used }) => {
+            Some(Slot::Ready { texture, used, ready_at }) => {
                 *used = self.frame;
-                Some(*texture)
+                Some((*texture, (self.now - *ready_at).max(0.0) as f32))
             }
             Some(Slot::Failed) => None,
-            None => {
-                self.want(key, priority, path);
+            Some(Slot::Retry(from)) if self.frame < *from => None,
+            Some(Slot::Retry(_)) | None => {
+                self.slots.remove(&key);
+                self.want(key, priority, source);
                 None
             }
         }
     }
 
     /// A poster near the screen: decoded ahead, and kept if already loaded.
-    pub fn prefetch(&mut self, key: ImageKey, priority: i32, path: impl FnOnce() -> PathBuf) {
-        self.get(key, priority, path);
+    pub fn prefetch(&mut self, key: ImageKey, priority: i32, source: impl FnOnce() -> Source) {
+        self.get(key, priority, source);
     }
 
-    fn want(&mut self, key: ImageKey, priority: i32, path: impl FnOnce() -> PathBuf) {
+    fn want(&mut self, key: ImageKey, priority: i32, source: impl FnOnce() -> Source) {
         match self.wanted.get_mut(&key) {
             Some(entry) => entry.0 = entry.0.min(priority),
             None => {
-                self.wanted.insert(key, (priority, path()));
+                self.wanted.insert(key, (priority, source()));
             }
         }
     }
@@ -210,6 +326,12 @@ impl Images {
         self.stats.textures = self.slots.values().filter(|s| matches!(s, Slot::Ready { .. })).count();
         self.stats.bytes = self.ready_bytes();
         self.stats.pending = self.pending.len();
+        if let Ok(c) = self.counters.lock() {
+            self.stats.downloaded = c.downloaded;
+            self.stats.from_disk = c.from_disk;
+            self.stats.download_failed = c.download_failed;
+            self.stats.download_ms = c.download_ms;
+        }
         self.wanted.clear();
         self.frame += 1;
     }
@@ -235,7 +357,8 @@ impl Images {
                 Err(e) => {
                     self.stats.failed += 1;
                     self.stats.last_error = Some(e.clone());
-                    self.slots.insert(d.key, Slot::Failed);
+                    let slot = if d.retry { Slot::Retry(self.frame + RETRY_FRAMES) } else { Slot::Failed };
+                    self.slots.insert(d.key, slot);
                 }
             }
         }
@@ -284,7 +407,7 @@ impl Images {
                 Some(texture) => {
                     self.stats.upload_ms.add(t0.elapsed().as_secs_f32() * 1000.0);
                     self.stats.uploaded += 1;
-                    self.slots.insert(d.key, Slot::Ready { texture, used: self.frame });
+                    self.slots.insert(d.key, Slot::Ready { texture, used: self.frame, ready_at: self.now });
                 }
                 None => {
                     self.stats.failed += 1;
@@ -300,11 +423,11 @@ impl Images {
         let Ok(mut queue) = self.shared.queue.lock() else { return };
         let pending: HashSet<ImageKey> = self.pending.iter().map(|d| d.key).collect();
         queue.jobs.clear();
-        for (key, (priority, path)) in &self.wanted {
+        for (key, (priority, source)) in &self.wanted {
             if self.slots.contains_key(key) || queue.busy.contains(key) || pending.contains(key) {
                 continue;
             }
-            queue.jobs.push(Job { key: *key, path: path.clone(), priority: *priority });
+            queue.jobs.push(Job { key: *key, source: source.clone(), priority: *priority });
         }
         queue.jobs.sort_by_key(|j| j.priority);
         queue.jobs.truncate(MAX_QUEUE);
@@ -380,7 +503,7 @@ impl Drop for Images {
     }
 }
 
-fn worker(shared: &Shared, results: &mpsc::Sender<Decoded>) {
+fn worker(shared: &Shared, results: &mpsc::Sender<Decoded>, fetcher: Option<&Fetcher>, counters: &Mutex<ImageStats>) {
     lower_thread_priority();
     loop {
         let job = {
@@ -401,8 +524,21 @@ fn worker(shared: &Shared, results: &mpsc::Sender<Decoded>) {
                 };
             }
         };
-        let (rgba, timing) = load(&job.path, job.key.width, job.key.height);
-        if results.send(Decoded { key: job.key, rgba, timing }).is_err() {
+        let (rgba, timing, retry) = match &job.source {
+            Source::File(path) => {
+                let (rgba, timing) = load(path, job.key.width, job.key.height);
+                (rgba, timing, false)
+            }
+            Source::Url(url) => match fetch(url, fetcher, counters) {
+                Ok((data, read_ms)) => {
+                    let mut timing = Timing { read_ms, ..Timing::default() };
+                    let rgba = decode(&data, job.key.width, job.key.height, &mut timing);
+                    (rgba, timing, false)
+                }
+                Err((e, retry)) => (Err(e), Timing::default(), retry),
+            },
+        };
+        if results.send(Decoded { key: job.key, rgba, timing, retry }).is_err() {
             return;
         }
     }
@@ -420,6 +556,53 @@ fn lower_thread_priority() {
 
 fn ms(a: Instant, b: Instant) -> f32 {
     b.duration_since(a).as_secs_f32() * 1000.0
+}
+
+/// A poster's JPEG from the disk cache, or downloaded (and kept there).
+/// Errors say whether a later try may succeed; they never hold the address.
+fn fetch(url: &str, fetcher: Option<&Fetcher>, counters: &Mutex<ImageStats>) -> Result<(Vec<u8>, f32), (String, bool)> {
+    let Some(fetcher) = fetcher else { return Err(("no network in this build".into(), false)) };
+    let t0 = Instant::now();
+    let cached = fetcher.cache.as_ref().map(|c| c.path(url));
+    if let Some(path) = &cached
+        && let Ok(data) = std::fs::read(path)
+    {
+        if let Ok(mut c) = counters.lock() {
+            c.from_disk += 1;
+        }
+        return Ok((data, ms(t0, Instant::now())));
+    }
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err(("poster address is not http(s)".into(), false));
+    }
+    let answer = fetcher.transport.send(&Request::get(url.to_owned()));
+    let elapsed = ms(t0, Instant::now());
+    let fail = |e: String, retry: bool| {
+        if let Ok(mut c) = counters.lock() {
+            c.download_failed += 1;
+        }
+        Err((e, retry))
+    };
+    let response = match answer {
+        Ok(r) => r,
+        Err(NetError::TooLarge) => return fail("download: too large".into(), false),
+        Err(e) => return fail(format!("download: {e}"), true),
+    };
+    if !response.ok() {
+        // 5xx may pass; a missing poster will not come back.
+        return fail(format!("download: HTTP {}", response.status), response.status >= 500);
+    }
+    if let Ok(mut c) = counters.lock() {
+        c.downloaded += 1;
+        c.download_ms.add(elapsed);
+    }
+    if let (Some(cache), Some(path)) = (&fetcher.cache, &cached) {
+        let tmp = cache.dir.join(format!(".{:016x}.tmp", url_hash(url)));
+        if std::fs::create_dir_all(&cache.dir).is_ok() && std::fs::write(&tmp, &response.body).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+    Ok((response.body, elapsed))
 }
 
 /// Reads a JPEG and returns it cover-cropped and scaled to `width` ×
@@ -650,6 +833,34 @@ mod tests {
     }
 
     #[test]
+    fn posters_are_downloaded_once_then_read_from_disk_and_trimmed() {
+        use crate::session::tests::{Script, answer};
+        let dir = std::env::temp_dir().join(format!("kpuppy-posters-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let jpeg = std::fs::read(poster("vertigo")).unwrap();
+        let script = Arc::new(Script::new(vec![answer(200, &jpeg), answer(404, b"")]));
+        let fetcher =
+            Fetcher { transport: script.clone(), cache: Some(DiskCache { dir: dir.clone(), limit: 1 << 20 }) };
+        let counters = Mutex::new(ImageStats::default());
+        let url = "https://cdn.example/posters/123.jpg";
+        let (data, _) = fetch(url, Some(&fetcher), &counters).unwrap();
+        assert_eq!(data, jpeg);
+        assert!(fetcher.cache.as_ref().unwrap().path(url).is_file());
+        // Read from disk now: the script's 404 is not used.
+        assert_eq!(fetch(url, Some(&fetcher), &counters).unwrap().0, jpeg);
+        let c = counters.lock().unwrap().clone();
+        assert_eq!((c.downloaded, c.from_disk), (1, 1));
+        let (e, retry) = fetch("https://cdn.example/posters/9.jpg", Some(&fetcher), &counters).unwrap_err();
+        assert!(!retry && e == "download: HTTP 404", "{e}");
+        assert!(!e.contains("cdn.example"));
+        // Over the limit, the oldest files go.
+        let cache = DiskCache { dir: dir.clone(), limit: 10 };
+        assert_eq!(cache.trim().1, 1);
+        assert_eq!(url_hash(url), url_hash(url));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn bad_files_fail_without_panicking() {
         let mut t = Timing::default();
         assert!(decode(b"not a jpeg", 10, 10, &mut t).is_err());
@@ -666,16 +877,18 @@ mod tests {
             for (i, name) in ["vertigo", "tarantula", "robot-monster"].iter().enumerate() {
                 q.jobs.push(Job {
                     key: ImageKey { id: i as u64, width: 50, height: 75 },
-                    path: poster(name),
+                    source: Source::File(poster(name)),
                     priority: i as i32,
                 });
             }
         }
+        let counters = Arc::new(Mutex::new(ImageStats::default()));
         let handles: Vec<_> = (0..2)
             .map(|_| {
                 let shared = Arc::clone(&shared);
                 let tx = tx.clone();
-                std::thread::spawn(move || worker(&shared, &tx))
+                let counters = Arc::clone(&counters);
+                std::thread::spawn(move || worker(&shared, &tx, None, &counters))
             })
             .collect();
         shared.wake.notify_all();

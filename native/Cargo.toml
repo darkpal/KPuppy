@@ -1,6 +1,6 @@
 [package]
 name = "kpuppy-native"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.97"
 description = "Native (non-browser) KPuppy client for LG webOS TVs"
@@ -20,6 +20,10 @@ glow = "0.18"
 kurbo = { version = "0.13", default-features = false, features = ["std"] }
 libc = "0.2"
 miniz_oxide = { version = "0.9", optional = true }
+qrcode = { version = "0.14", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
 zune-core = "0.5"
 zune-jpeg = "0.5"
 

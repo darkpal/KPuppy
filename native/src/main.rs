@@ -5,23 +5,30 @@
 //! diagnostics screen turns into a report stay behind the diagnostics screen.
 
 mod anim;
+mod api;
 mod app;
 mod atlas;
+mod auth;
 mod browse;
 mod browse_ui;
-mod catalog;
 mod compat;
 #[cfg(feature = "test-channel")]
 mod control;
+mod feed;
 mod fonts;
 mod gfx;
+mod i18n;
 mod icons;
 mod images;
 mod input;
 mod journal;
+mod kinopub;
+mod locale;
+mod net;
 mod probe;
 mod report;
 mod sdl;
+mod session;
 mod stats;
 mod text;
 mod ui;
@@ -29,13 +36,15 @@ mod ui;
 use std::ffi::{CStr, c_void};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use app::{App, ReportView, Screen};
 use sdl::{Sdl, gl_attr};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Downloaded posters kept on disk at most.
+const POSTER_CACHE_BYTES: u64 = 150 << 20;
 const APP_ID: &str = report::APP_ID;
 /// The appinfo.json version; test builds get the patch number plus 9000
 /// (webOS accepts only three numbers), see build.rs.
@@ -331,6 +340,13 @@ fn images_lines(images: &images::Images) -> Vec<String> {
             t.source.0, t.source.1, t.decoded.0, t.decoded.1, t.read_ms, t.decode_ms, t.scale_ms
         ),
         format!(
+            "загружено {} ({:.0} мс в среднем), с диска {}, ошибок загрузки {}",
+            st.downloaded,
+            st.download_ms.mean(),
+            st.from_disk,
+            st.download_failed
+        ),
+        format!(
             "в GPU {} (в текстуры вытесненных {}): {:.2} мс в среднем, худшее {:.1} мс · ждут {}",
             st.uploaded,
             st.reused,
@@ -484,6 +500,27 @@ fn main() {
     #[cfg(feature = "test-channel")]
     let mut control = test_build::start(&mut app);
 
+    // KinoPub: the session and the last home screen from the data folder.
+    let net_dir = data_dir.as_ref().map(|(d, _)| d.clone());
+    let (lang, lang_source) = locale::initial(net_dir.as_deref());
+    app.set_language(lang, 0.0);
+    app.journal.log(uptime_ms(), "info", &format!("interface language {} ({lang_source})", lang.code()));
+    let locale_answer = locale::ask_webos();
+    let transport: Arc<dyn net::Transport> = Arc::new(net::Http::new(format!("KPuppyNative/{version}")));
+    let api_base = kinopub::base_url();
+    if api_base != kinopub::BASE_URL {
+        app.journal.log(uptime_ms(), "warn", "KinoPub requests go to a test server (KPUPPY_API_BASE)");
+    }
+    app.connect(
+        app::Network {
+            transport: Arc::clone(&transport),
+            base: api_base,
+            dir: net_dir.clone(),
+            hardware: format!("KPuppy Native {VERSION}"),
+        },
+        0.0,
+    );
+
     // Receive Back and Exit instead of letting the TV handle them
     // (LG SDL hints from SDL_webOS.h; ignored by other SDL builds).
     sdl.set_hint("SDL_WEBOS_ACCESS_POLICY_KEYS_BACK", "true");
@@ -508,18 +545,24 @@ fn main() {
     let mut text = text::Text::new(&[fonts::REGULAR_TTF, fonts::MEDIUM_TTF, fonts::BOLD_TTF])
         .unwrap_or_else(|e| fatal(&format!("fonts: {e}")));
     let t_fonts = Instant::now();
-    // Posters: decoded on worker threads (two of the TV's four cores; the
-    // render thread keeps one), textures kept under 48 MB.
-    let mut images = images::Images::new(2, 48 << 20);
-    let poster_dir = catalog::poster_dir();
+    // Posters: downloaded, kept on disk and decoded on four worker threads
+    // at a lower priority (waiting for the network takes most of their
+    // time), textures kept under 48 MB.
+    let poster_cache = |limit| net_dir.as_ref().map(|d| images::DiskCache { dir: d.join("posters"), limit });
+    if let Some(cache) = poster_cache(POSTER_CACHE_BYTES) {
+        std::thread::spawn(move || cache.trim());
+    }
+    let fetcher = images::Fetcher { transport: Arc::clone(&transport), cache: poster_cache(POSTER_CACHE_BYTES) };
+    let mut images = images::Images::new(4, 48 << 20, Some(fetcher));
     app.journal.log(
         uptime_ms(),
         "info",
         &format!(
-            "posters: {} decoding threads, texture budget {} MB, test posters {}",
+            "posters: {} threads, texture budget {} MB, disk cache {} MB {}",
             images.workers(),
             images.budget >> 20,
-            poster_dir.as_ref().map_or("not found".to_owned(), |d| d.display().to_string())
+            POSTER_CACHE_BYTES >> 20,
+            if net_dir.is_some() { "in the data folder" } else { "off (no data folder)" }
         ),
     );
 
@@ -688,7 +731,7 @@ fn main() {
     let mut images_text_at = -1.0f64;
     // Glyphs of the browsing screens are made during the first frames
     // (before slow frames are counted), not while the user scrolls.
-    let mut warmup = text::Warmup::browsing(draw_h.max(1) as f32 / 1080.0);
+    let mut warmup = text::Warmup::browsing(draw_h.max(1) as f32 / 1080.0, app.lang);
     let mut warmed = false;
     let mut warm_frames = 0u32;
     let scales = |draw: (i32, i32), win: (i32, i32)| {
@@ -734,6 +777,24 @@ fn main() {
         if app.exit.is_some() {
             break;
         }
+        if let Ok(answer) = locale_answer.try_recv() {
+            match answer {
+                Ok(locale) => match i18n::Lang::from_locale(&locale) {
+                    Some(lang) => {
+                        app.journal.log(uptime_ms(), "info", &format!("TV menu language {locale}"));
+                        app.set_language(lang, now);
+                        locale::remember(net_dir.as_deref(), lang);
+                    }
+                    None => {
+                        let line =
+                            format!("TV menu language {locale} is not one of the app's; keeping {}", app.lang.code());
+                        app.journal.log(uptime_ms(), "info", &line);
+                    }
+                },
+                Err(e) => app.journal.log(uptime_ms(), "info", &format!("TV menu language unknown: {e}")),
+            }
+        }
+        app.network(now);
         if app.size_changed {
             app.size_changed = false;
             (win_w, win_h) = sdl.window_size(window);
@@ -793,21 +854,28 @@ fn main() {
         }
         let t_begin = Instant::now();
         gfx.begin(draw_w, draw_h, ui::BG);
+        images.begin_frame(now);
         let t_begun = Instant::now();
-        if *app.top() == Screen::Browse {
+        if matches!(app.top(), Screen::Browse | Screen::Auth) {
             let mut painter = browse_ui::Painter {
                 gfx: &mut gfx,
                 text: &mut text,
                 images: &mut images,
                 s: scale,
                 now,
-                posters: poster_dir.as_deref(),
+                unix: probe::unix_now() as i64,
+                lang: app.lang,
+                clips: Vec::new(),
+                top_inset: if view.test_banner.is_some() { 30.0 } else { 0.0 },
             };
-            browse_ui::draw(&mut painter, &app.browse);
+            match (app.top(), &app.auth) {
+                (Screen::Auth, Some(auth)) => browse_ui::draw_auth(&mut painter, auth, base),
+                _ => browse_ui::draw(&mut painter, &app.browse),
+            }
             if app.back.is_armed(now) {
                 browse_ui::draw_exit_banner(&mut painter, base);
             }
-            if app.hud {
+            if app.hud && *app.top() == Screen::Browse {
                 hud.update(&app.stats, painter.images, now);
                 let top = if view.test_banner.is_some() { 30.0 } else { 0.0 };
                 hud.draw(&mut painter, &app.stats, base, top);
@@ -959,6 +1027,10 @@ fn main() {
         let line = format!("{slow_pending} slow frame(s), worst {slow_worst:.0} ms ({slow_detail})");
         app.journal.log(uptime_ms(), "warn", &line);
     }
+    app.save_home_now();
+    if let Some(api) = &mut app.api {
+        api.shutdown();
+    }
     let reason = app.exit.clone().unwrap_or_default();
     let summary = format!("exit: {reason} after {} frames, {} slow", view.frames, app.stats.long_frames);
     app.journal.log(uptime_ms(), "info", &summary);
@@ -1015,6 +1087,7 @@ mod test_build {
             if std::fs::write(&path, format!("{code}\n")).is_ok() {
                 let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
             }
+            app.navigation_log = open_navigation_log(dir);
         }
         let mut channel = Channel { control: Control::start(code), last: String::new() };
         channel.note_status(app);
@@ -1041,6 +1114,25 @@ mod test_build {
         }
     }
 
+    /// navigation.log: focus moves and their causes for the navigation test
+    /// (positions only, no titles), kept across runs up to 4 MB.
+    fn open_navigation_log(dir: &std::path::Path) -> Option<std::fs::File> {
+        use std::io::Write;
+        let path = dir.join(crate::app::NAVIGATION_FILE);
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > 4 << 20) {
+            let _ = std::fs::rename(&path, dir.join("navigation.prev.log"));
+        }
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).ok()?;
+        let _ = writeln!(
+            file,
+            "=== start {} build {} at unix {}",
+            version_label(),
+            PACKAGE_VERSION,
+            crate::probe::unix_now()
+        );
+        Some(file)
+    }
+
     pub fn banner(channel: &Channel) -> String {
         let state = match channel.control.status() {
             Status::Listening { code } => format!("канал управления: порт {}, код {code}", control::PORT),
@@ -1057,6 +1149,7 @@ mod test_build {
 
     fn screen_name(app: &App, screen: &Screen) -> &'static str {
         match screen {
+            Screen::Auth => "auth",
             Screen::Browse => app.browse.page_name(),
             Screen::Probe => "probe",
             Screen::Diagnostics => "diagnostics",
@@ -1065,9 +1158,10 @@ mod test_build {
     }
 
     /// The browsing screens: menu, focus, scroll positions and what is on
-    /// screen.
+    /// screen. No titles, ids or account names: positions and counts only
+    /// (native/SPEC.md, section 8).
     fn browse_tree(app: &App, now: f64) -> (String, String) {
-        use crate::browse::{Area, MenuId};
+        use crate::browse::{Area, GridArea, MenuId};
         let b = &app.browse;
         let menu = format!(
             "{{\"role\":\"menu\",\"open\":{},\"selected\":\"{}\",\"focus\":\"{}\",\"scroll\":{:.0}}}",
@@ -1078,46 +1172,78 @@ mod test_build {
         );
         let page = match b.menu.selected {
             MenuId::Home => {
-                let rows = json_list(b.home.rows.iter().enumerate(), |(r, row)| {
+                let shown = b.shown_rows();
+                let rows = json_list(shown.iter(), |&r| {
+                    let row = &b.feed.rows[r];
                     let y = b.row_y(r, now);
                     format!(
-                        "{{\"title\":\"{}\",\"items\":{},\"column\":{},\"scroll_x\":{:.0},\"y\":{:.0},\"visible\":{}}}",
-                        json_escape(row.title),
-                        row.items.len(),
+                        "{{\"key\":\"{}\",\"items\":{},\"loading\":{},\"stale\":{},\"has_more\":{},\"column\":{},\"scroll_x\":{:.0},\"y\":{:.0},\"visible\":{}}}",
+                        row.title_key,
+                        row.card_count(),
+                        row.loading,
+                        row.stale,
+                        row.has_more,
                         b.home.memory[r],
                         b.home.scroll_x[r].value(now),
                         y,
                         y + crate::browse::ROW_H > 0.0 && y < b.view.1
                     )
                 });
-                let card = b.home.rows.get(b.home.row).and_then(|r| r.items.get(b.home.col));
+                let position = shown.iter().position(|&r| r == b.home.row).unwrap_or(0);
+                let card = b.feed.rows.get(b.home.row).and_then(|r| r.items.get(b.home.col));
                 format!(
-                    "{{\"role\":\"rows\",\"row\":{},\"column\":{},\"card_x\":{:.0},\"title\":\"{}\",\"scroll_y\":{:.0},\"moving\":{},\"rows\":{rows}}}",
-                    b.home.row,
+                    "{{\"role\":\"rows\",\"row\":{position},\"column\":{},\"card_x\":{:.0},\"card_y\":{:.0},\"loaded_card\":{},\"offline\":{},\"scroll_y\":{:.0},\"moving\":{},\"rows\":{rows}}}",
                     b.home.col,
                     b.card_x(b.home.row, b.home.col, now),
-                    json_escape(card.map_or("", |c| crate::catalog::card_title(&c.title))),
+                    b.row_y(b.home.row, now) + crate::browse::ROW_CARDS_Y,
+                    card.is_some(),
+                    b.feed.home_failed().is_some(),
                     b.home.scroll_y.value(now),
                     b.animating(now)
                 )
             }
-            m if m.section().is_some() => match b.grid() {
-                Some(grid) => {
+            MenuId::Profile => format!(
+                "{{\"role\":\"profile\",\"loaded\":{},\"failed\":{},\"active\":{}}}",
+                b.profile.user.is_some(),
+                b.profile.failed,
+                b.profile.user.as_ref().is_some_and(|u| u.active)
+            ),
+            m if m.section().is_some() => match (b.grid(), b.grid_data(), m.section()) {
+                (Some(grid), Some(data), Some(section)) => {
                     let (columns, card) = b.grid_layout();
-                    let item = grid.items.get(grid.index);
+                    let (x, y) = b.grid_cell(grid, grid.index, now);
+                    let kinds = crate::browse::filter_kinds(section);
+                    let set = json_list(kinds.iter(), |&k| format!("{}", crate::browse::filter_set(&data.filters, k)));
+                    let dropdown = match &grid.dropdown {
+                        Some(d) => format!(
+                            "{{\"kind\":\"{:?}\",\"focus\":{},\"options\":{}}}",
+                            d.kind,
+                            d.focus,
+                            b.options(section, d.kind).len()
+                        ),
+                        None => "null".to_owned(),
+                    };
                     format!(
-                        "{{\"role\":\"grid\",\"section\":\"{}\",\"index\":{},\"items\":{},\"columns\":{columns},\"card_width\":{},\"title\":\"{}\",\"scroll_y\":{:.0},\"max_scroll\":{:.0},\"moving\":{}}}",
+                        "{{\"role\":\"grid\",\"section\":\"{}\",\"index\":{},\"items\":{},\"total_items\":{},\"loading\":{},\"loading_more\":{},\"has_more\":{},\"failed\":{},\"columns\":{columns},\"card_width\":{},\"card_x\":{x:.0},\"card_y\":{y:.0},\"grid_top\":{:.0},\"scroll_y\":{:.0},\"max_scroll\":{:.0},\"moving\":{},\"area\":\"{}\",\"filter_focus\":{},\"chips\":{},\"filters_set\":{set},\"dropdown\":{dropdown}}}",
                         m.name(),
                         grid.index,
-                        grid.items.len(),
+                        data.items.len(),
+                        data.total_items,
+                        data.loading,
+                        data.loading_more,
+                        data.has_more,
+                        data.failed.is_some(),
                         card.width,
-                        json_escape(item.map_or("", |c| crate::catalog::card_title(&c.title))),
+                        b.grid_top(),
                         grid.scroll_y.value(now),
-                        b.grid_max_scroll(grid),
-                        b.animating(now)
+                        b.grid_max_scroll(section),
+                        b.animating(now),
+                        if grid.area == GridArea::Cards { "cards" } else { "filters" },
+                        grid.filter_focus,
+                        b.chip_count(section)
                     )
                 }
-                None => "{}".to_owned(),
+                _ => "{}".to_owned(),
             },
             m => format!("{{\"role\":\"placeholder\",\"section\":\"{}\"}}", m.name()),
         };
@@ -1128,12 +1254,36 @@ mod test_build {
         let toast =
             b.toast.as_ref().filter(|(_, t)| now - t < crate::browse::TOAST_SECONDS).map(|(text, _)| text.as_str());
         let elements = format!(
-            "[{menu},{page},{{\"role\":\"toast\",\"text\":{}}},{{\"role\":\"banner\",\"name\":\"back-again\",\"visible\":{}}},{{\"role\":\"hud\",\"visible\":{}}}]",
+            "[{menu},{page},{{\"role\":\"toast\",\"text\":{}}},{{\"role\":\"banner\",\"name\":\"back-again\",\"visible\":{}}},{{\"role\":\"hud\",\"visible\":{}}},{{\"role\":\"pointer\",\"active\":{}}}]",
             toast.map_or("null".to_owned(), |t| format!("\"{}\"", json_escape(t))),
             app.back.is_armed(now),
-            app.hud
+            app.hud,
+            b.pointer_active
         );
         (focus, elements)
+    }
+
+    /// The sign-in screen: its phase, never the code.
+    fn auth_tree(app: &App) -> (String, String) {
+        use crate::auth::Phase;
+        let Some(auth) = &app.auth else { return ("none".into(), "[]".into()) };
+        let phase = match auth.phase {
+            Phase::Starting => "starting",
+            Phase::Code(_) => "code",
+            Phase::Offline => "offline",
+            Phase::Failed(_) => "failed",
+            Phase::Done => "done",
+        };
+        (
+            "auth".into(),
+            format!(
+                "[{{\"role\":\"auth\",\"phase\":\"{phase}\",\"qr\":{},\"renewed\":{},\"poll_offline\":{},\"notice\":{}}}]",
+                auth.qr.is_some(),
+                auth.renewed,
+                auth.poll_offline,
+                auth.notice.map_or("null".to_owned(), |n| format!("\"{n}\""))
+            ),
+        )
     }
 
     /// The visible elements of the current screen and where the focus is.
@@ -1141,6 +1291,7 @@ mod test_build {
         let now = crate::START.get().map_or(0.0, |s| s.elapsed().as_secs_f64());
         let stack = json_list(&app.screens, |s| format!("\"{}\"", screen_name(app, s)));
         let (focus, elements) = match app.top() {
+            Screen::Auth => auth_tree(app),
             Screen::Browse => browse_tree(app, now),
             Screen::Probe => {
                 let keys = [
@@ -1155,6 +1306,8 @@ mod test_build {
                     Button::Down,
                     Button::Back,
                     Button::Exit,
+                    Button::ChannelUp,
+                    Button::ChannelDown,
                 ];
                 let keys = json_list(keys, |b| {
                     format!(
@@ -1224,7 +1377,8 @@ mod test_build {
              \"slow_frames_10s\":{},\"slow_frames_total\":{},\"held_frames_10s\":{},\"held_frames_total\":{},\"texture_bytes\":{},\"rss_kb\":{},\"rss_peak_kb\":{},\
              \"journal_entries\":{},\"atlas_rows\":{},\"atlas_full\":{},\"posters\":{{\"textures\":{},\"bytes\":{},\"decoded\":{},\"decode_ms_avg\":{:.2},\
              \"decode_ms_max\":{:.2},\"uploaded\":{},\"reused\":{},\"upload_ms_avg\":{:.3},\"upload_ms_max\":{:.2},\"evicted\":{},\
-             \"dropped\":{},\"failed\":{},\"waiting\":{}}}}}",
+             \"dropped\":{},\"failed\":{},\"waiting\":{},\"downloaded\":{},\"from_disk\":{},\"download_failed\":{},\"download_ms_avg\":{:.1}}},\
+             \"requests_waiting\":{},\"signed_in\":{}}}",
             view.frames,
             app.stats.fps(now),
             app.stats.long_recent(),
@@ -1249,7 +1403,13 @@ mod test_build {
             images.evicted,
             images.dropped,
             images.failed,
-            images.queued + images.busy + images.pending
+            images.queued + images.busy + images.pending,
+            images.downloaded,
+            images.from_disk,
+            images.download_failed,
+            images.download_ms.mean(),
+            app.api.as_ref().map_or(0, |a| a.busy()),
+            app.auth.is_none() && app.api.is_some()
         )
     }
 
@@ -1304,6 +1464,18 @@ mod test_build {
                 Command::Stats => stats(app, view, images, now),
                 Command::Tree => tree(app, view),
                 Command::Player => "{\"ok\":true,\"player\":null,\"note\":\"no player before stage 3\"}".to_owned(),
+                Command::Pointer(x, y) => {
+                    app.pointer_to(x, y, now);
+                    format!("{{\"ok\":true,\"pointer_active\":{}}}", app.browse.pointer_active)
+                }
+                Command::Click => {
+                    app.click(now);
+                    format!("{{\"ok\":true,\"screen\":\"{}\"}}", screen_name(app, app.top()))
+                }
+                Command::Wheel(n) => {
+                    app.wheel_at_pointer(n, now);
+                    "{\"ok\":true}".to_owned()
+                }
                 Command::Info => info(view, frame),
             };
             let _ = request.reply.send(Reply::Json(answer));

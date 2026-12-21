@@ -1,14 +1,14 @@
 # Test data
 
-Stage 1 draws the home rows and the category grid from this data instead of
-KinoPub (native/SPEC.md, section 10): real posters, real titles, made-up
-quality, ratings and episode numbers.
+Real posters and titles for tests and for the fake KinoPub server
+(`scenarios/fake_kinopub.py`), which serves them with made-up quality,
+ratings and episodes, so the scenarios run on a computer without an
+account. Stage 1 drew the screens from this data; since stage 2 the app
+shows KinoPub, and the package no longer carries it.
 
-- `catalog.tsv` — poster file, year and title of each film. Embedded in the
-  binary; the app builds rows and the grid from it.
+- `catalog.tsv` — poster file, year and title of each film.
 - `posters/` — the posters, cropped to 2:3 and scaled to 270×405 JPEG (about
-  the size KinoPub serves), read and decoded at run time like downloaded
-  posters will be. The package carries them next to the executable.
+  the size KinoPub serves).
 
 ## Posters
 

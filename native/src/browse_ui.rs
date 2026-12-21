@@ -1,26 +1,37 @@
-//! Drawing of the browsing screens (src/browse.rs): side menu, home rows,
-//! category grids, cards, and the frame counter drawn over them.
+//! Drawing of the browsing screens (src/browse.rs) and the sign-in screen
+//! (src/auth.rs): side menu, home rows, category grids with their filters,
+//! the profile page, cards, the clock, and the frame counter over them.
 //!
 //! Cards are drawn in passes so the GPU switches textures as little as
 //! possible: all poster backgrounds, then the posters (one texture each),
 //! then every badge, rating and title from the glyph atlas in one batch.
 //! The focused card comes last, over its neighbours, as in the web app.
+//!
+//! Approved differences drawn here (native/STATUS.md, 21 December): empty
+//! cards while rows load, «+N» new episodes and a watched bar on series,
+//! posters fading in, the focused card grown by 5 %, a long title of the
+//! focused card scrolling after a second, the position in a grid, filters
+//! with a value tinted and «Reset» after them, the clock, and the QR code
+//! on the sign-in screen.
 
-use std::path::Path;
-
+use crate::auth::{Auth, Phase};
 use crate::browse::{
-    self, Area, Browse, CardStyle, FOCUS_SLOT, GRID_BOTTOM_PAD, GRID_PAD_X, GRID_TITLE_TOP, GRID_TOP, MENU_ITEM_H,
-    MENU_LIST_LEN, MENU_LIST_TOP, MENU_PAD, MENU_W, MENU_W_OPEN, MenuId, ROW_CARD, ROW_CARDS_Y, ROW_CLIP_LEFT, ROW_H,
-    ROW_LEFT, ROW_PITCH, ROW_TITLE_H, TOAST_SECONDS,
+    self, Area, Browse, CHIP_GAP, CHIP_H, CardStyle, DROPDOWN_MIN_W, FILTERS_TOP, FocusKey, GRID_BOTTOM_PAD,
+    GRID_CELL_MARGIN, GRID_PAD_X, GRID_TITLE_TOP, GRID_TOP, GridArea, MENU_ITEM_H, MENU_LIST_LEN, MENU_LIST_TOP,
+    MENU_PAD, MENU_W, MENU_W_OPEN, MenuId, OPTION_H, ROW_CARD, ROW_CARDS_Y, ROW_CLIP_LEFT, ROW_H, ROW_LEFT, ROW_PITCH,
+    ROW_TITLE_H, TOAST_SECONDS,
 };
-use crate::catalog::{self, Item};
+use crate::feed::Section;
 use crate::gfx::{Color, Gfx, ImageTexture};
+use crate::i18n::{self, Lang, tr, tr_with};
 use crate::icons::Icon;
-use crate::images::{ImageKey, Images};
+use crate::images::{ImageKey, Images, Source, url_hash};
+use crate::kinopub::Item;
 use crate::stats::FrameStats;
 use crate::text::{BOLD, MEDIUM, REGULAR, Style, Text};
 
 const CARD_BG: Color = Color::rgb(0x1f1f1f);
+const SKELETON_LINE: Color = Color::rgb(0x2a2a2a);
 const RED: Color = Color::rgb(0xe50914);
 const WHITE: Color = Color::rgb(0xffffff);
 const MENU_ICON: Color = Color::rgb(0x888888);
@@ -28,12 +39,32 @@ const MENU_FOCUS: Color = Color::rgb(0x2a2a2a);
 const MENU_LINE: Color = Color::rgb(0x2a2a2a);
 const RATING_TEXT: Color = Color::rgb(0xe5e5e5);
 const FILTER_LABEL: Color = Color::rgb(0xa8a8a8);
+const FILTER_LABEL_FOCUSED: Color = Color::rgb(0xffb3b8);
+const FILTER_VALUE_SET: Color = Color::rgb(0xff8a92);
+const FILTER_FOCUS_BG: Color = Color([229, 9, 20, 46]);
+const FILTER_SET_BG: Color = Color([229, 9, 20, 36]);
+const DROPDOWN_BORDER: Color = Color::rgb(0x333333);
 const MUTED: Color = Color::rgb(0x8c8c8c);
+const GREY: Color = Color::rgb(0x808080);
+const SOFT: Color = Color::rgb(0xb3b3b3);
 const GOOD: Color = Color::rgb(0x46d369);
+const GREEN: Color = Color::rgb(0x2ecc71);
 const YELLOW: Color = Color::rgb(0xe8b020);
 const BADGE_BG: Color = Color([0, 0, 0, 179]);
 const RATINGS_BG: Color = Color([0, 0, 0, 166]);
 const SHADOW: Color = Color([0, 0, 0, 140]);
+const PROGRESS_BG: Color = Color([255, 255, 255, 64]);
+
+/// The focused card grows by this much, over `FOCUS_GROW` seconds.
+pub const FOCUS_SCALE: f32 = 0.05;
+pub const FOCUS_GROW: f64 = 0.15;
+/// Posters fade in over this many seconds.
+pub const FADE_IN: f32 = 0.15;
+/// A cut title of the focused card starts scrolling after this delay, at
+/// this speed (base units per second), and rests this long at each end.
+pub const MARQUEE_DELAY: f64 = 1.0;
+pub const MARQUEE_SPEED: f32 = 45.0;
+pub const MARQUEE_REST: f64 = 1.2;
 
 /// Everything drawing needs for one frame.
 pub struct Painter<'a> {
@@ -43,7 +74,13 @@ pub struct Painter<'a> {
     /// Pixels per base unit.
     pub s: f32,
     pub now: f64,
-    pub posters: Option<&'a Path>,
+    /// Unix time, for the clock.
+    pub unix: i64,
+    pub lang: Lang,
+    /// Clipping rectangles in effect, innermost last (pixels).
+    pub clips: Vec<(i32, i32, i32, i32)>,
+    /// Base units at the top covered by the test build's banner.
+    pub top_inset: f32,
 }
 
 impl Painter<'_> {
@@ -62,6 +99,13 @@ impl Painter<'_> {
         let (x0, y0) = (self.px(x), self.px(y));
         let (x1, y1) = (self.px(x + w), self.px(y + h));
         self.gfx.round_rect(x0, y0, x1 - x0, y1 - y0, r * self.s, c);
+    }
+
+    /// A rounded box with a border `t` wide.
+    #[allow(clippy::too_many_arguments)]
+    fn bordered(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, border: Color, fill: Color) {
+        self.round_rect(x, y, w, h, r, border);
+        self.round_rect(x + t, y + t, w - 2.0 * t, h - 2.0 * t, (r - t).max(0.0), fill);
     }
 
     fn style(&self, font: usize, size: f32) -> Style {
@@ -83,88 +127,178 @@ impl Painter<'_> {
         self.text.draw_fit(self.gfx, style, x, baseline.round(), text, c, max_w * self.s) / self.s
     }
 
+    /// Text centred horizontally on `cx`.
+    #[allow(clippy::too_many_arguments)]
+    fn text_centred(&mut self, font: usize, size: f32, line: f32, cx: f32, y: f32, text: &str, c: Color) {
+        let w = self.measure(font, size, text);
+        self.text_box(font, size, line, cx - w / 2.0, y, text, c, w + 2.0);
+    }
+
     fn icon(&mut self, icon: Icon, x: f32, y: f32, size: f32, c: Color) {
         let (x, y, size) = (self.px(x), self.px(y), self.px(size));
         self.text.draw_icon(self.gfx, icon, x, y, size, c);
     }
 
-    /// Clips to a base-unit rectangle.
+    /// Clips to a base-unit rectangle, within the clip already in effect.
     fn clip(&mut self, x: f32, y: f32, w: f32, h: f32) {
-        let (x0, y0) = (self.px(x), self.px(y));
-        let (x1, y1) = (self.px(x + w), self.px(y + h));
-        self.gfx.clip(Some((x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32)));
+        let (x0, y0) = (self.px(x) as i32, self.px(y) as i32);
+        let (x1, y1) = (self.px(x + w) as i32, self.px(y + h) as i32);
+        let mut r = (x0, y0, x1, y1);
+        if let Some(&(px, py, pw, ph)) = self.clips.last() {
+            r = (r.0.max(px), r.1.max(py), r.2.min(px + pw), r.3.min(py + ph));
+        }
+        let rect = (r.0, r.1, (r.2 - r.0).max(0), (r.3 - r.1).max(0));
+        self.clips.push(rect);
+        self.gfx.clip(Some(rect));
     }
 
     fn unclip(&mut self) {
-        self.gfx.clip(None);
+        self.clips.pop();
+        self.gfx.clip(self.clips.last().copied());
     }
 
-    fn poster_key(&self, item: &Item, style: &CardStyle) -> ImageKey {
+    fn poster_key(&self, item: &Item, style: &CardStyle, scale: f32) -> ImageKey {
+        let _ = scale;
         ImageKey { id: item.id, width: self.px(style.poster_w) as u32, height: self.px(style.poster_h) as u32 }
     }
 
-    /// The poster texture if ready; otherwise asks for it.
-    fn poster(&mut self, item: &Item, style: &CardStyle, priority: i32) -> Option<ImageTexture> {
-        let dir = self.posters?;
-        let key = self.poster_key(item, style);
-        self.images.get(key, priority, || dir.join(format!("{}.jpg", item.poster)))
+    /// The poster texture and its age if ready; otherwise asks for it.
+    fn poster(&mut self, item: &Item, style: &CardStyle, priority: i32) -> Option<(ImageTexture, f32)> {
+        if item.poster.is_empty() {
+            return None;
+        }
+        let key = self.poster_key(item, style, 1.0);
+        self.images.get(key, priority, || Source::Url(item.poster.clone()))
     }
 
     fn prefetch(&mut self, item: &Item, style: &CardStyle, priority: i32) {
-        if let Some(dir) = self.posters {
-            let key = self.poster_key(item, style);
-            self.images.prefetch(key, priority, || dir.join(format!("{}.jpg", item.poster)));
+        if !item.poster.is_empty() {
+            let key = self.poster_key(item, style, 1.0);
+            self.images.prefetch(key, priority, || Source::Url(item.poster.clone()));
         }
     }
+}
+
+/// "4K", "HD" or nothing, as on the web card.
+pub fn quality_label(quality: u16) -> Option<&'static str> {
+    match quality {
+        2160.. => Some("4K"),
+        720..=2159 => Some("HD"),
+        _ => None,
+    }
+}
+
+pub fn rating_text(value: f32) -> String {
+    if value > 0.0 { format!("{value:.1}") } else { "—".to_owned() }
+}
+
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t) * (1.0 - t)
 }
 
 struct CardDraw<'a> {
     x: f32,
     y: f32,
-    item: &'a Item,
+    /// None: an empty card of a row or grid still loading.
+    item: Option<&'a Item>,
     style: CardStyle,
     focused: bool,
-    poster: Option<ImageTexture>,
+    /// 1 normally; up to 1 + FOCUS_SCALE while focused.
+    scale: f32,
+    poster: Option<(ImageTexture, f32)>,
+    /// Seconds the card has had the focus (for the scrolling title).
+    focus_age: f64,
 }
 
-/// Draws the current browsing page, the menu over it, and the toast.
+impl CardDraw<'_> {
+    /// The poster's box, grown around its centre.
+    fn poster_box(&self) -> (f32, f32, f32, f32) {
+        let b = CardStyle::BORDER;
+        let (w, h) = (self.style.poster_w, self.style.poster_h);
+        let (cx, cy) = (self.x + b + w / 2.0, self.y + b + h / 2.0);
+        let (sw, sh) = (w * self.scale, h * self.scale);
+        (cx - sw / 2.0, cy - sh / 2.0, sw, sh)
+    }
+}
+
+/// How much a card is grown: the focused one grows in, the one that just
+/// lost the focus shrinks back.
+fn card_scale(b: &Browse, key: FocusKey, now: f64) -> f32 {
+    if key == b.focus {
+        1.0 + FOCUS_SCALE * ease(((now - b.focus_since) / FOCUS_GROW) as f32)
+    } else if key == b.focus_prev.0 {
+        1.0 + FOCUS_SCALE * (1.0 - ease(((now - b.focus_prev.1) / FOCUS_GROW) as f32))
+    } else {
+        1.0
+    }
+}
+
+/// Draws the current browsing page, the menu over it, the clock and the
+/// toast.
 pub fn draw(p: &mut Painter, b: &Browse) {
     match b.menu.selected {
         MenuId::Home => draw_home(p, b),
+        MenuId::Profile => draw_profile(p, b),
         m if m.section().is_some() => draw_grid(p, b),
         m => draw_placeholder(p, b, m),
     }
     draw_menu(p, b);
+    draw_clock(p, b.view);
     draw_toast(p, b);
 }
 
 fn draw_home(p: &mut Painter, b: &Browse) {
     let (view_w, view_h) = b.view;
     let now = p.now;
+    {
+        let mut drawn = b.drawn.borrow_mut();
+        drawn.retry = None;
+        drawn.chips.clear();
+        drawn.dropdown = None;
+    }
+    if b.feed.home_failed().is_some() {
+        draw_offline(p, b, MENU_W + (view_w - MENU_W) / 2.0, view_h / 2.0 - 60.0, true);
+        return;
+    }
     let mut cards = Vec::new();
     // Row titles do not scroll sideways; cards are cut at the shelf's edge.
-    for (r, row) in b.home.rows.iter().enumerate() {
+    for r in b.shown_rows() {
+        let row = &b.feed.rows[r];
         let y = b.row_y(r, now);
         let on_screen = y + ROW_H > 0.0 && y < view_h;
         if !on_screen && (y + ROW_H < -ROW_PITCH || y > view_h + ROW_PITCH) {
             continue;
         }
         if on_screen {
-            p.text_box(BOLD, 22.0, ROW_TITLE_H, ROW_LEFT, y, row.title, WHITE, view_w - ROW_LEFT - 48.0);
+            p.text_box(
+                BOLD,
+                22.0,
+                ROW_TITLE_H,
+                ROW_LEFT,
+                y,
+                tr(p.lang, row.title_key),
+                WHITE,
+                view_w - ROW_LEFT - 48.0,
+            );
         }
+        let count = row.card_count();
         let sx = b.home.scroll_x[r].value(now).round();
         let first_visible = ((sx - 250.0) / browse::CARD_STEP).floor().max(0.0) as usize;
         let last_visible = ((view_w - ROW_LEFT + sx) / browse::CARD_STEP).ceil().max(0.0) as usize;
         let from = first_visible.saturating_sub(2);
-        let to = (last_visible + 3).min(row.items.len());
+        // Two empty cards after the last while the next page loads.
+        let extra = if row.loading_more { 2 } else { 0 };
+        let to = (last_visible + 3).min(count + extra);
         let row_distance = (r as i32 - b.home.row as i32).abs();
         for c in from..to {
-            let item = &row.items[c];
+            let item = row.items.get(c);
             let visible = on_screen && c >= first_visible && c <= last_visible;
             let anchor = if r == b.home.row { b.home.col } else { first_visible };
             let priority = row_distance * 100 + (c as i32 - anchor as i32).abs();
             if visible {
-                let poster = p.poster(item, &ROW_CARD, priority);
+                let poster = item.and_then(|i| p.poster(i, &ROW_CARD, priority));
+                let key = FocusKey::Home(r, c);
                 let focused = b.area == Area::Content && r == b.home.row && c == b.home.col;
                 cards.push(CardDraw {
                     x: b.card_x(r, c, now),
@@ -172,9 +306,11 @@ fn draw_home(p: &mut Painter, b: &Browse) {
                     item,
                     style: ROW_CARD,
                     focused,
+                    scale: card_scale(b, key, now),
                     poster,
+                    focus_age: now - b.focus_since,
                 });
-            } else {
+            } else if let Some(item) = item {
                 p.prefetch(item, &ROW_CARD, 10_000 + priority);
             }
         }
@@ -182,127 +318,402 @@ fn draw_home(p: &mut Painter, b: &Browse) {
     p.clip(ROW_CLIP_LEFT, 0.0, view_w - ROW_CLIP_LEFT, view_h);
     draw_cards(p, &cards);
     p.unclip();
-    let _ = FOCUS_SLOT;
+}
+
+/// «No connection to the server» with a retry button; `retrying` adds that
+/// the app tries again by itself.
+fn draw_offline(p: &mut Painter, b: &Browse, cx: f32, y: f32, retrying: bool) {
+    let lang = p.lang;
+    p.text_centred(MEDIUM, 28.0, 36.0, cx, y, tr(lang, "noConnection"), WHITE);
+    if retrying {
+        p.text_centred(REGULAR, 20.0, 28.0, cx, y + 44.0, tr(lang, "retrying"), SOFT);
+    }
+    let label = tr(lang, "retry");
+    let w = p.measure(MEDIUM, 22.0, label) + 80.0;
+    let (bx, by, bh) = (cx - w / 2.0, y + 96.0, 62.0);
+    let focused = b.area == Area::Content;
+    if focused {
+        p.bordered(bx, by, w, bh, 8.0, 2.0, WHITE, RED);
+    } else {
+        p.round_rect(bx, by, w, bh, 8.0, Color::rgb(0x333333));
+    }
+    p.text_centred(MEDIUM, 22.0, bh, cx, by, label, WHITE);
+    b.drawn.borrow_mut().retry = Some([bx, by, w, bh]);
 }
 
 fn draw_grid(p: &mut Painter, b: &Browse) {
-    let Some(grid) = b.grid() else { return };
+    let (Some(view), Some(data), Some(section)) = (b.grid(), b.grid_data(), b.menu.selected.section()) else { return };
     let (view_w, view_h) = b.view;
     let now = p.now;
+    let lang = p.lang;
     let left = MENU_W + GRID_PAD_X;
-    p.text_box(BOLD, 32.0, 37.5, left, GRID_TITLE_TOP, grid.section.title(), WHITE, view_w - left - GRID_PAD_X);
-    draw_filters(p, left, 92.0, view_w - left - GRID_PAD_X);
+    let title = tr(lang, section.title_key());
+    let tw = p.text_box(BOLD, 32.0, 37.5, left, GRID_TITLE_TOP, title, WHITE, view_w - left - GRID_PAD_X - 220.0);
+    // Where the focus is among all the titles (proposal 10).
+    if data.total_items > 0 {
+        let n = if view.area == GridArea::Cards { view.index + 1 } else { 0 };
+        let total = i18n::group_digits(data.total_items as u64, lang);
+        let counter = if n > 0 {
+            tr_with(lang, "positionOf", &[("n", &i18n::group_digits(n as u64, lang)), ("total", &total)])
+        } else {
+            total
+        };
+        let style = p.style(BOLD, 32.0);
+        let baseline = p.px(GRID_TITLE_TOP) + p.text.baseline_in(style, 37.5 * p.s);
+        let small = p.style(REGULAR, 24.0);
+        let x = p.px(left + tw + 18.0);
+        p.text.draw_fit(p.gfx, small, x, baseline.round(), &counter, MUTED, 400.0 * p.s);
+    }
+    let grid_top = draw_filters(p, b, section, left, FILTERS_TOP, view_w - left - GRID_PAD_X);
+    b.drawn.borrow_mut().grid_top = grid_top;
 
     let (columns, style) = b.grid_layout();
     let (_, pitch_y) = b.grid_pitch();
-    let scroll = grid.scroll_y.value(now).round();
+    let scroll = view.scroll_y.value(now).round();
     let bottom = view_h - GRID_BOTTOM_PAD;
-    let first_row = ((scroll - style.height()) / pitch_y).floor().max(0.0) as usize;
-    let last_row = ((scroll + bottom - GRID_TOP) / pitch_y).ceil().max(0.0) as usize;
-    let focus_row = grid.index / columns;
+    let count = b.grid_cards(section);
     let mut cards = Vec::new();
-    let from = first_row.saturating_sub(1) * columns;
-    let to = ((last_row + 2) * columns).min(grid.items.len());
-    for i in from..to {
-        let row = i / columns;
-        let item = &grid.items[i];
-        let priority = (row as i32 - focus_row as i32).abs() * 20 + (i as i32 - grid.index as i32).abs();
-        let (x, y) = b.grid_cell(grid, i, now);
-        if y + style.height() > GRID_TOP && y < bottom {
-            let poster = p.poster(item, &style, priority);
-            let focused = b.area == Area::Content && i == grid.index;
-            cards.push(CardDraw { x, y, item, style, focused, poster });
-        } else {
-            p.prefetch(item, &style, 10_000 + priority);
+    if data.items.is_empty() && !data.loading {
+        let cx = MENU_W + (view_w - MENU_W) / 2.0;
+        match &data.failed {
+            Some(_) => draw_offline(p, b, cx, grid_top + 120.0, true),
+            None => {
+                b.drawn.borrow_mut().retry = None;
+                p.text_centred(REGULAR, 18.0, 24.0, cx, grid_top + 120.0, tr(lang, "errorNoItems"), GREY);
+            }
+        }
+    } else {
+        b.drawn.borrow_mut().retry = None;
+        let first_row = ((scroll - style.height()) / pitch_y).floor().max(0.0) as usize;
+        let last_row = ((scroll + bottom - grid_top) / pitch_y).ceil().max(0.0) as usize;
+        let focus_row = view.index / columns;
+        let from = first_row.saturating_sub(1) * columns;
+        let to = ((last_row + 2) * columns).min(count);
+        for i in from..to {
+            let row = i / columns;
+            let item = data.items.get(i);
+            let priority = (row as i32 - focus_row as i32).abs() * 20 + (i as i32 - view.index as i32).abs();
+            let (x, y) = b.grid_cell(view, i, now);
+            if y + style.height() > grid_top && y < bottom {
+                let poster = item.and_then(|item| p.poster(item, &style, priority));
+                let key = FocusKey::Grid(section, i);
+                let focused =
+                    b.area == Area::Content && view.area == GridArea::Cards && i == view.index && item.is_some();
+                cards.push(CardDraw {
+                    x,
+                    y,
+                    item,
+                    style,
+                    focused,
+                    scale: card_scale(b, key, now),
+                    poster,
+                    focus_age: now - b.focus_since,
+                });
+            } else if let Some(item) = item {
+                p.prefetch(item, &style, 10_000 + priority);
+            }
         }
     }
     // The grid scrolls under the pinned title and filters; the focused
     // card's border and shadow may spill into the grid's padding.
-    p.clip(MENU_W, GRID_TOP, view_w - MENU_W, bottom - GRID_TOP);
+    p.clip(MENU_W, grid_top, view_w - MENU_W, bottom - grid_top);
     draw_cards(p, &cards);
+    if data.loading_more {
+        let rows = count.div_ceil(columns) as f32;
+        let y = grid_top + GRID_CELL_MARGIN + rows * pitch_y - scroll;
+        if y < bottom {
+            let cx = MENU_W + (view_w - MENU_W) / 2.0;
+            draw_spinner(p, cx - 80.0, y + 12.0, 12.0);
+            p.text_box(REGULAR, 14.0, 24.0, cx - 60.0, y, tr(lang, "loadingMore"), SOFT, 300.0);
+        }
+    }
     p.unclip();
+    draw_dropdown(p, b, section);
 }
 
-/// The category filters (src/screens/CategoryScreen.tsx), shown with their
-/// default values; they start working with KinoPub in stage 2.
-fn draw_filters(p: &mut Painter, x0: f32, y: f32, width: f32) {
-    let filters = [
-        ("Жанр:", "Все жанры"),
-        ("Страна:", "Все страны"),
-        ("Сортировка:", "Новинки"),
-        ("Год:", "Все годы"),
-        ("Качество видео:", "Любое качество"),
-    ];
-    let mut x = x0;
-    for (label, value) in filters {
-        let lw = p.measure(REGULAR, 20.0, label);
-        let vw = p.measure(MEDIUM, 20.0, value);
-        let w = 2.0 + 18.0 + lw + 8.0 + vw + 18.0 + 2.0;
-        if x + w > x0 + width {
-            break;
-        }
-        p.round_rect(x, y, w, 51.0, 6.0, CARD_BG);
-        p.text_box(REGULAR, 20.0, 23.4, x + 20.0, y + 14.0, label, FILTER_LABEL, lw + 2.0);
-        p.text_box(MEDIUM, 20.0, 23.4, x + 20.0 + lw + 8.0, y + 14.0, value, WHITE, vw + 2.0);
-        x += w + 12.0;
+/// Eight dots on a circle, the brightest turning once a second.
+fn draw_spinner(p: &mut Painter, cx: f32, cy: f32, radius: f32) {
+    let turn = (p.now % 1.0) as f32;
+    for i in 0..8 {
+        let a = i as f32 / 8.0 * std::f32::consts::TAU;
+        let lead = ((turn * 8.0 - i as f32).rem_euclid(8.0)) / 8.0;
+        let alpha = (255.0 * (1.0 - lead * 0.85)) as u8;
+        let (x, y) = (cx + a.sin() * radius, cy - a.cos() * radius);
+        p.round_rect(x - 2.5, y - 2.5, 5.0, 5.0, 2.5, RED.with_alpha(alpha));
     }
+}
+
+/// The filter chips (CategoryScreen's category-filters), wrapped to the
+/// width; returns the top of the cards below them.
+fn draw_filters(p: &mut Painter, b: &Browse, section: Section, x0: f32, y0: f32, width: f32) -> f32 {
+    let Some(view) = b.grid() else { return GRID_TOP };
+    let kinds = browse::filter_kinds(section);
+    let filters = &b.feed.grids[section.index()].filters;
+    let chips = b.chip_count(section);
+    let in_filters = b.area == Area::Content && view.area == GridArea::Filters;
+    let (mut x, mut y) = (x0, y0);
+    let mut rects = Vec::with_capacity(chips);
+    for i in 0..chips {
+        let kind = kinds.get(i).copied();
+        let (label, value) = match kind {
+            Some(k) => {
+                let (label, value) = b.chip_text(section, k);
+                (Some(format!("{label}:")), value)
+            }
+            None => (None, tr(p.lang, "reset").to_owned()),
+        };
+        let lw = label.as_ref().map_or(0.0, |l| p.measure(REGULAR, 20.0, l));
+        let vw = p.measure(MEDIUM, 20.0, &value);
+        let w = 2.0 + 18.0 + lw + if label.is_some() { 8.0 } else { 0.0 } + vw + 18.0 + 2.0;
+        if x + w > x0 + width && x > x0 {
+            x = x0;
+            y += CHIP_H + CHIP_GAP;
+        }
+        let focused = in_filters && view.filter_focus == i;
+        let set = kind.is_some_and(|k| browse::filter_set(filters, k));
+        if focused {
+            p.bordered(x, y, w, CHIP_H, 6.0, 2.0, RED, CARD_BG);
+            p.round_rect(x + 2.0, y + 2.0, w - 4.0, CHIP_H - 4.0, 4.0, FILTER_FOCUS_BG);
+        } else {
+            p.round_rect(x, y, w, CHIP_H, 6.0, CARD_BG);
+            if set {
+                p.round_rect(x, y, w, CHIP_H, 6.0, FILTER_SET_BG);
+            }
+        }
+        let mut tx = x + 20.0;
+        if let Some(label) = &label {
+            let color = if focused { FILTER_LABEL_FOCUSED } else { FILTER_LABEL };
+            p.text_box(REGULAR, 20.0, 23.4, tx, y + 14.0, label, color, lw + 2.0);
+            tx += lw + 8.0;
+        }
+        let value_color = if set && !focused { FILTER_VALUE_SET } else { WHITE };
+        p.text_box(MEDIUM, 20.0, 23.4, tx, y + 14.0, &value, value_color, vw + 2.0);
+        rects.push([x, y, w, CHIP_H]);
+        x += w + CHIP_GAP;
+    }
+    let top = y + CHIP_H + (GRID_TOP - FILTERS_TOP - CHIP_H);
+    b.drawn.borrow_mut().chips = rects;
+    top
+}
+
+/// The open filter list (category-filter-dropdown), under its chip.
+fn draw_dropdown(p: &mut Painter, b: &Browse, section: Section) {
+    let Some(view) = b.grid() else { return };
+    let Some(d) = &view.dropdown else {
+        b.drawn.borrow_mut().dropdown = None;
+        return;
+    };
+    let index = browse::filter_kinds(section).iter().position(|&k| k == d.kind).unwrap_or(0);
+    let Some(chip) = b.drawn.borrow().chips.get(index).copied() else { return };
+    let options = b.options(section, d.kind);
+    let rows = b.dropdown_rows().min(options.len());
+    let widest = options.iter().map(|o| p.measure(REGULAR, 20.0, o)).fold(0.0f32, f32::max) + 36.0 + 2.0;
+    let w = chip[2].max(DROPDOWN_MIN_W).max(widest.min(420.0));
+    let (x, y, h) = (chip[0], chip[1] + chip[3] + 4.0, rows as f32 * OPTION_H + 2.0);
+    p.gfx.shadow(p.px(x), p.px(y + 6.0), p.px(w), p.px(h), 16.0 * p.s, SHADOW);
+    p.bordered(x, y, w, h, 6.0, 1.0, DROPDOWN_BORDER, CARD_BG);
+    for (row, i) in (d.first..d.first + rows).enumerate() {
+        let Some(option) = options.get(i) else { break };
+        let oy = y + 1.0 + row as f32 * OPTION_H;
+        if i == d.focus {
+            p.rect(x + 1.0, oy, w - 2.0, OPTION_H, RED);
+        }
+        p.text_box(REGULAR, 20.0, OPTION_H, x + 19.0, oy, option, WHITE, w - 38.0);
+    }
+    if options.len() > rows {
+        // Where the visible part is in the whole list.
+        let bar_h = (h - 8.0) * rows as f32 / options.len() as f32;
+        let bar_y = y + 4.0 + (h - 8.0 - bar_h) * d.first as f32 / (options.len() - rows).max(1) as f32;
+        p.round_rect(x + w - 6.0, bar_y, 3.0, bar_h, 1.5, Color([255, 255, 255, 90]));
+    }
+    b.drawn.borrow_mut().dropdown = Some([x, y + 1.0, w, rows as f32 * OPTION_H]);
 }
 
 fn draw_placeholder(p: &mut Painter, b: &Browse, id: MenuId) {
     let (view_w, view_h) = b.view;
     let left = MENU_W + GRID_PAD_X;
-    p.text_box(BOLD, 32.0, 37.5, left, GRID_TITLE_TOP, id.label(), WHITE, view_w - left);
-    let line = format!("Этот раздел появится на этапе {} (native/SPEC.md, раздел 10).", id.stage());
-    let w = p.measure(REGULAR, 26.0, &line);
+    p.text_box(BOLD, 32.0, 37.5, left, GRID_TITLE_TOP, id.label(p.lang), WHITE, view_w - left);
+    let line = tr_with(p.lang, "sectionLater", &[("n", &id.stage().to_string())]);
     let cx = MENU_W + (view_w - MENU_W) / 2.0;
-    p.text_box(REGULAR, 26.0, 32.0, cx - w / 2.0, view_h / 2.0 - 16.0, &line, MUTED, w + 2.0);
+    p.text_centred(REGULAR, 26.0, 32.0, cx, view_h / 2.0 - 16.0, &line, MUTED);
+}
+
+/// The profile page (src/screens/UserScreen.tsx, user.css).
+fn draw_profile(p: &mut Painter, b: &Browse) {
+    let lang = p.lang;
+    let (view_w, view_h) = b.view;
+    let left = MENU_W + 60.0;
+    p.text_box(BOLD, 40.0, 48.0, left, 48.0, tr(lang, "profile"), WHITE, view_w - left);
+    {
+        let mut drawn = b.drawn.borrow_mut();
+        drawn.logout = None;
+        drawn.retry = None;
+    }
+    let Some(user) = &b.profile.user else {
+        if b.profile.failed {
+            draw_offline(p, b, MENU_W + (view_w - MENU_W) / 2.0, view_h / 2.0 - 60.0, true);
+        } else {
+            draw_spinner(p, MENU_W + (view_w - MENU_W) / 2.0, view_h / 2.0, 20.0);
+        }
+        return;
+    };
+    let (cx, cy, cw) = (left, 128.0, 800.0f32.min(view_w - left - 60.0));
+    let ch = 40.0 + 150.0 + 40.0;
+    p.round_rect(cx, cy, cw, ch, 10.0, CARD_BG);
+    // Avatar: the picture, or the first letter on red.
+    let (ax, ay) = (cx + 40.0, cy + 40.0);
+    let avatar = (!user.avatar.is_empty()).then(|| {
+        let key =
+            ImageKey { id: url_hash(&user.avatar) | 1 << 63, width: p.px(150.0) as u32, height: p.px(150.0) as u32 };
+        p.images.get(key, 0, || Source::Url(user.avatar.clone()))
+    });
+    match avatar.flatten() {
+        Some((t, age)) => {
+            p.round_rect(ax, ay, 150.0, 150.0, 75.0, CARD_BG);
+            let alpha = (255.0 * (age / FADE_IN).min(1.0)) as u8;
+            let (x0, y0, x1, y1) = (p.px(ax), p.px(ay), p.px(ax + 150.0), p.px(ay + 150.0));
+            p.gfx.image(&t, x0, y0, x1 - x0, y1 - y0, 75.0 * p.s, alpha);
+        }
+        None => {
+            p.round_rect(ax, ay, 150.0, 150.0, 75.0, RED);
+            let initial: String = user.username.chars().next().map_or("?".into(), |c| c.to_uppercase().collect());
+            p.text_centred(BOLD, 60.0, 150.0, ax + 75.0, ay, &initial, WHITE);
+        }
+    }
+    let ix = ax + 150.0 + 40.0;
+    let iw = cx + cw - 40.0 - ix;
+    let name = if user.username.is_empty() { "Unknown" } else { &user.username };
+    p.text_box(BOLD, 36.0, 44.0, ix, ay, name, WHITE, iw);
+    let mut y = ay + 60.0;
+    let label = tr(lang, "subscription");
+    let lw = p.text_box(REGULAR, 18.0, 30.0, ix, y, label, GREY, iw);
+    let (badge, fg, bg) = if user.active {
+        (tr(lang, "subscriptionActive"), GREEN, Color([46, 204, 113, 51]))
+    } else {
+        (tr(lang, "subscriptionInactive"), RED, Color([229, 9, 20, 51]))
+    };
+    let badge = badge.to_uppercase();
+    let bw = p.measure(BOLD, 16.0, &badge) + 28.0;
+    p.round_rect(ix + lw + 12.0, y + 1.0, bw, 28.0, 14.0, bg);
+    p.text_box(BOLD, 16.0, 28.0, ix + lw + 26.0, y + 1.0, &badge, fg, bw);
+    if user.active {
+        y += 40.0;
+        let date = format_date(user.end_time as i64, lang);
+        let lw = p.text_box(REGULAR, 18.0, 28.0, ix, y, tr(lang, "expires"), GREY, iw);
+        p.text_box(REGULAR, 20.0, 28.0, ix + lw + 12.0, y, &date, WHITE, iw - lw);
+        y += 34.0;
+        let lw = p.text_box(REGULAR, 18.0, 28.0, ix, y, tr(lang, "daysLeft"), GREY, iw);
+        p.text_box(REGULAR, 20.0, 28.0, ix + lw + 12.0, y, &user.days.to_string(), WHITE, iw - lw);
+    }
+    // Logout: the page's only button, focused whenever the page is.
+    let text = tr(lang, "logout");
+    let w = p.measure(MEDIUM, 22.0, text) + 80.0;
+    let (bx, by, bh) = (cx, cy + ch + 40.0, 62.0);
+    if b.area == Area::Content {
+        p.bordered(bx, by, w, bh, 8.0, 2.0, WHITE, RED);
+    } else {
+        p.round_rect(bx, by, w, bh, 8.0, Color::rgb(0x333333));
+    }
+    p.text_centred(MEDIUM, 22.0, bh, bx + w / 2.0, by, text, WHITE);
+    b.drawn.borrow_mut().logout = Some([bx, by, w, bh]);
+}
+
+/// formatUnixDate: day.month.year, or month/day/year in English.
+fn format_date(unix: i64, lang: Lang) -> String {
+    match crate::kinopub::local_time(unix) {
+        Some((y, m, d, ..)) if lang == Lang::En => format!("{m}/{d}/{y}"),
+        Some((y, m, d, ..)) => format!("{d:02}.{m:02}.{y}"),
+        None => "—".to_owned(),
+    }
 }
 
 fn draw_cards(p: &mut Painter, cards: &[CardDraw]) {
-    let normal: Vec<&CardDraw> = cards.iter().filter(|c| !c.focused).collect();
+    let normal: Vec<&CardDraw> = cards.iter().filter(|c| !c.focused && c.scale <= 1.0).collect();
     card_pass(p, &normal);
+    // Cards still shrinking back, then the focused one, over the others.
+    let shrinking: Vec<&CardDraw> = cards.iter().filter(|c| !c.focused && c.scale > 1.0).collect();
+    card_pass(p, &shrinking);
     for c in cards.iter().filter(|c| c.focused) {
         card_pass(p, &[c]);
     }
 }
 
 fn card_pass(p: &mut Painter, cards: &[&CardDraw]) {
+    let b = CardStyle::BORDER;
     // Focused card: shadow and red fill (border and caption).
     for c in cards.iter().filter(|c| c.focused) {
-        let (w, h) = (c.style.width, c.style.height());
-        let (x, y) = (p.px(c.x), p.px(c.y + 8.0));
-        p.gfx.shadow(x, y, p.px(w), p.px(h), 14.0 * p.s, SHADOW);
-        p.round_rect(c.x, c.y, w, h, 4.0, RED);
+        let (x, y, w, h) = c.poster_box();
+        let bottom = y + h + c.style.title_line * 2.0 + b;
+        let (x0, y0) = (p.px(x - b), p.px(y - b + 8.0));
+        p.gfx.shadow(x0, y0, p.px(w + 2.0 * b), p.px(bottom - y + b), 14.0 * p.s, SHADOW);
+        p.round_rect(x - b, y - b, w + 2.0 * b, bottom - y + b, 4.0, RED);
     }
-    let b = CardStyle::BORDER;
-    for c in cards.iter().filter(|c| c.poster.is_none()) {
-        p.round_rect(c.x + b, c.y + b, c.style.poster_w, c.style.poster_h, 2.0, CARD_BG);
+    for c in cards.iter().filter(|c| c.poster.is_none_or(|(_, age)| age < FADE_IN)) {
+        let (x, y, w, h) = c.poster_box();
+        p.round_rect(x, y, w, h, 2.0, CARD_BG);
     }
     for c in cards {
-        if let Some(t) = &c.poster {
-            let (x0, y0) = (p.px(c.x + b), p.px(c.y + b));
-            let (x1, y1) = (p.px(c.x + b + c.style.poster_w), p.px(c.y + b + c.style.poster_h));
-            p.gfx.image(t, x0, y0, x1 - x0, y1 - y0, 2.0 * p.s, 255);
+        if let Some((t, age)) = &c.poster {
+            let (x, y, w, h) = c.poster_box();
+            let (x0, y0) = (p.px(x), p.px(y));
+            let (x1, y1) = (p.px(x + w), p.px(y + h));
+            let alpha = (255.0 * (age / FADE_IN).min(1.0)) as u8;
+            p.gfx.image(t, x0, y0, x1 - x0, y1 - y0, 2.0 * p.s, alpha);
         }
     }
     for c in cards {
-        card_overlays(p, c);
+        match c.item {
+            Some(item) => card_overlays(p, c, item),
+            None => {
+                // An empty card: two title bars.
+                let (x, y, w, h) = c.poster_box();
+                let line = c.style.title_line;
+                p.round_rect(x, y + h + line * 0.3, w * 0.8, line * 0.45, 3.0, SKELETON_LINE);
+                p.round_rect(x, y + h + line * 1.3, w * 0.5, line * 0.45, 3.0, SKELETON_LINE);
+            }
+        }
     }
     for c in cards {
+        let Some(item) = c.item else { continue };
+        let (x, y, w, h) = c.poster_box();
         let style = p.style(BOLD, c.style.title_px);
-        let lines = p.text.lines(style, catalog::card_title(&c.item.title), c.style.poster_w * p.s, 2);
-        let top = c.y + b + c.style.poster_h;
+        let title = i18n::card_title(&item.title, p.lang);
+        let width = c.style.poster_w * p.s;
+        let lines = p.text.lines(style, title, width, 2);
+        let top = y + h;
+        let cut = lines.len() == 2 && lines[1].ends_with('…');
         for (i, line) in lines.iter().enumerate() {
-            let y = top + i as f32 * c.style.title_line;
-            p.text_box(BOLD, c.style.title_px, c.style.title_line, c.x + b, y, line, WHITE, c.style.poster_w + 1.0);
+            let ly = top + i as f32 * c.style.title_line;
+            if i == 1 && cut && c.focused && c.focus_age > MARQUEE_DELAY {
+                marquee(p, c, title, &lines[0], x, ly, w);
+            } else {
+                p.text_box(BOLD, c.style.title_px, c.style.title_line, x, ly, line, WHITE, w + 1.0);
+            }
         }
     }
 }
 
-/// Quality and year badges, the episode badge, and the ratings bar.
-fn card_overlays(p: &mut Painter, c: &CardDraw) {
+/// The rest of a cut title, scrolling on the second line: it rests, moves
+/// to its end, rests, and starts over (proposal 9).
+#[allow(clippy::too_many_arguments)]
+fn marquee(p: &mut Painter, c: &CardDraw, title: &str, first: &str, x: f32, y: f32, w: f32) {
+    let rest = title.strip_prefix(first).unwrap_or(title).trim_start();
+    let rest_w = p.measure(BOLD, c.style.title_px, rest);
+    let travel = (rest_w - w).max(0.0);
+    let run = travel as f64 / MARQUEE_SPEED as f64;
+    let cycle = MARQUEE_REST + run + MARQUEE_REST;
+    let t = (c.focus_age - MARQUEE_DELAY) % cycle;
+    let offset = if t < MARQUEE_REST { 0.0 } else { (((t - MARQUEE_REST) * MARQUEE_SPEED as f64) as f32).min(travel) };
+    p.clip(x, y, w, c.style.title_line);
+    p.text_box(BOLD, c.style.title_px, c.style.title_line, x - offset.round(), y, rest, WHITE, rest_w + 4.0);
+    p.unclip();
+}
+
+/// Quality and year badges, new episodes, the ratings bar and the bar of
+/// watched episodes.
+fn card_overlays(p: &mut Painter, c: &CardDraw, item: &Item) {
     let st = &c.style;
-    let (px0, py0) = (c.x + CardStyle::BORDER, c.y + CardStyle::BORDER);
+    let (px0, py0, pw, ph) = c.poster_box();
     let badge = |p: &mut Painter, x_right: Option<f32>, x: f32, y: f32, text: &str, font: usize, bg: Color| {
         let tw = p.measure(font, st.badge_px, text);
         let (w, h) = (tw + 2.0 * st.badge_pad_h, st.badge_px * 1.2 + 2.0 * st.badge_pad_v);
@@ -311,31 +722,37 @@ fn card_overlays(p: &mut Painter, c: &CardDraw) {
         p.text_box(font, st.badge_px, st.badge_px * 1.2, x + st.badge_pad_h, y + st.badge_pad_v, text, WHITE, tw + 2.0);
         h
     };
-    if let Some(q) = catalog::quality_label(c.item.quality) {
+    if let Some(q) = quality_label(item.quality) {
         badge(p, None, px0 + 8.0, py0 + 8.0, q, BOLD, BADGE_BG);
     }
-    let right = px0 + st.poster_w - 8.0;
+    let right = px0 + pw - 8.0;
     let mut y = py0 + 8.0;
-    if c.item.year > 0 {
-        y += badge(p, Some(right), 0.0, y, &c.item.year.to_string(), BOLD, BADGE_BG) + 4.0;
+    if item.year > 0 {
+        y += badge(p, Some(right), 0.0, y, &item.year.to_string(), BOLD, BADGE_BG) + 4.0;
     }
-    if let Some((season, episode)) = c.item.episode {
-        badge(p, Some(right), 0.0, y, &format!("S{season}E{episode}"), BOLD, RED);
+    let episodes = item.episodes.filter(|e| e.total > 0);
+    if let Some(e) = episodes.filter(|e| e.new > 0) {
+        badge(p, Some(right), 0.0, y, &format!("+{}", e.new), BOLD, RED);
     }
-    let item = c.item;
+    // Watched episodes along the bottom edge (proposal 6).
+    if let Some(e) = episodes {
+        let share = (e.watched as f32 / e.total as f32).clamp(0.0, 1.0);
+        p.rect(px0, py0 + ph - 4.0, pw, 4.0, PROGRESS_BG);
+        p.rect(px0, py0 + ph - 4.0, (pw * share).round(), 4.0, RED);
+    }
     if item.imdb <= 0.0 && item.kinopoisk <= 0.0 && item.percent == 0 {
         return;
     }
     // Ratings bar: three equal columns (left, centre, right) inside 6 px.
     let h = st.rating_icon.max(st.ratings_px) + 8.0;
-    let (bx, by, bw) = (px0 + 6.0, py0 + st.poster_h - 6.0 - h, st.poster_w - 12.0);
+    let (bx, by, bw) = (px0 + 6.0, py0 + ph - 6.0 - h - if episodes.is_some() { 2.0 } else { 0.0 }, pw - 12.0);
     p.round_rect(bx, by, bw, h, 4.0, RATINGS_BG);
     let inner_w = bw - 12.0;
     let col_w = (inner_w - 8.0) / 3.0;
     let percent = if item.percent > 0 { format!("{}%", item.percent) } else { "—".to_owned() };
     let groups = [
-        (Icon::Imdb, catalog::rating_text(item.imdb)),
-        (Icon::Kinopoisk, catalog::rating_text(item.kinopoisk)),
+        (Icon::Imdb, rating_text(item.imdb)),
+        (Icon::Kinopoisk, rating_text(item.kinopoisk)),
         (Icon::ThumbUp, percent),
     ];
     for (i, (icon, value)) in groups.iter().enumerate() {
@@ -412,8 +829,28 @@ fn menu_item(p: &mut Painter, b: &Browse, i: usize, y: f32, w: f32, open: bool) 
     p.icon(id.icon(), 3.0 + 16.0 + 6.0, y + 8.0 + 6.0, 36.0, color);
     if open {
         let x = 3.0 + 16.0 + 48.0 + 16.0;
-        p.text_box(REGULAR, 18.0, MENU_ITEM_H, x, y, id.label(), WHITE, w - x - 8.0);
+        p.text_box(REGULAR, 18.0, MENU_ITEM_H, x, y, id.label(p.lang), WHITE, w - x - 8.0);
     }
+}
+
+/// Hours and minutes in the top right corner (proposal 17): 24-hour, or
+/// 12-hour in English.
+pub fn clock_text(unix: i64, lang: Lang) -> Option<String> {
+    let (_, _, _, h, m, _) = crate::kinopub::local_time(unix)?;
+    Some(if lang == Lang::En {
+        let h12 = if h % 12 == 0 { 12 } else { h % 12 };
+        format!("{h12}:{m:02} {}", if h < 12 { "AM" } else { "PM" })
+    } else {
+        format!("{h}:{m:02}")
+    })
+}
+
+fn draw_clock(p: &mut Painter, view: (f32, f32)) {
+    let Some(text) = clock_text(p.unix, p.lang) else { return };
+    let w = p.measure(MEDIUM, 26.0, &text) + 28.0;
+    let (x, y) = (view.0 - 24.0 - w, 16.0 + p.top_inset);
+    p.round_rect(x, y, w, 44.0, 10.0, Color([0, 0, 0, 150]));
+    p.text_box(MEDIUM, 26.0, 44.0, x + 14.0, y, &text, RATING_TEXT, w);
 }
 
 fn draw_toast(p: &mut Painter, b: &Browse) {
@@ -431,16 +868,132 @@ fn draw_toast(p: &mut Painter, b: &Browse) {
     p.text_box(REGULAR, 24.0, h, x + 32.0, y, text, WHITE.with_alpha((255.0 * fade) as u8), tw + 2.0);
 }
 
-pub const EXIT_AGAIN: &str = "Нажмите Back ещё раз, чтобы выйти";
-
 /// The "press Back again" banner over the browsing screens.
 pub fn draw_exit_banner(p: &mut Painter, view: (f32, f32)) {
-    let (w, h) = (860.0, 66.0);
+    let text = tr(p.lang, "exitAgain");
+    let tw = p.measure(MEDIUM, 26.0, text);
+    let (w, h) = ((tw + 120.0).max(860.0), 66.0);
     let x = ((view.0 - w) / 2.0).floor();
     let y = view.1 - 130.0;
     p.round_rect(x, y, w, h, 6.0, RED);
-    let tw = p.measure(MEDIUM, 26.0, EXIT_AGAIN);
-    p.text_box(MEDIUM, 26.0, h, x + (w - tw) / 2.0, y, EXIT_AGAIN, WHITE, tw + 2.0);
+    p.text_box(MEDIUM, 26.0, h, x + (w - tw) / 2.0, y, text, WHITE, tw + 2.0);
+}
+
+// ---------- Sign-in ----------
+
+/// The sign-in screen (AuthScreen.tsx, auth.css), with the QR code of the
+/// sign-in page beside the code.
+pub fn draw_auth(p: &mut Painter, auth: &Auth, view: (f32, f32)) {
+    let lang = p.lang;
+    let qr_side = 260.0;
+    let (pad_x, pad_y) = (80.0, 60.0);
+    let text_w = 460.0;
+    let has_qr = auth.qr.is_some() && matches!(auth.phase, Phase::Code(_));
+    let card_w = pad_x + text_w + if has_qr { 60.0 + qr_side } else { 0.0 } + pad_x;
+    let card_h = 560.0;
+    let (cx, cy) = (((view.0 - card_w) / 2.0).round(), ((view.1 - card_h) / 2.0).round());
+    p.round_rect(cx, cy, card_w, card_h, 10.0, CARD_BG);
+    let (x, mut y) = (cx + pad_x, cy + pad_y);
+    p.text_box(BOLD, 32.0, 38.0, x, y, tr(lang, "authTitle"), WHITE, text_w);
+    y += 38.0;
+    if let Some(key) = auth.notice {
+        p.text_box(REGULAR, 20.0, 28.0, x, y + 6.0, tr(lang, key), RED, text_w + 300.0);
+    }
+    y += 40.0;
+    match &auth.phase {
+        Phase::Starting | Phase::Done => {
+            draw_spinner(p, x + 14.0, y + 40.0, 14.0);
+            p.text_box(REGULAR, 24.0, 34.0, x + 44.0, y + 23.0, tr(lang, "loading"), SOFT, text_w);
+        }
+        Phase::Offline | Phase::Failed(_) => {
+            let line = if auth.phase == Phase::Offline { "noConnection" } else { "errorLoading" };
+            p.text_box(MEDIUM, 26.0, 34.0, x, y, tr(lang, line), WHITE, text_w);
+            p.text_box(REGULAR, 20.0, 28.0, x, y + 44.0, tr(lang, "retrying"), SOFT, text_w);
+            let label = tr(lang, "retry");
+            let w = p.measure(MEDIUM, 22.0, label) + 80.0;
+            p.bordered(x, y + 100.0, w, 62.0, 8.0, 2.0, WHITE, RED);
+            p.text_centred(MEDIUM, 22.0, 62.0, x + w / 2.0, y + 100.0, label, WHITE);
+        }
+        Phase::Code(code) => {
+            p.text_box(REGULAR, 24.0, 34.0, x, y, tr(lang, "authInstructions"), SOFT, text_w);
+            y += 34.0;
+            p.text_box(MEDIUM, 28.0, 39.0, x, y, tr(lang, "authVisit"), WHITE, text_w);
+            y += 39.0 + 32.0;
+            p.text_box(REGULAR, 24.0, 34.0, x, y, tr(lang, "authEnterCode"), SOFT, text_w);
+            y += 34.0;
+            // The code in fixed-width cells (monospace 64/700, spacing 12).
+            let cell = 50.0;
+            for (i, ch) in code.user_code.chars().enumerate() {
+                let s = ch.to_string();
+                let w = p.measure(BOLD, 64.0, &s);
+                p.text_box(BOLD, 64.0, 77.0, x + i as f32 * cell + (cell - 12.0 - w) / 2.0, y, &s, WHITE, w + 2.0);
+            }
+            y += 77.0;
+            p.round_rect(x, y, 280.0, 4.0, 2.0, RED);
+            y += 4.0;
+            if auth.renewed {
+                p.text_box(REGULAR, 18.0, 26.0, x, y + 8.0, tr(lang, "codeRenewed"), SOFT, text_w);
+            }
+            y += 40.0;
+            // Waiting: a pulsing dot, or no connection while polling fails.
+            let pulse = 0.55 + 0.45 * ((p.now * std::f64::consts::TAU / 1.5).sin() as f32 * 0.5 + 0.5);
+            let (dot, text, color) = if auth.poll_offline {
+                (YELLOW, format!("{} · {}", tr(lang, "noConnection"), tr(lang, "retrying")), YELLOW)
+            } else {
+                (RED.with_alpha((255.0 * pulse) as u8), tr(lang, "authWaiting").to_owned(), SOFT)
+            };
+            p.round_rect(x, y + 9.0, 8.0, 8.0, 4.0, dot);
+            p.text_box(REGULAR, 18.0, 26.0, x + 20.0, y, &text, color, text_w + 200.0);
+            if let (true, Some(qr)) = (has_qr, &auth.qr) {
+                let qx = cx + pad_x + text_w + 60.0;
+                let qy = cy + pad_y + 38.0 + 40.0;
+                draw_qr(p, qr, qx, qy, qr_side);
+                let lines = {
+                    let style = p.style(REGULAR, 18.0);
+                    p.text.lines(style, tr(lang, "scanCode"), qr_side * p.s, 2)
+                };
+                for (i, line) in lines.iter().enumerate() {
+                    p.text_centred(
+                        REGULAR,
+                        18.0,
+                        24.0,
+                        qx + qr_side / 2.0,
+                        qy + qr_side + 14.0 + i as f32 * 24.0,
+                        line,
+                        SOFT,
+                    );
+                }
+            }
+        }
+    }
+    draw_clock(p, view);
+}
+
+/// A QR code on white with its quiet zone, whole pixels per module.
+fn draw_qr(p: &mut Painter, qr: &crate::auth::Qr, x: f32, y: f32, side: f32) {
+    let modules = qr.width + 8;
+    let module_px = ((side * p.s) / modules as f32).floor().max(1.0);
+    let size_px = module_px * modules as f32;
+    let (x0, y0) = (p.px(x) + ((side * p.s - size_px) / 2.0).floor(), p.px(y) + ((side * p.s - size_px) / 2.0).floor());
+    p.gfx.rect(x0, y0, size_px, size_px, WHITE);
+    let black = Color::rgb(0x000000);
+    for row in 0..qr.width {
+        let mut col = 0;
+        while col < qr.width {
+            if !qr.is_dark(col, row) {
+                col += 1;
+                continue;
+            }
+            // A run of dark modules as one rectangle.
+            let start = col;
+            while col < qr.width && qr.is_dark(col, row) {
+                col += 1;
+            }
+            let rx = x0 + (start + 4) as f32 * module_px;
+            let ry = y0 + (row + 4) as f32 * module_px;
+            p.gfx.rect(rx, ry, (col - start) as f32 * module_px, module_px, black);
+        }
+    }
 }
 
 /// The frame counter over the screens: what the diagnostics screen shows,
@@ -484,8 +1037,10 @@ impl Hud {
     }
 
     pub fn draw(&self, p: &mut Painter, stats: &FrameStats, view: (f32, f32), top: f32) {
+        // Bottom right: the clock, the filters and the first row stay clear.
+        let _ = top;
         let (w, h) = (800.0, 58.0);
-        let (x, y) = (view.0 - w - 16.0, top + 10.0);
+        let (x, y) = (view.0 - w - 16.0, view.1 - h - 16.0);
         p.round_rect(x, y, w, h, 8.0, Color([0, 0, 0, 200]));
         let color = if self.smooth { GOOD } else { YELLOW };
         p.text_box(MEDIUM, 16.0, 22.0, x + 12.0, y + 5.0, &self.line, color, w - 24.0);
@@ -500,5 +1055,30 @@ impl Hud {
             p.rect(gx + i as f32 * 4.0, gy + gh - bar, 3.0, bar, c);
         }
         p.text_box(REGULAR, 15.0, 20.0, gx + 120.0 * 4.0 + 12.0, gy, &self.textures, WHITE, w - 12.0 - 480.0 - 24.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_follow_the_web_card() {
+        assert_eq!(quality_label(2160), Some("4K"));
+        assert_eq!(quality_label(1080), Some("HD"));
+        assert_eq!(quality_label(720), Some("HD"));
+        assert_eq!(quality_label(480), None);
+        assert_eq!(rating_text(7.0), "7.0");
+        assert_eq!(rating_text(0.0), "—");
+    }
+
+    #[test]
+    fn the_clock_uses_the_language_s_format() {
+        // 2026-12-21 10:05 UTC; the test machine's zone shifts the hour.
+        let unix = 1_798_020_300;
+        let ru = clock_text(unix, Lang::Ru).unwrap();
+        assert!(ru.ends_with(":05") && !ru.contains('M'), "{ru}");
+        let en = clock_text(unix, Lang::En).unwrap();
+        assert!(en.ends_with("AM") || en.ends_with("PM"), "{en}");
     }
 }

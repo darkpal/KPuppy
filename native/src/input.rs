@@ -16,6 +16,8 @@ pub const SC_F1: i32 = 58;
 pub const SC_F2: i32 = 59;
 pub const SC_F3: i32 = 60;
 pub const SC_F4: i32 = 61;
+pub const SC_PAGEUP: i32 = 75;
+pub const SC_PAGEDOWN: i32 = 78;
 pub const SC_RIGHT: i32 = 79;
 pub const SC_LEFT: i32 = 80;
 pub const SC_DOWN: i32 = 81;
@@ -78,9 +80,31 @@ pub enum Button {
     Green,
     Yellow,
     Blue,
+    /// CH+ and CH− (webOS scancodes 480 and 481): page down and up.
+    ChannelUp,
+    ChannelDown,
 }
 
 impl Button {
+    /// Number of buttons, for tables indexed by `Button as usize`.
+    pub const COUNT: usize = 13;
+    #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
+    pub const ALL: [Button; Button::COUNT] = [
+        Button::Up,
+        Button::Down,
+        Button::Left,
+        Button::Right,
+        Button::Ok,
+        Button::Back,
+        Button::Exit,
+        Button::Red,
+        Button::Green,
+        Button::Yellow,
+        Button::Blue,
+        Button::ChannelUp,
+        Button::ChannelDown,
+    ];
+
     pub const COLORS: [Button; 4] = [Button::Red, Button::Green, Button::Yellow, Button::Blue];
 
     pub fn label(self) -> &'static str {
@@ -96,6 +120,8 @@ impl Button {
             Button::Green => "Green",
             Button::Yellow => "Yellow",
             Button::Blue => "Blue",
+            Button::ChannelUp => "ChannelUp",
+            Button::ChannelDown => "ChannelDown",
         }
     }
 }
@@ -116,6 +142,8 @@ pub fn classify(scancode: i32, keycode: i32) -> Option<Button> {
         SC_WEBOS_GREEN | SC_F2 => Button::Green,
         SC_WEBOS_YELLOW | SC_F3 => Button::Yellow,
         SC_WEBOS_BLUE | SC_F4 => Button::Blue,
+        SC_WEBOS_CH_UP | SC_PAGEDOWN => Button::ChannelUp,
+        SC_WEBOS_CH_DOWN | SC_PAGEUP => Button::ChannelDown,
         _ => match keycode {
             SDLK_AC_BACK | SDLK_ESCAPE => Button::Back,
             _ => return None,

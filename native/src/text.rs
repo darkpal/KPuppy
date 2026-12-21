@@ -585,8 +585,16 @@ enum Warm {
 
 impl Warmup {
     /// The browsing screens at `scale` pixels per base unit, most used first.
-    pub fn browsing(scale: f32) -> Warmup {
+    pub fn browsing(scale: f32, lang: crate::i18n::Lang) -> Warmup {
+        use crate::i18n::{Lang, tr};
         let style = |font, px: f32| Style { font, px: (px * scale).max(6.0) };
+        // Letters Russian and English do not have.
+        let extra = match lang {
+            Lang::Uk => "ЇїЄєІіҐґ’",
+            Lang::De => "ÄäÖöÜüß",
+            Lang::Ru | Lang::En => "",
+        };
+        let letters = format!("{LETTERS}{extra}");
         let mut queue = Vec::new();
         // Rating icons of shelf and grid cards (CardStyle::rating_icon); the
         // menu's icons are drawn in the first frame anyway.
@@ -596,22 +604,24 @@ impl Warmup {
             }
         }
         let mut add = |s: Style, chars: &str| queue.extend(chars.chars().map(|c| Warm::Glyph(s, c)));
-        add(style(BOLD, 18.0), LETTERS); // row card titles
-        add(style(BOLD, 22.0), LETTERS); // row titles
+        add(style(BOLD, 18.0), &letters); // row card titles
+        add(style(BOLD, 22.0), &letters); // row titles
         add(style(BOLD, 12.0), DIGITS); // badges
-        add(style(BOLD, 12.0), "HDKSE");
+        add(style(BOLD, 12.0), "HDK+");
         add(style(BOLD, 15.0), DIGITS); // ratings
-        add(style(REGULAR, 18.0), LETTERS); // menu labels
-        add(style(BOLD, 20.0), LETTERS); // grid card titles
+        add(style(REGULAR, 18.0), &letters); // menu labels
+        add(style(BOLD, 20.0), &letters); // grid card titles
         add(style(BOLD, 13.0), DIGITS);
-        add(style(BOLD, 13.0), "HDKSE");
-        add(style(BOLD, 32.0), LETTERS); // category titles
-        add(style(REGULAR, 20.0), LETTERS); // filters
-        add(style(MEDIUM, 20.0), LETTERS);
-        add(style(MEDIUM, 16.0), LETTERS); // frame counter
-        add(style(REGULAR, 15.0), LETTERS);
-        add(style(REGULAR, 24.0), crate::app::OPEN_LATER); // toast
-        add(style(MEDIUM, 26.0), crate::browse_ui::EXIT_AGAIN);
+        add(style(BOLD, 13.0), "HDK+");
+        add(style(BOLD, 32.0), &letters); // category titles
+        add(style(REGULAR, 24.0), DIGITS); // position in a grid
+        add(style(REGULAR, 20.0), &letters); // filters and their lists
+        add(style(MEDIUM, 20.0), &letters);
+        add(style(MEDIUM, 26.0), DIGITS); // clock
+        add(style(MEDIUM, 16.0), &letters); // frame counter
+        add(style(REGULAR, 15.0), &letters);
+        add(style(REGULAR, 24.0), tr(lang, "openLater")); // toast
+        add(style(MEDIUM, 26.0), tr(lang, "exitAgain"));
         Warmup { queue, next: 0, made: 0 }
     }
 

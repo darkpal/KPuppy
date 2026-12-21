@@ -1,19 +1,41 @@
 //! State of the app and how events change it. Independent of SDL and GL so
 //! it can be tested on any machine.
 //!
-//! Screens form a stack: the browsing screens (menu, home rows, grids) at
-//! the bottom, the diagnostics screen above them (opened from anywhere with
-//! the arrow combination), and the report pager or the stage 0 probe screen
-//! (remote codes and system facts) on top. Back returns to the screen below.
+//! Screens form a stack: the sign-in screen or the browsing screens (menu,
+//! home rows, grids, profile) at the bottom, the diagnostics screen above
+//! them (opened from anywhere with the arrow combination), and the report
+//! pager or the stage 0 probe screen (remote codes and system facts) on
+//! top. Back returns to the screen below.
+//!
+//! KinoPub is reached through `api::Api`: each frame `network` sends what
+//! the screens ask for and hands the answers back to them.
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::api::{Api, Call, Data, Ticket};
+use crate::auth::{Auth, Phase};
 use crate::browse::{Browse, Outcome};
+use crate::i18n::{Lang, tr};
 use crate::input::{
     BackAction, BackGate, Button, Combo, EventLog, HoldToExit, SC_POINTER_CLICK, SC_WEBOS_CURSOR_HIDE,
     SC_WEBOS_CURSOR_SHOW, SeenKeys, classify, describe_key, describe_key_short,
 };
 use crate::journal::Journal;
+use crate::net::Transport;
 use crate::sdl::{Event, event_type_name, window_event, window_event_name};
+use crate::session::Session;
 use crate::stats::FrameStats;
+
+/// The home screen of the last run, in the app's data folder (proposal 4).
+pub const HOME_FILE: &str = "home.json";
+/// The KinoPub tokens (mode 0600). Never read by tests or tools.
+pub const SESSION_FILE: &str = "kinopub-session.json";
+/// Focus moves of test builds, for the navigation test (positions only).
+#[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
+pub const NAVIGATION_FILE: &str = "navigation.log";
+/// The home screen is saved at most this often, seconds.
+const HOME_SAVE_EVERY: f64 = 5.0;
 
 /// Highlight time after a button press, seconds.
 const FLASH: f64 = 0.35;
@@ -32,6 +54,8 @@ pub struct ReportView {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Screen {
+    /// Signing in to KinoPub: the base screen while there is no session.
+    Auth,
     Browse,
     Probe,
     Diagnostics,
@@ -41,6 +65,7 @@ pub enum Screen {
 impl Screen {
     pub fn name(&self) -> &'static str {
         match self {
+            Screen::Auth => "auth",
             Screen::Browse => "browse",
             Screen::Probe => "probe",
             Screen::Diagnostics => "diagnostics",
@@ -49,14 +74,21 @@ impl Screen {
     }
 }
 
+/// What the app needs to reach KinoPub and keep its data.
+pub struct Network {
+    pub transport: Arc<dyn Transport>,
+    pub base: String,
+    /// The app's data folder: session, saved home screen.
+    pub dir: Option<PathBuf>,
+    /// Sent when registering the device (POST /v1/device/notify).
+    pub hardware: String,
+}
+
 /// Buttons of the diagnostics screen, top to bottom.
 pub const DIAG_REPORT: usize = 0;
 pub const DIAG_HUD: usize = 1;
 pub const DIAG_PROBE: usize = 2;
 pub const DIAG_BUTTONS: usize = 3;
-
-/// Shown when a card is opened: the title screen comes in stage 4.
-pub const OPEN_LATER: &str = "Карточка фильма появится на этапе 4";
 
 pub struct App {
     pub seen: SeenKeys,
@@ -66,7 +98,7 @@ pub struct App {
     pub back: BackGate,
     pub hold: HoldToExit,
     combo: Combo,
-    last_press: [Option<f64>; 11],
+    last_press: [Option<f64>; Button::COUNT],
     pub held: Vec<Button>,
     /// Last pointer position in window coordinates.
     pub cursor: Option<(i32, i32)>,
@@ -88,11 +120,37 @@ pub struct App {
     /// Base units per window pixel, set by the main loop: the pointer comes
     /// in window coordinates.
     pub pointer_scale: (f32, f32),
+    pub lang: Lang,
+    /// The sign-in, while there is no session.
+    pub auth: Option<Auth>,
+    pub api: Option<Api>,
+    pub network: Option<Network>,
+    home_saved_at: f64,
+    /// Test builds: focus moves go to navigation.log.
+    pub navigation_log: Option<std::fs::File>,
 }
 
 impl Default for App {
     fn default() -> Self {
         App::new(Journal::open(None, env!("CARGO_PKG_VERSION"), 0))
+    }
+}
+
+/// Writes a file only the app can read (what the user watched is in it),
+/// whole or not at all.
+fn write_private(dir: &std::path::Path, name: &str, data: &[u8]) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = dir.join(format!("{name}.tmp"));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(data));
+    if written.is_ok() {
+        let _ = std::fs::rename(&tmp, dir.join(name));
     }
 }
 
@@ -110,7 +168,7 @@ impl App {
             back: BackGate::default(),
             hold: HoldToExit::default(),
             combo: Combo::default(),
-            last_press: [None; 11],
+            last_press: [None; Button::COUNT],
             held: Vec::new(),
             cursor: None,
             cursor_visible: None,
@@ -121,10 +179,183 @@ impl App {
             report_requested: false,
             exit: None,
             stats: FrameStats::default(),
-            browse: Browse::new(),
+            browse: Browse::new(crate::probe::unix_now() as i64, Lang::Ru),
             hud: true,
             diag_focus: DIAG_REPORT,
             pointer_scale: (1.0, 1.0),
+            lang: Lang::Ru,
+            auth: None,
+            api: None,
+            network: None,
+            home_saved_at: f64::NEG_INFINITY,
+            navigation_log: None,
+        }
+    }
+
+    /// Connects the app to KinoPub: browsing with the saved session and the
+    /// last run's home screen, or the sign-in screen.
+    pub fn connect(&mut self, network: Network, now: f64) {
+        let path = network.dir.as_ref().map(|d| d.join(SESSION_FILE));
+        let session = Arc::new(Session::open(path));
+        let logged_in = session.logged_in();
+        self.api = Some(Api::new(Arc::clone(&network.transport), session, network.base.clone(), 3));
+        if logged_in {
+            let saved = network.dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(HOME_FILE)).ok());
+            let rows = saved.map_or(0, |s| self.browse.feed.load_home(&s));
+            self.browse.reconcile(now);
+            self.journal.log(ms(now), "info", &format!("signed in; {rows} home rows from the last run"));
+            self.screens = vec![Screen::Browse];
+        } else {
+            self.journal.log(ms(now), "info", "not signed in: sign-in screen");
+            self.auth = Some(Auth::new(now));
+            self.screens = vec![Screen::Auth];
+        }
+        self.network = Some(network);
+    }
+
+    /// The interface language changed (the TV's setting arrived).
+    pub fn set_language(&mut self, lang: Lang, now: f64) {
+        if lang != self.lang {
+            self.journal.log(ms(now), "info", &format!("interface language {}", lang.code()));
+            self.lang = lang;
+            self.browse.lang = lang;
+        }
+    }
+
+    /// Once a frame: sends what the screens ask for, hands answers back,
+    /// keeps the session and the home screen.
+    pub fn network(&mut self, now: f64) {
+        let Some(api) = self.api.as_mut() else { return };
+        if let Some(auth) = &mut self.auth {
+            auth.update(now);
+            for (call, ticket) in auth.wanted.drain(..) {
+                api.request(call, ticket);
+            }
+        }
+        if self.auth.is_none() {
+            self.browse.update(now);
+            for (call, ticket) in self.browse.feed.wanted.drain(..) {
+                api.request(call, ticket);
+            }
+            if self.browse.wants_user {
+                self.browse.wants_user = false;
+                api.request(Call::User, Ticket::User);
+            }
+        }
+        let mut changed = false;
+        for (ticket, answer) in api.poll() {
+            if let Some(auth) = &mut self.auth
+                && auth.answer(&ticket, &answer, now)
+            {
+                continue;
+            }
+            match ticket {
+                Ticket::User => match answer.as_deref() {
+                    Ok(Data::User(user)) => {
+                        self.browse.profile.user = Some(user.clone());
+                        self.browse.profile.failed = false;
+                    }
+                    _ => self.browse.profile.failed = true,
+                },
+                Ticket::Notify => {
+                    let result = answer.as_ref().map_or_else(|e| e.to_string(), |_| "done".to_owned());
+                    self.journal.log(ms(now), "info", &format!("device registration: {result}"));
+                }
+                _ => changed |= self.browse.feed.answer(&ticket, &answer),
+            }
+        }
+        for line in api.log.drain(..) {
+            self.journal.log(ms(now), "net", &line);
+        }
+        let logged_out = std::mem::take(&mut api.logged_out);
+        if let Some(auth) = &mut self.auth {
+            for line in auth.log.drain(..) {
+                self.journal.log(ms(now), "auth", &line);
+            }
+        }
+        if changed {
+            self.browse.reconcile(now);
+        }
+        if self.auth.as_ref().is_some_and(|a| a.phase == Phase::Done) {
+            self.signed_in(now);
+        } else if logged_out && self.auth.is_none() {
+            self.sign_out(Some("sessionEnded"), now);
+        }
+        if self.browse.feed.home_changed && now - self.home_saved_at >= HOME_SAVE_EVERY {
+            self.save_home(now);
+        }
+    }
+
+    fn signed_in(&mut self, now: f64) {
+        let Some(tokens) = self.auth.take().and_then(|a| a.signed_in) else { return };
+        if let Some(api) = &mut self.api {
+            api.session.set(&tokens);
+            if let Some(network) = &self.network {
+                api.request(Call::Notify(network.hardware.clone()), Ticket::Notify);
+            }
+        }
+        self.journal.log(ms(now), "info", "signed in to KinoPub");
+        self.browse = Browse::new(crate::probe::unix_now() as i64, self.lang);
+        self.screens = vec![Screen::Browse];
+    }
+
+    /// Ends the session: by the user (Logout) or because the server ended
+    /// it. Requests under way are dropped with the old connection.
+    pub fn sign_out(&mut self, notice: Option<&'static str>, now: f64) {
+        let why = if notice.is_some() { "the server ended the session" } else { "logout" };
+        self.journal.log(ms(now), "info", &format!("signed out: {why}"));
+        if let Some(api) = &mut self.api {
+            api.session.clear();
+            api.shutdown();
+        }
+        if let Some(network) = &self.network {
+            if let Some(dir) = &network.dir {
+                let _ = std::fs::remove_file(dir.join(HOME_FILE));
+            }
+            let session = Arc::new(Session::open(network.dir.as_ref().map(|d| d.join(SESSION_FILE))));
+            self.api = Some(Api::new(Arc::clone(&network.transport), session, network.base.clone(), 3));
+        }
+        self.browse = Browse::new(crate::probe::unix_now() as i64, self.lang);
+        let mut auth = Auth::new(now);
+        auth.notice = notice;
+        self.auth = Some(auth);
+        self.screens = vec![Screen::Auth];
+    }
+
+    /// Writes the home screen for the next start, off the render thread.
+    fn save_home(&mut self, now: f64) {
+        self.home_saved_at = now;
+        self.browse.feed.home_changed = false;
+        let Some(dir) = self.network.as_ref().and_then(|n| n.dir.clone()) else { return };
+        let json = self.browse.feed.save_home();
+        std::thread::spawn(move || write_private(&dir, HOME_FILE, json.as_bytes()));
+    }
+
+    /// At exit: the home screen as it is now, written before leaving.
+    pub fn save_home_now(&mut self) {
+        if !self.browse.feed.home_changed {
+            return;
+        }
+        if let Some(dir) = self.network.as_ref().and_then(|n| n.dir.as_ref()) {
+            write_private(dir, HOME_FILE, self.browse.feed.save_home().as_bytes());
+        }
+        self.browse.feed.home_changed = false;
+    }
+
+    /// Focus moves of the browsing screens: test builds write them to
+    /// navigation.log for the navigation test; release builds drop them.
+    fn drain_focus_events(&mut self, now: f64) {
+        if self.browse.focus_events.is_empty() {
+            return;
+        }
+        let events = std::mem::take(&mut self.browse.focus_events);
+        if let Some(file) = &mut self.navigation_log {
+            use std::io::Write;
+            let mut text = String::new();
+            for e in events {
+                text.push_str(&format!("{:>9.3} {e}\n", now));
+            }
+            let _ = file.write_all(text.as_bytes());
         }
     }
 
@@ -155,10 +386,13 @@ impl App {
                     self.request_exit("Back");
                 }
             }
-            Outcome::Open(id) => {
-                self.journal.log(ms(now), "info", &format!("card opened (stage 4), item {id}"));
-                self.browse.show_toast(OPEN_LATER, now);
+            Outcome::Open(_) => {
+                // The title is not logged: what the user opens is private.
+                self.journal.log(ms(now), "info", "card opened (the title page comes in stage 4)");
+                let text = tr(self.lang, "openLater");
+                self.browse.show_toast(text, now);
             }
+            Outcome::Logout => self.sign_out(None, now),
         }
     }
 
@@ -342,7 +576,7 @@ impl App {
         if !self.held.contains(&b) {
             self.held.push(b);
         }
-        if !repeat && self.combo.press(b, now) && matches!(self.top(), Screen::Browse | Screen::Probe) {
+        if !repeat && self.combo.press(b, now) && matches!(self.top(), Screen::Browse | Screen::Probe | Screen::Auth) {
             self.diag_focus = DIAG_REPORT;
             self.push(Screen::Diagnostics, now);
             return;
@@ -367,9 +601,29 @@ impl App {
                 },
                 _ => {}
             },
+            Some(Screen::Auth) => match b {
+                Button::Ok if !repeat => {
+                    if let Some(auth) = &mut self.auth {
+                        auth.retry_now();
+                    }
+                }
+                Button::Back if !repeat && self.back.press(now) == BackAction::Exit => self.request_exit("Back"),
+                _ => {}
+            },
             Some(Screen::Browse) | None => {
                 // Holding an arrow repeats it; OK and Back act once.
                 if repeat && matches!(b, Button::Ok | Button::Back) {
+                    return;
+                }
+                // Test builds: the blue button marks a moment of being lost
+                // in the navigation test.
+                if b == Button::Blue && self.navigation_log.is_some() {
+                    if !repeat {
+                        self.browse.focus_events.push(format!("LOST (blue button) at {}", self.browse.focus_text()));
+                        self.journal.log(ms(now), "info", "navigation test: lost marker");
+                        let text = tr(self.lang, "lostMarked");
+                        self.browse.show_toast(text, now);
+                    }
                     return;
                 }
                 let before = self.browse.menu.selected;
@@ -402,6 +656,45 @@ impl App {
         self.log.push(now, format!("CONTROL PRESS {}", b.label()));
         self.act(b, false, now);
         self.release(b);
+        self.drain_focus_events(now);
+    }
+
+    /// The control channel moves the pointer, as the Magic Remote does; the
+    /// point is in base units (1920×1080).
+    #[cfg(feature = "test-channel")]
+    pub fn pointer_to(&mut self, x: f32, y: f32, now: f64) {
+        let (sx, sy) = self.pointer_scale;
+        self.cursor = Some(((x / sx.max(1e-3)) as i32, (y / sy.max(1e-3)) as i32));
+        if self.on_browse() {
+            self.browse.pointer_moved(x, y, now);
+        }
+        self.drain_focus_events(now);
+    }
+
+    /// The wheel pressed where the pointer is (control channel).
+    #[cfg(feature = "test-channel")]
+    pub fn click(&mut self, now: f64) {
+        let Some((cx, cy)) = self.cursor else { return };
+        let (x, y) = self.base_point(cx, cy);
+        if self.on_browse() {
+            let before = self.browse.menu.selected;
+            let outcome = self.browse.click(x, y, now);
+            self.note_section(before, now);
+            self.outcome(outcome, now);
+        } else {
+            self.act(Button::Ok, false, now);
+            self.release(Button::Ok);
+        }
+        self.drain_focus_events(now);
+    }
+
+    /// Wheel notches where the pointer is (control channel).
+    #[cfg(feature = "test-channel")]
+    pub fn wheel_at_pointer(&mut self, notches: i32, now: f64) {
+        let x = self.cursor.map_or(960.0, |(cx, cy)| self.base_point(cx, cy).0);
+        if self.on_browse() {
+            self.browse.wheel(x, notches, now);
+        }
     }
 
     /// Opens a screen for the control channel: a menu section, the
@@ -414,7 +707,8 @@ impl App {
             self.pop(now);
         }
         match target {
-            Target::Page(id) => self.browse.select(id, now),
+            Target::Page(id) if self.auth.is_none() => self.browse.select(id, now),
+            Target::Page(_) => {}
             Target::Diagnostics | Target::Report | Target::Probe => {
                 self.diag_focus = DIAG_REPORT;
                 self.push(Screen::Diagnostics, now);
@@ -431,6 +725,7 @@ impl App {
         if self.hold.should_exit(now) {
             self.request_exit("OK held");
         }
+        self.drain_focus_events(now);
     }
 }
 
@@ -498,11 +793,17 @@ mod tests {
         assert_eq!((back.presses, back.releases), (3, 2));
     }
 
+    /// An app whose home rows and grids have arrived.
+    fn with_data() -> App {
+        App { browse: crate::browse::tests::browse(), ..App::default() }
+    }
+
     #[test]
     fn opening_a_card_says_when_it_comes() {
-        let mut app = App::default();
+        let mut app = with_data();
         press(&mut app, SC_RETURN, 1.0);
-        assert_eq!(app.browse.toast.as_ref().map(|t| t.0.as_str()), Some(OPEN_LATER));
+        assert_eq!(app.browse.toast.as_ref().map(|t| t.0.as_str()), Some(tr(Lang::Ru, "openLater")));
+        assert!(app.journal.entries().all(|e| !e.text.contains("1000")), "the card's id is not logged");
         assert!(app.exit.is_none(), "OK on the browsing screens never exits");
         app.update(10.0);
         assert!(app.exit.is_none());
@@ -618,7 +919,7 @@ mod tests {
     fn pointer_on_browsing_screens_hovers_clicks_and_scrolls() {
         use crate::browse::{ROW_CARDS_Y, Target};
         // A 1280×720 window: 1.5 base units per window pixel.
-        let mut app = App { pointer_scale: (1.5, 1.5), ..App::default() };
+        let mut app = App { pointer_scale: (1.5, 1.5), ..with_data() };
         let b = &app.browse;
         let (x, y) = (b.card_x(1, 2, 0.0) + 20.0, b.row_y(1, 0.0) + ROW_CARDS_Y + 20.0);
         assert_eq!(b.hit(x, y, 0.0), Some(Target::HomeCard(1, 2)));
@@ -628,11 +929,12 @@ mod tests {
         app.handle(&Event::MouseMotion { x: wx, y: wy }, 1.0, &Names);
         assert_eq!((app.browse.home.row, app.browse.home.col), (1, 2), "hover focuses the card");
         app.handle(&Event::MouseButton { down: true, button: 1, clicks: 1, x: wx, y: wy }, 2.0, &Names);
-        assert_eq!(app.browse.toast.as_ref().map(|t| t.0.as_str()), Some(OPEN_LATER));
+        assert_eq!(app.browse.toast.as_ref().map(|t| t.0.as_str()), Some(tr(Lang::Ru, "openLater")));
         app.handle(&Event::MouseWheel { x: 0, y: -2, flipped: false }, 3.0, &Names);
         assert_eq!(app.browse.home.scroll_y.target(), 200.0);
         // A click on empty space does nothing.
-        let mut app = App::default();
+        let mut app = with_data();
+        app.browse.pointer_active = true;
         app.handle(&Event::MouseButton { down: true, button: 1, clicks: 1, x: 1900, y: 8 }, 1.0, &Names);
         assert!(app.browse.toast.is_none());
     }

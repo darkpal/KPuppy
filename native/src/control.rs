@@ -63,6 +63,13 @@ pub enum Command {
     Stats,
     Tree,
     Player,
+    /// Moves the pointer to a point in 1920×1080 units, as the Magic Remote
+    /// does (`POINTER 914,520`).
+    Pointer(f32, f32),
+    /// The wheel pressed where the pointer is.
+    Click,
+    /// Wheel notches where the pointer is; positive scrolls the content up.
+    Wheel(i32),
 }
 
 /// Parses one command line, e.g. `PRESS Up` or `SCREEN diagnostics`.
@@ -84,23 +91,26 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
         "PLAYER" => Command::Player,
         "PRESS" => {
             let name = need("a button")?;
-            let button = [
-                Button::Up,
-                Button::Down,
-                Button::Left,
-                Button::Right,
-                Button::Ok,
-                Button::Back,
-                Button::Exit,
-                Button::Red,
-                Button::Green,
-                Button::Yellow,
-                Button::Blue,
-            ]
-            .into_iter()
-            .find(|b| b.label().eq_ignore_ascii_case(name))
-            .ok_or_else(|| format!("unknown button {name}"))?;
+            let button = Button::ALL
+                .into_iter()
+                .find(|b| b.label().eq_ignore_ascii_case(name))
+                .ok_or_else(|| format!("unknown button {name}"))?;
             Command::Press(button)
+        }
+        "POINTER" => {
+            let point = need("x,y in 1920×1080 units")?;
+            let (x, y) = point.split_once(',').ok_or("POINTER needs x,y")?;
+            let parse =
+                |v: &str| v.trim().parse::<f32>().ok().filter(|v| v.is_finite() && (-100.0..4000.0).contains(v));
+            match (parse(x), parse(y)) {
+                (Some(x), Some(y)) => Command::Pointer(x, y),
+                _ => return Err(format!("bad point {point}")),
+            }
+        }
+        "CLICK" => Command::Click,
+        "WHEEL" => {
+            let n = need("notches")?;
+            Command::Wheel(n.parse::<i32>().ok().filter(|n| n.abs() <= 50).ok_or_else(|| format!("bad notches {n}"))?)
         }
         "SCREEN" => {
             let name = need("a menu section (home, movies, …), probe, diagnostics or report")?.to_ascii_lowercase();
@@ -431,6 +441,13 @@ mod tests {
         assert_eq!(parse_command("TREE"), Ok(Command::Tree));
         assert_eq!(parse_command("PLAYER"), Ok(Command::Player));
         assert!(parse_command("PRESS Power").is_err());
+        assert_eq!(parse_command("PRESS ChannelUp"), Ok(Command::Press(Button::ChannelUp)));
+        assert_eq!(parse_command("POINTER 914,520.5"), Ok(Command::Pointer(914.0, 520.5)));
+        assert!(parse_command("POINTER 914").is_err());
+        assert!(parse_command("POINTER 1e9,0").is_err());
+        assert_eq!(parse_command("click"), Ok(Command::Click));
+        assert_eq!(parse_command("WHEEL -3"), Ok(Command::Wheel(-3)));
+        assert!(parse_command("WHEEL 1000").is_err());
         assert_eq!(parse_command("SCREEN movies"), Ok(Command::Screen(Target::Page(MenuId::Movies))));
         assert_eq!(parse_command("SCREEN home"), Ok(Command::Screen(Target::Page(MenuId::Home))));
         assert!(parse_command("SCREEN nowhere").is_err());
