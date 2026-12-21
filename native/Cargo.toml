@@ -1,6 +1,6 @@
 [package]
 name = "kpuppy-native"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.97"
 description = "Native (non-browser) KPuppy client for LG webOS TVs"

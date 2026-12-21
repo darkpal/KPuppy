@@ -102,7 +102,8 @@ class PagesRun(Scenario):
         self.check("watching: loaded without errors", not g.get("failed"), json.dumps(g)[:160])
         if not self.real:
             self.check("watching: series with new episodes", g.get("items", 0) > 0, "{} cards".format(g.get("items")))
-        self.snapshot("watching", self.info)
+            # The owner's own lists are not photographed.
+            self.snapshot("watching", self.info)
         self.press("Left")
         self.check("watching: Left opens the menu", self.c.tree().get("focus") == "menu")
 
@@ -111,7 +112,8 @@ class PagesRun(Scenario):
         self.check("history: loaded without errors", not e.get("failed"), "")
         series, movies = e.get("series", {}).get("items", 0), e.get("movies", {}).get("items", 0)
         self.check("history: series and films", series + movies > 0 or self.real, "{} + {}".format(series, movies))
-        self.snapshot("history", self.info)
+        if not self.real:
+            self.snapshot("history", self.info)
         if series == 0 and movies == 0:
             return
         if not self.real and series > 0:
@@ -130,7 +132,8 @@ class PagesRun(Scenario):
             self.press("Ok", pause=1.0)
             e = self.wait("history", lambda e: e.get("list") and not e["list"]["grid"].get("loading"))
             self.check("history: «See all» opens the full list", bool(e.get("list")), json.dumps(e.get("list"))[:160])
-            self.snapshot("history-all", self.info)
+            if not self.real:
+                self.snapshot("history-all", self.info)
             self.press("Back")
             self.check("history: Back returns to both sections", self.page("history").get("list") is None)
         else:
@@ -139,7 +142,8 @@ class PagesRun(Scenario):
     def bookmarks(self):
         e = self.open("bookmarks", "bookmarks", lambda e: not e.get("loading", True))
         self.check("bookmarks: folders loaded", not e.get("failed"), "{} folders".format(e.get("folders")))
-        self.snapshot("bookmarks", self.info)
+        if not self.real:
+            self.snapshot("bookmarks", self.info)
         folders = e.get("folders", 0)
         if folders > 0:
             self.press("Ok", pause=1.0)

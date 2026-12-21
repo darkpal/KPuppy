@@ -5,21 +5,32 @@ app in this repository and installed side by side with it as
 `com.kpuppy.native`. The specification is in [`SPEC.md`](SPEC.md) (in
 Russian); progress reports for the owner are in [`STATUS.md`](STATUS.md).
 
-Status: **stage 2** — KinoPub sign-in, home and catalogs. The app signs in
+Status: **stage 5** — the rest of the screens. Since stage 4 a title's
+card, its seasons and the player play KinoPub's streams through the TV's
+media server. Stage 5 adds the side menu's other pages, as the web app has
+them: search (words on an on-screen keyboard or the TV's own keyboard, with
+its voice input; type and field filters; sorting; a search for an actor or
+director from a card, which Back returns from), history, bookmarks (folders
+made and deleted), collections, «I'm watching», settings (the device's
+settings on KinoPub and the app's own: default quality, player, «Continue
+watching», the menu kept open, language) and live TV.
+
+Stage 2 brought KinoPub sign-in, home and catalogs. The app signs in
 with KinoPub's device code (and a QR code of the sign-in page), then opens
 on the web app's home screen: the side menu, the rows of posters (continue
 watching, popular and fresh movies and series, new concerts, documentaries
 and TV shows) and a grid for each section of the menu with the web app's
 filters and sorting, all from KinoPub, paging as the focus nears the end.
 The profile page shows the subscription and signs out. The interface is in
-the TV's menu language (Russian, Ukrainian, English or German). Posters are
+the TV's menu language (Russian, Ukrainian, English or German), or the one
+chosen in the settings. Posters are
 downloaded on worker threads and kept on disk; the last home screen is
 shown at once on the next start. Stage 1's engine draws it all: on the
 owner's TV the rows and grids scroll without dropped frames (measurements
 in `STATUS.md`). The diagnostics screen (Up Up Down Down Left Right Left
 Right) has the journal, "Send report", the frame counter switch and stage
-0's probe; test builds add a control channel for scenario tests. Titles,
-playback and the other sections come in later stages (SPEC.md, section 10).
+0's probe; test builds add a control channel for scenario tests. The
+release (stage 6) comes next (SPEC.md, section 10).
 
 The web app in the repository root is unaffected by anything in `native/`.
 
@@ -113,6 +124,7 @@ installed in; on a computer, SDL's preference path):
 | `home.json` | the last home screen, mode 0600 | the next start, shown until fresh rows arrive |
 | `posters/` | downloaded posters by a hash of their address, at most 150 MB (oldest go first) | the app |
 | `system-language` | the TV's menu language found last time | the next start |
+| `settings.json` | the app's own settings: default quality, player, «Continue watching», the menu kept open, the language chosen | the app |
 | `device-registration` | how the device was registered with KinoPub | the app |
 | `journal.log`, `journal.prev.log`, `session`, `last-report.json` | the journal (see below) | reports |
 | `navigation.log` | test builds: focus moves for the navigation test, positions only | the agent, over SSH |
@@ -317,6 +329,7 @@ without the owner. It is in `src/control.rs`, behind the Cargo feature
 | `PLAY seek <s>`, `PLAY pause`, `PLAY resume`, `PLAY audio <n>` | acts on what plays (`luna` only): seek to a second, pause, play on, choose an audio track |
 | `PLAY stop` | stops it and waits until its pipeline is torn down |
 | `PLAYER` | the player of a card (stage 4): phase, position, length, quality, voice and subtitle choices, the media server's audio tracks, panels, prompts and cards over the picture; otherwise what the player research sees (stage, element chain, decoder, position, buffering, errors without stream addresses, CPU load, available memory); `null` when nothing plays |
+| `TYPE <text>` | text as the TV's keyboard sends it (`+` for a space), to the field that has the focus |
 | `FAKE next\|off\|state` | the made-up KinoPub (`src/fake.rs`): `next` turns it on for the next launch only, `off` takes that back, `state` tells what it was sent (marks, toggles, lists) or `null` in the real mode. In that mode the app keeps its session, home screen and playback file in `fake/` of its data folder, is signed in at once and plays public test streams (Big Buck Bunny at Mux; Apple's example with two voices for series with an even id). `KPUPPY_FAKE=1` does the same on a computer |
 
   Synthetic presses are journalled as `ctrl press <button>` and not counted
@@ -413,6 +426,23 @@ python3 scenarios/player.py --host <tv address> --tv-ssh root@<tv address> \
     --tv-key <key> --code-path <app folder>/control-code --kinopub fake --parts film
 ```
 
+`pages.py` (stage 5) goes through the side menu's pages: «I'm watching»,
+history (red removes a title, «See all»), bookmarks (a folder opened, made
+and deleted), collections (opened, sorted, red loads all), search (two
+letters on the on-screen keyboard, a result's card, a search for its actor
+and back), settings (a device setting and the server saved and restored,
+«Continue watching» off and on, the menu kept open), live TV (a channel
+plays) and the TV's keyboard (the microphone key opens it; the TV's own
+screen picture shows it). `--kinopub real` only looks: nothing is
+removed, made, changed or played, and the owner's own lists are not
+photographed. `--parts` picks pages; on the TV run a few at a time (the
+180 s limit of the bridge's shell).
+
+```bash
+python3 scenarios/pages.py --host <tv address> --tv-ssh root@<tv address> \
+    --tv-key <key> --code-path <app folder>/control-code --kinopub fake --parts search,settings
+```
+
 `play.py` (stages 3 and 4) plays an open HLS test stream one way (`--way
 luna`, the default, or `gst`, `gst-native`, `gst-plain`), can act on it at
 set times (`--actions "10:seek 300;15:pause;17:resume"`), and prints each
@@ -428,7 +458,7 @@ python3 scenarios/play.py --host <tv address> --tv-ssh root@<tv address> \
     --tv-key <key> --code-path <app folder>/control-code --way luna --keep-playing
 ```
 
-All four print each check, write `summary.json` (and the snapshots) to
+All five print each check, write `summary.json` (and the snapshots) to
 `--out`, and exit with 0 when every check passed. `--max-slow-frames` changes the limit
 of slow frames (per phase in `browse.py`); `smoke.py --keep-running` skips
 closing the app.

@@ -4,8 +4,8 @@
 //!
 //! It answers the requests the app makes at `BASE` with titles
 //! from native/testdata, and its streams are public test streams (Big Buck
-//! Bunny at Mux, Apple's bipbop with two voices and subtitles; Akamai's and
-//! Unified Streaming's test live streams for the channels). Positions,
+//! Bunny at Mux, Apple's bipbop with two voices and subtitles; Unified
+//! Streaming's test live stream for the channels). Positions,
 //! "watched" marks, "I'm watching", bookmarks and their folders, the history
 //! and the device's settings live in memory, and `state()` reports them for
 //! the scenarios.
@@ -42,22 +42,16 @@ const MUX_SECONDS: u32 = 634;
 const BIPBOP: &str =
     "https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_16x9/bipbop_16x9_variant.m3u8";
 const BIPBOP_SECONDS: u32 = 1800;
-/// Live TV: public test live streams, and one channel without an address.
+/// Live TV: a public test live stream, a film as a channel, and one
+/// channel without an address.
+const LIVE: &str = "https://demo.unified-streaming.com/k8s/live/stable/scte35.isml/.m3u8";
 const CHANNELS: [(&str, &str, Option<&str>); 6] = [
-    (
-        "Тестовый канал 1",
-        "https://cph-p2p-msl.akamaized.net/hls/live/2000341/test/master.m3u8",
-        Some("tobor-the-great"),
-    ),
-    ("Тестовый канал 2", "https://demo.unified-streaming.com/k8s/live/stable/scte35.isml/.m3u8", Some("time-machine")),
+    ("Тестовый канал 1", LIVE, Some("tobor-the-great")),
+    ("Тестовый канал 2", LIVE, Some("time-machine")),
     ("Фильм по кругу", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", None),
-    (
-        "Канал с очень длинным названием, которое не помещается в две строки карточки",
-        "https://cph-p2p-msl.akamaized.net/hls/live/2000341/test/master.m3u8",
-        Some("vertigo"),
-    ),
+    ("Канал с очень длинным названием, которое не помещается в две строки карточки", LIVE, Some("vertigo")),
     ("Без адреса", "", Some("robot-monster")),
-    ("Ёлка", "https://demo.unified-streaming.com/k8s/live/stable/scte35.isml/.m3u8", None),
+    ("Ёлка", LIVE, None),
 ];
 /// Content types of the search filter (/v1/types).
 const TYPE_TITLES: [(&str, &str); 7] = [

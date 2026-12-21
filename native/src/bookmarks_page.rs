@@ -199,6 +199,7 @@ impl BookmarksPage {
                 KeyOut::Up | KeyOut::Left => Some(Dialog::Create { focus, keyboard: Some(k), name }),
                 KeyOut::System => {
                     self.system_keyboard = true;
+                    k.focus_done();
                     Some(Dialog::Create { focus, keyboard: Some(k), name })
                 }
                 _ => {

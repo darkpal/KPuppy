@@ -265,7 +265,12 @@ impl SearchPage {
                     }
                     KeyOut::Up => self.area = Area::Type,
                     KeyOut::Left => return PageOut::Menu,
-                    KeyOut::System => self.system_keyboard = true,
+                    KeyOut::System => {
+                        // The TV's keyboard ends with Enter, which comes here
+                        // as OK: on «Done» it leaves for the results.
+                        self.system_keyboard = true;
+                        self.keyboard.focus_done();
+                    }
                     KeyOut::None => {}
                 }
             }

@@ -187,6 +187,12 @@ impl Keyboard {
         }
     }
 
+    /// The focus on «Done» (after the TV's keyboard was opened).
+    pub fn focus_done(&mut self) {
+        self.row = 4;
+        self.col = SPECIALS.iter().position(|(s, _)| *s == Special::Done).unwrap_or(0);
+    }
+
     /// Text from the TV's keyboard (typed or spoken): added as if typed
     /// here, without line breaks. Returns whether the text changed.
     pub fn insert(&mut self, text: &str) -> bool {
