@@ -515,6 +515,11 @@ pub struct Browse {
     pub view: (f32, f32),
     pub toast: Option<(String, f64)>,
     pub drawn: RefCell<Drawn>,
+    /// Animations kept by the drawing: the section shown and since when
+    /// (its content fades in), the menu open or not and since when (it
+    /// widens and narrows).
+    pub fade: std::cell::Cell<(MenuId, f64)>,
+    pub menu_anim: std::cell::Cell<(bool, f64)>,
     /// Focus moves and their causes, for the journal of test builds (no
     /// titles: positions only).
     pub focus_events: Vec<String>,
@@ -573,6 +578,8 @@ impl Browse {
             view: (1920.0, 1080.0),
             toast: None,
             drawn: RefCell::new(Drawn::default()),
+            fade: std::cell::Cell::new((MenuId::Home, f64::NEG_INFINITY)),
+            menu_anim: std::cell::Cell::new((false, f64::NEG_INFINITY)),
             focus_events: Vec::new(),
             focus: FocusKey::Home(0, 0),
             focus_since: 0.0,

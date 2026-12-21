@@ -1256,9 +1256,26 @@ fn draw_pages(p: &mut browse_ui::Painter, app: &App, base: (f32, f32)) {
             browse_ui::draw_spinner(p, base.0 / 2.0, base.1 / 2.0, 26.0);
         }
         (Screen::Player, Some(player)) => player_ui::draw(p, player, base),
+        (Screen::Item, _) if top > 0 => {
+            // A card just opened rises 16 px and fades in over the screen
+            // it came from (200 ms).
+            let age = app.items.last().map_or(f64::INFINITY, |page| p.now - page.opened_at);
+            let v = browse_ui::ease((age / CARD_FADE) as f32);
+            if v < 1.0 {
+                draw_stack_screen(p, app, top - 1, base);
+                p.gfx.alpha = v;
+                p.gfx.shift_y = 16.0 * (1.0 - v);
+            }
+            draw_stack_screen(p, app, top, base);
+            p.gfx.alpha = 1.0;
+            p.gfx.shift_y = 0.0;
+        }
         _ => draw_stack_screen(p, app, top, base),
     }
 }
+
+/// How long a card's page takes to come in (seconds).
+const CARD_FADE: f64 = 0.2;
 
 /// Test builds only: the control channel's side in the app (native/SPEC.md,
 /// section 9). Commands arrive on the channel's thread and are carried out

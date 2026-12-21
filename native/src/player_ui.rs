@@ -22,6 +22,9 @@ const PAD_X: f32 = 90.0;
 const PAD_Y: f32 = 60.0;
 /// Side panels take a third of the screen (proposal 4).
 pub const PANEL_W: f32 = 640.0;
+/// The controls fade this long; a panel slides in this long (seconds).
+const CONTROLS_FADE: f64 = 0.2;
+const PANEL_SLIDE: f64 = 0.22;
 const ITEM_H: f32 = 56.0;
 
 /// What the pointer can reach in the player.
@@ -114,11 +117,32 @@ pub fn draw(p: &mut Painter, pl: &Player, view: (f32, f32)) {
     if pl.info {
         draw_info(p, pl, view);
     }
-    if pl.controls && !pause_screen {
+    // The controls fade in and out (200 ms).
+    let shown = pl.controls && !pause_screen;
+    if pl.controls_anim.get().0 != shown {
+        pl.controls_anim.set((shown, now));
+    }
+    let v = crate::browse_ui::ease(((now - pl.controls_anim.get().1) / CONTROLS_FADE) as f32);
+    let alpha = if shown { v } else { 1.0 - v };
+    if alpha > 0.0 {
+        p.gfx.alpha = alpha;
         draw_controls(p, pl, view, now, lang);
+        p.gfx.alpha = 1.0;
+    }
+    // A panel opened from none slides in from the right (220 ms).
+    let was = pl.panel_anim.get().0;
+    if was != pl.panel {
+        let start = if was == Panel::None { now } else { f64::NEG_INFINITY };
+        pl.panel_anim.set((pl.panel, start));
     }
     if pl.panel != Panel::None {
+        let v = crate::browse_ui::ease(((now - pl.panel_anim.get().1) / PANEL_SLIDE) as f32);
+        let shift = p.gfx.shift_x;
+        p.gfx.shift_x = shift + p.px(PANEL_W * 0.35 * (1.0 - v));
+        p.gfx.alpha = v;
         draw_panel(p, pl, view);
+        p.gfx.alpha = 1.0;
+        p.gfx.shift_x = shift;
     }
     if let Some((_, focus)) = pl.resume_prompt {
         draw_resume(p, pl, focus, view);

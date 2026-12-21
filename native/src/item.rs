@@ -163,7 +163,7 @@ pub struct ItemPage {
     pub wanted: Vec<(Call, Ticket)>,
     /// The media id whose files and subtitles were asked for.
     links_for: Vec<String>,
-    opened_at: f64,
+    pub opened_at: f64,
     /// Pointer targets of the last frame (base units): x, y, w, h.
     pub hits: RefCell<Vec<([f32; 4], Hit)>>,
     /// The pointer took the focus since the last key.

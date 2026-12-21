@@ -58,6 +58,11 @@ const RATINGS_BG: Color = Color([0, 0, 0, 166]);
 const SHADOW: Color = Color([0, 0, 0, 140]);
 const PROGRESS_BG: Color = Color([255, 255, 255, 64]);
 
+/// A section's content fades in this long (seconds).
+pub const SECTION_FADE: f64 = 0.16;
+/// The side menu widens and narrows this long.
+pub const MENU_SLIDE: f64 = 0.18;
+
 /// The focused card grows by this much, over `FOCUS_GROW` seconds.
 pub const FOCUS_SCALE: f32 = 0.05;
 pub const FOCUS_GROW: f64 = 0.15;
@@ -307,6 +312,13 @@ pub(crate) fn card_scale(b: &Browse, key: FocusKey, now: f64) -> f32 {
 pub fn draw(p: &mut Painter, b: &Browse) {
     let shift = p.px(pin_shift(b));
     p.gfx.shift_x = shift;
+    // Another section: its content fades in and settles 10 px up (160 ms).
+    if b.fade.get().0 != b.menu.selected {
+        b.fade.set((b.menu.selected, p.now));
+    }
+    let v = ease(((p.now - b.fade.get().1) / SECTION_FADE) as f32);
+    p.gfx.alpha = v;
+    p.gfx.shift_y = 10.0 * (1.0 - v);
     match b.menu.selected {
         MenuId::Home => draw_home(p, b),
         MenuId::Profile => draw_profile(p, b),
@@ -322,6 +334,8 @@ pub fn draw(p: &mut Painter, b: &Browse) {
         }
         m => draw_placeholder(p, b, m),
     }
+    p.gfx.alpha = 1.0;
+    p.gfx.shift_y = 0.0;
     p.gfx.shift_x = 0.0;
     draw_menu(p, b);
     p.gfx.shift_x = shift;
@@ -905,14 +919,27 @@ pub(crate) fn card_overlays(p: &mut Painter, c: &CardDraw, item: &Item) {
 pub(crate) fn draw_menu(p: &mut Painter, b: &Browse) {
     let view_h = b.view.1;
     let open = b.menu_open();
-    // Kept open (pinSideMenu), it shows its labels with or without the focus.
-    let labels = open || b.pinned;
-    let w = if labels { MENU_W_OPEN } else { MENU_W };
+    // Opening and closing, it widens and narrows (180 ms) and its labels
+    // fade; kept open (pinSideMenu), it shows its labels with or without
+    // the focus.
+    if b.menu_anim.get().0 != open {
+        b.menu_anim.set((open, p.now));
+    }
+    let v = ease(((p.now - b.menu_anim.get().1) / MENU_SLIDE) as f32);
+    let openness = if b.pinned {
+        1.0
+    } else if open {
+        v
+    } else {
+        1.0 - v
+    };
+    let labels = openness;
+    let w = MENU_W + (MENU_W_OPEN - MENU_W) * openness;
     // Opaque: the expanded menu covers the content instead of pushing it
     // aside (the web app's 95 % would let posters show through).
     p.rect(0.0, 0.0, w, view_h, Color([20, 20, 20, 255]));
     p.rect(w - 1.0, 0.0, 1.0, view_h, MENU_LINE);
-    let logo = if labels { "KPuppy" } else { "K" };
+    let logo = if labels > 0.5 { "KPuppy" } else { "K" };
     let lw = p.measure(BOLD, 20.0, logo);
     p.text_box(BOLD, 20.0, 23.4, (w - lw) / 2.0, MENU_PAD + 10.0, logo, RED, lw + 2.0);
 
@@ -936,7 +963,7 @@ pub(crate) fn draw_menu(p: &mut Painter, b: &Browse) {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn menu_item(p: &mut Painter, b: &Browse, i: usize, y: f32, w: f32, open: bool, labels: bool) {
+pub(crate) fn menu_item(p: &mut Painter, b: &Browse, i: usize, y: f32, w: f32, open: bool, labels: f32) {
     let id = MenuId::ALL[i];
     let focused = open && b.menu.focus == i;
     let selected = b.menu.selected == id;
@@ -953,9 +980,10 @@ pub(crate) fn menu_item(p: &mut Painter, b: &Browse, i: usize, y: f32, w: f32, o
     }
     let color = if focused || selected { WHITE } else { MENU_ICON };
     p.icon(id.icon(), 3.0 + 16.0 + 6.0, y + (MENU_ITEM_H - 36.0) / 2.0, 36.0, color);
-    if labels {
+    if labels > 0.0 {
         let x = 3.0 + 16.0 + 48.0 + 16.0;
-        p.text_box(REGULAR, 18.0, MENU_ITEM_H, x, y, id.label(p.lang), WHITE, w - x - 8.0);
+        let c = WHITE.with_alpha((255.0 * labels) as u8);
+        p.text_box(REGULAR, 18.0, MENU_ITEM_H, x, y, id.label(p.lang), c, (w - x - 8.0).max(0.0));
     }
 }
 
@@ -994,11 +1022,13 @@ pub(crate) fn draw_toast(p: &mut Painter, b: &Browse) {
     if !(0.0..TOAST_SECONDS).contains(&age) {
         return;
     }
-    let fade = ((TOAST_SECONDS - age) / 0.4).min(1.0) as f32;
+    // In: fades and rises 16 px (200 ms); out: fades (400 ms).
+    let rise = ease((age / 0.2) as f32);
+    let fade = (((TOAST_SECONDS - age) / 0.4).min(1.0) as f32).min(rise);
     let tw = p.measure(REGULAR, 24.0, text);
     let (w, h) = (tw + 64.0, 64.0);
     let x = MENU_W + (b.view.0 - MENU_W - w) / 2.0;
-    let y = b.view.1 - 120.0;
+    let y = b.view.1 - 120.0 + 16.0 * (1.0 - rise);
     p.round_rect(x, y, w, h, 32.0, Color([40, 40, 40, (240.0 * fade) as u8]));
     p.text_box(REGULAR, 24.0, h, x + 32.0, y, text, WHITE.with_alpha((255.0 * fade) as u8), tw + 2.0);
 }

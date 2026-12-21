@@ -346,6 +346,10 @@ pub struct Player {
     pub audio_focus: usize,
     /// The pointer over the progress bar (base x): its time shows above it.
     pub bar_hover: Option<f32>,
+    /// Kept by the drawing: the controls shown or not and since when (they
+    /// fade), the panel and since when (it slides in).
+    pub controls_anim: std::cell::Cell<(bool, f64)>,
+    pub panel_anim: std::cell::Cell<(Panel, f64)>,
     pub cues: Vec<Cue>,
     pub cues_for: Option<String>,
     pub cues_loading: bool,
@@ -424,6 +428,8 @@ impl Player {
             primary: None,
             audio_focus: 0,
             bar_hover: None,
+            controls_anim: std::cell::Cell::new((false, f64::NEG_INFINITY)),
+            panel_anim: std::cell::Cell::new((Panel::None, f64::NEG_INFINITY)),
             cues: Vec::new(),
             cues_for: None,
             cues_loading: false,
