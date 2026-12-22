@@ -210,6 +210,8 @@ impl Covers {
             wide: String::new(),
             genres: String::new(),
             countries: String::new(),
+            directors: String::new(),
+            cast: String::new(),
             ..i.clone()
         };
         let tiles = self.posters.iter().filter(|(_, items)| !items.is_empty());

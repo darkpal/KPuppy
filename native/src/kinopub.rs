@@ -45,6 +45,14 @@ pub(crate) fn text(v: &Value) -> String {
     }
 }
 
+/// Long text: its paragraphs, a line each; other marks that steer a printer
+/// go (the fonts have a box for them).
+pub(crate) fn prose(v: &Value) -> String {
+    let whole = text(v).replace(['\r', '\u{2028}', '\u{2029}'], "\n").replace('\t', " ");
+    let clean: String = whole.chars().filter(|c| *c == '\n' || !c.is_control()).collect();
+    clean.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
 pub(crate) fn parse(body: &[u8]) -> Result<Value, String> {
     serde_json::from_slice(body).map_err(|e| format!("JSON: {e}"))
 }
@@ -84,12 +92,20 @@ pub struct Item {
     /// "Ужасы, Детектив".
     pub genres: String,
     /// "США, Франция".
-    #[serde(default)]
     pub countries: String,
+    /// Who directed it and who plays in it, the first of them.
+    pub directors: String,
+    pub cast: String,
     /// Which of these the list did not say, a bit for each: they came from
     /// the title's details, and newer details replace them.
     #[serde(skip)]
     pub filled: u16,
+}
+
+/// The first of the people in a line of KinoPub's: "A, B, C".
+fn first_names(v: &Value, most: usize) -> String {
+    let line = text(v);
+    line.split(',').map(str::trim).filter(|n| !n.is_empty()).take(most).collect::<Vec<_>>().join(", ")
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -127,7 +143,7 @@ impl Item {
             watched: 0.0,
             position: 0,
             wide: text(&posters["wide"]).trim().to_owned(),
-            plot: text(&v["plot"]).trim().to_owned(),
+            plot: prose(&v["plot"]).replace('\n', " "),
             minutes: match num(&v["duration"]["average"]) {
                 // Seconds above 300, else minutes (as KinoPub sends them).
                 d if d > 300.0 => (d / 60.0) as u16,
@@ -135,6 +151,8 @@ impl Item {
             },
             genres: names(&v["genres"]),
             countries: names(&v["countries"]),
+            directors: first_names(&v["director"], 3),
+            cast: first_names(&v["cast"], 6),
             filled: 0,
         }
     }

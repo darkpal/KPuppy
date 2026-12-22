@@ -585,8 +585,6 @@ pub enum Kind {
     /// The main action, red.
     Main,
     Plain,
-    /// Without a box until it has the focus.
-    Bare,
 }
 
 /// A button's sign and text.
@@ -632,13 +630,29 @@ impl<'a> Label<'a> {
 /// has the focus. `wait` turns a ring in the sign's place.
 #[allow(clippy::too_many_arguments)]
 pub fn button(p: &mut Painter, id: u64, rect: [f32; 4], label: &Label, kind: Kind, focused: bool, wait: bool, a: f32) {
+    button_words(p, id, rect, label, kind, focused, wait, a, 1.0);
+}
+
+/// The same, its words `words` of the way in: without them it is a sign in
+/// the middle of its box.
+#[allow(clippy::too_many_arguments)]
+pub fn button_words(
+    p: &mut Painter,
+    id: u64,
+    rect: [f32; 4],
+    label: &Label,
+    kind: Kind,
+    focused: bool,
+    wait: bool,
+    a: f32,
+    words: f32,
+) {
     let press = if focused { p.pressed * 3.0 } else { 0.0 };
     let [x, y, w, h] = [rect[0] + press, rect[1] + press, rect[2] - 2.0 * press, rect[3] - 2.0 * press];
     let on = held(p, id, focused).clamp(0.0, 1.0);
     let fill = match kind {
         Kind::Main => theme::ACCENT,
         Kind::Plain => blend(theme::RAISED, theme::RAISED_HI, on),
-        Kind::Bare => alpha(theme::RAISED_HI, on),
     };
     let s = p.s;
     p.gfx.round_rect(x * s, y * s, w * s, h * s, theme::BUTTON_RADIUS * s, alpha(fill, a));
@@ -648,7 +662,7 @@ pub fn button(p: &mut Painter, id: u64, rect: [f32; 4], label: &Label, kind: Kin
     let mid = rect[1] + rect[3] / 2.0;
     if let Some(icon) = label.icon {
         let side = label.icon_side();
-        at -= 4.0;
+        at = mix(rect[0] + (rect[2] - side) / 2.0, at - 4.0, words);
         if wait {
             waiting(p, at + side / 2.0, mid, side * 0.40, white);
         } else {
@@ -660,7 +674,14 @@ pub fn button(p: &mut Painter, id: u64, rect: [f32; 4], label: &Label, kind: Kin
         key(p, at, mid, dots, a);
         at += KEY_W + 14.0;
     }
-    p.text_box(MEDIUM, label.size, rect[3], at, rect[1], label.text, white, rect[0] + rect[2] - at);
+    if words >= 1.0 {
+        p.text_box(MEDIUM, label.size, rect[3], at, rect[1], label.text, white, rect[0] + rect[2] - at);
+    } else if words > 0.05 {
+        p.clip(x, y, w - 12.0, h);
+        let c = alpha(TEXT, a * words * words);
+        p.text_box(MEDIUM, label.size, rect[3], at, rect[1], label.text, c, 900.0);
+        p.unclip();
+    }
     if focused {
         focus_button(p, id, [x, y, w, h], theme::BUTTON_RADIUS);
     }
@@ -757,6 +778,29 @@ pub fn shade(p: &mut Painter, rect: [f32; 4], color: Color, stops: &[(f32, f32)]
         let (y0, y1) = (((y + h * t0) * s).round(), ((y + h * t1) * s).round());
         let at = |v: f32| color.with_alpha((v * a * 255.0).round() as u8);
         p.gfx.gradient(x * s, y0, w * s, y1 - y0, at(a0), at(a1));
+    }
+}
+
+/// A dark in the lower left corner of the screen: from `top` down and from
+/// the left edge to `right`, softly.
+pub fn shade_corner(p: &mut Painter, view: (f32, f32), top: f32, right: f32, color: Color, a: f32) {
+    const NX: usize = 16;
+    const NY: usize = 12;
+    let s = p.s;
+    let soft = |t: f32| t * t * (3.0 - 2.0 * t);
+    let at = |i: usize, j: usize| {
+        let across = 1.0 - soft(((i as f32 / NX as f32 - 0.5) / 0.5).max(0.0));
+        let down = soft(((j as f32 / NY as f32) * 1.6).min(1.0));
+        color.with_alpha((0.88 * across * down * a * 255.0).round() as u8)
+    };
+    let (w, h) = (right / NX as f32, (view.1 - top) / NY as f32);
+    for j in 0..NY {
+        for i in 0..NX {
+            let (x0, x1) = (((i as f32 * w) * s).round(), (((i + 1) as f32 * w) * s).round());
+            let (y0, y1) = (((top + j as f32 * h) * s).round(), ((top + (j + 1) as f32 * h) * s).round());
+            let c = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+            p.gfx.gradient_4(x0, y0, x1 - x0, y1 - y0, c);
+        }
     }
 }
 

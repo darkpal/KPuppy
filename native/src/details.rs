@@ -279,7 +279,7 @@ pub fn parse_details(body: &[u8]) -> Result<Details, String> {
     seasons.sort_by_key(|s| s.number);
     Ok(Details {
         item: Item::from_json(item),
-        plot: text(&item["plot"]),
+        plot: crate::kinopub::prose(&item["plot"]),
         wide: text(&posters["wide"]).trim().to_owned(),
         big: text(&posters["big"]),
         medium: text(&posters["medium"]),

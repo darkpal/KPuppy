@@ -337,6 +337,7 @@ impl Fake {
                 "imdb_rating": t.info["imdb"], "kinopoisk_rating": t.info["kp"],
                 "rating_percentage": t.info["like"], "quality": t.quality,
                 "countries": named(&t.info["countries"]), "genres": named(&t.info["genres"]),
+                "director": t.info["director"], "cast": t.info["cast"], "plot": t.info["plot"],
             });
         }
         json!({

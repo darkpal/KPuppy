@@ -24,16 +24,44 @@ use crate::theme;
 const LEFT: f32 = theme::LEFT;
 const WHITE: Color = theme::TEXT;
 
-// The card.
-const TITLE: (f32, f32) = (60.0, 72.0);
-const TITLE_Y: f32 = 758.0;
-const FACTS_MID: f32 = 864.0;
-const BUTTONS_Y: f32 = 920.0;
-const BUTTON_H: f32 = 84.0;
-const PLOT: [f32; 3] = [1240.0, 750.0, 590.0];
-/// The dark under the text: from this height down.
-const SHADE_Y: f32 = 600.0;
-const SHADE: [(f32, f32); 6] = [(0.0, 0.0), (0.154, 0.10), (0.30, 0.45), (0.435, 0.80), (0.571, 0.92), (1.0, 0.96)];
+// The card: what is known of the title in two columns that end on one line,
+// the buttons, and at the bottom the sign of what Down leads to.
+const TITLE: (f32, f32) = (56.0, 66.0);
+const BUTTONS_Y: f32 = 886.0;
+const BUTTON_H: f32 = 80.0;
+const TEXT_END: f32 = 864.0;
+const CREDIT_H: f32 = 36.0;
+/// The plot's column.
+const PLOT: (f32, f32) = (1240.0, 590.0);
+const PLOT_LINE: f32 = 38.0;
+const BELOW_Y: f32 = 988.0;
+/// The dark under the text, over so much of the screen's lower part.
+const SHADE: [(f32, f32); 6] = [(0.0, 0.0), (0.14, 0.12), (0.29, 0.45), (0.43, 0.76), (0.58, 0.90), (1.0, 0.95)];
+
+/// The arrangements of the card the owner chooses from (22 Dec 2026); the
+/// blue key shows the next one. They go when he has chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// His sketch: the plot at the right down to the screen's edge.
+    Sketch,
+    /// The same with what the web version's card says.
+    SketchFull,
+    /// Two columns above the buttons.
+    Columns,
+    /// As in the web version: all of it at the left.
+    Web,
+}
+
+const LAYOUTS: [Layout; 4] = [Layout::Sketch, Layout::SketchFull, Layout::Columns, Layout::Web];
+static LAYOUT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+
+pub fn next_layout() {
+    LAYOUT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn layout() -> usize {
+    LAYOUT.load(std::sync::atomic::Ordering::Relaxed) % LAYOUTS.len()
+}
 /// The title of the pages that open over the card.
 const TOP_TITLE: (f32, f32) = (48.0, 58.0);
 const TOP_TITLE_Y: f32 = 56.0;
@@ -52,6 +80,8 @@ const FACT_LINE: f32 = 38.0;
 const PEOPLE_Y: f32 = 458.0;
 const PEOPLE_H: f32 = 148.0;
 const PERSON_GAP: f32 = 44.0;
+/// The genres at the end of the page.
+const GENRE_H: f32 = 56.0;
 
 /// The picture for the whole screen.
 fn frame_of(page: &ItemPage, view: (f32, f32), s: f32) -> Option<stage::Picture> {
@@ -117,7 +147,7 @@ pub fn draw(p: &mut Painter, page: &ItemPage, episodes: Option<(&SeasonsPage, bo
         let due = age > FIRST_PART + NEXT_PART * i as f64;
         p.motion.from(Key("card-in", id, i), 0.0, on(due), LAYER)
     };
-    let come: [f32; 5] = std::array::from_fn(|i| part(p, i as u64));
+    let come: [f32; 6] = std::array::from_fn(|i| part(p, i as u64));
     let down = |v: f32| 60.0 * (1.0 - v) - 150.0 * up;
     let base = p.gfx.alpha;
 
@@ -126,24 +156,96 @@ pub fn draw(p: &mut Painter, page: &ItemPage, episodes: Option<(&SeasonsPage, bo
         if page.wide().is_empty() {
             draw_poster(p, page, &item, come[4], &way);
         } else {
-            draw_shade(p, page, way.rest * come[0].clamp(0.0, 1.0), view);
+            draw_shade(p, page, LAYOUTS[layout()], way.rest * come[0].clamp(0.0, 1.0), view);
         }
     }
     // Down at the similar titles the whole page has moved up.
     let scrolled = p.motion.peek(Key("card", id, 3)).unwrap_or(0.0) * more.clamp(0.0, 1.0);
-    draw_title(p, page, &item, more, up, come[0], scrolled, view);
+    let layout = LAYOUTS[layout()];
+    let credits = credits(page, &item);
+    let origin = origin(page, &item, p.lang);
+    let other = other_title(&item.title, p.lang).unwrap_or("").to_owned();
+    let plot = p.lines(REGULAR, 28.0, &plot_text(p.lang, page, &item), PLOT.1, 7);
+    // The lines from below, as many as there are; while the details are on
+    // their way the people keep their room.
+    let people = CREDIT_H * if page.details.is_some() { credits.len() } else { 2 } as f32;
+    let origin_h = if origin.is_empty() { 0.0 } else { 44.0 };
+    let other_h = if other.is_empty() { 0.0 } else { 38.0 };
+    let box_y = 744.0;
+    // The middle of the ratings, and how far above it the title ends.
+    let (mid, title_up) = match layout {
+        Layout::Sketch => (836.0, 28.0),
+        Layout::SketchFull => (838.0, 28.0 + other_h),
+        Layout::Columns => (TEXT_END - people - origin_h - 28.0, 30.0),
+        Layout::Web => (752.0 - people - origin_h - 26.0, 28.0),
+    };
+    let mid = p.motion.to(Key("card", id, 5), mid, LAYER);
+    let title_y = p.motion.to(Key("card", id, 6), mid - title_up - TITLE.1, LAYER);
+    draw_title(p, page, &item, title_y, more, up, come[0], scrolled, view);
     if way.rest > 0.0 {
         let v = |c: f32| way.rest * c.clamp(0.0, 1.0);
-        let facts = card_facts(page, &item, p.lang);
-        let room = if page.wide().is_empty() { 1100.0 } else { PLOT[0] - LEFT - 40.0 };
-        draw_facts(p, &item, &facts, FACTS_MID + down(come[1]), room, v(come[1]));
-        draw_buttons(p, page, BUTTONS_Y + down(come[2]), v(come[2]), live && up < 0.5, view);
-        draw_plot(p, page, &item, PLOT[1] + down(come[3]), v(come[3]));
+        let mut facts = card_facts(page, &item, p.lang);
+        if matches!(layout, Layout::Sketch | Layout::SketchFull)
+            && let Some(genres) = origin.iter().find(|o| o.0 == "factGenres")
+        {
+            facts.push((genres.1.clone(), theme::TEXT_BODY));
+        }
+        let room = PLOT.0 - LEFT - 40.0;
+        draw_facts(p, &item, &facts, mid + down(come[1]), room, v(come[1]));
+        let soft = |c: f32| alpha(theme::TEXT_BODY, v(c));
+        let (x, w) = PLOT;
+        let draw_plot = |p: &mut Painter, x: f32, y: f32, lines: &[String]| {
+            for (i, line) in lines.iter().enumerate() {
+                let y = y + PLOT_LINE * i as f32 + down(come[3]);
+                look::text_over(p, REGULAR, 28.0, PLOT_LINE, x, y, line, soft(come[3]), 1200.0);
+            }
+        };
+        let line: Vec<String> =
+            [other.clone()].into_iter().chain(origin.iter().map(|o| o.1.clone())).filter(|t| !t.is_empty()).collect();
+        let mut buttons_y = BUTTONS_Y;
+        let mut buttons_room = view.0 - LEFT - theme::RIGHT;
+        match layout {
+            Layout::Sketch => {
+                draw_plot(p, x, box_y, &plot);
+                buttons_room = room + 26.0;
+            }
+            Layout::SketchFull => {
+                draw_line(p, &[other], LEFT, mid - 26.0 - other_h + down(come[1]), room, soft(come[1]));
+                let plot = shorter(p, &plot, 4, w);
+                draw_plot(p, x, box_y, &plot);
+                let y = box_y + PLOT_LINE * plot.len() as f32 + 14.0 + down(come[4]);
+                let mut rows: Vec<(&'static str, String)> =
+                    origin.iter().filter(|o| o.0 == "factCountry").cloned().collect();
+                rows.extend(credits.iter().cloned());
+                draw_rows(p, &rows, x, y, w, v(come[4]));
+                buttons_room = room + 26.0;
+            }
+            Layout::Columns => {
+                draw_line(p, &line, LEFT, mid + 28.0 + down(come[2]), room, soft(come[2]));
+                draw_credits(p, &credits, mid + 28.0 + origin_h + down(come[2]), room, v(come[2]));
+                let plot = shorter(p, &plot, if page.wide().is_empty() { 3 } else { 5 }, w);
+                draw_plot(p, x, TEXT_END - PLOT_LINE * plot.len() as f32, &plot);
+            }
+            Layout::Web => {
+                draw_line(p, &line, LEFT, mid + 26.0 + down(come[2]), room, soft(come[2]));
+                draw_credits(p, &credits, mid + 26.0 + origin_h + down(come[2]), room, v(come[2]));
+                let plot = p.lines(REGULAR, 28.0, &plot_text(p.lang, page, &item), 1100.0, 3);
+                draw_plot(p, LEFT, 862.0, &plot);
+                buttons_y = 768.0;
+            }
+        }
+        draw_buttons(p, page, buttons_y + down(come[4]), v(come[4]), live && up < 0.5, buttons_room);
+        draw_below(p, page, BELOW_Y + down(come[5]), v(come[5]), live && up < 0.5, view);
+        // Until he has chosen: which arrangement this is.
+        let text =
+            format!("Вариант {} из 4", ["А", "Б", "В", "Г"][LAYOUTS.iter().position(|l| *l == layout).unwrap_or(0)]);
+        let w = look::hint_width(p, &text, true);
+        look::hint(p, view.0 - theme::RIGHT - w, 76.0, 4, &text, true, v(come[5]));
     }
     if more > 0.004 {
         p.gfx.shift_y = p.px((1.0 - more) * 90.0);
         p.gfx.alpha = base * (more * 1.5 - 0.5).clamp(0.0, 1.0);
-        draw_details(p, page, &item, more, live && page.expanded, view);
+        draw_details(p, page, more, live && page.expanded, view);
         p.gfx.shift_y = 0.0;
         p.gfx.alpha = base;
     }
@@ -174,12 +276,18 @@ fn draw_unknown(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
 }
 
 /// The dark the text stands on, in the picture's own tone.
-fn draw_shade(p: &mut Painter, page: &ItemPage, a: f32, view: (f32, f32)) {
+fn draw_shade(p: &mut Painter, page: &ItemPage, layout: Layout, a: f32, view: (f32, f32)) {
     let known = frame_of(page, view, p.s).and_then(|f| p.images.tone(f.key.id)).unwrap_or([7, 8, 11]);
     let tone: [f32; 3] =
         std::array::from_fn(|i| p.motion.to(Key("card-shade", page.serial, i as u64), known[i] as f32, FADE));
     let c = Color([tone[0] as u8, tone[1] as u8, tone[2] as u8, 255]);
-    look::shade(p, [0.0, SHADE_Y, view.0, view.1 - SHADE_Y], c, &SHADE, a);
+    let top = match layout {
+        Layout::Sketch => 610.0,
+        Layout::SketchFull => 590.0,
+        Layout::Columns => 480.0,
+        Layout::Web => return look::shade_corner(p, view, 380.0, 1900.0, c, a),
+    };
+    look::shade(p, [0.0, top, view.0, view.1 - top], c, &SHADE, a);
 }
 
 /// The whole poster of a title that has no wide frame. It flies there from
@@ -223,6 +331,7 @@ fn draw_title(
     p: &mut Painter,
     page: &ItemPage,
     item: &crate::kinopub::Item,
+    title_y: f32,
     more: f32,
     up: f32,
     come: f32,
@@ -233,7 +342,7 @@ fn draw_title(
     let title = i18n::card_title(&item.title, lang).to_owned();
     let room = if page.wide().is_empty() || item_plot(page, item).is_empty() { 1140.0 } else { 1056.0 };
     // A long title is written smaller before it is cut.
-    let sizes = [TITLE, (TOP_TITLE.0, 60.0)];
+    let sizes = [TITLE, (46.0, 56.0)];
     let (size, line_h) = fitting(p, &sizes, &title, room, 2);
     let lines = p.lines(REGULAR, size, &title, room, 2);
     let a = come.clamp(0.0, 1.0);
@@ -242,7 +351,7 @@ fn draw_title(
     let top_y = TOP_TITLE_Y + p.top_inset * 0.5 - scrolled;
     if lines.len() == 1 {
         // One line travels, growing smaller on the way.
-        let y = mix(TITLE_Y + 60.0 * (1.0 - come), top_y, up);
+        let y = mix(title_y + 60.0 * (1.0 - come), top_y, up);
         if up > 0.998 {
             p.text_box(REGULAR, top_size, top_line, LEFT, y, &title, WHITE, wide);
         } else {
@@ -255,7 +364,7 @@ fn draw_title(
     } else {
         // Two lines cannot become one on the way: one goes, one comes.
         let below = a * (1.0 - up * 2.4).clamp(0.0, 1.0);
-        let y = TITLE_Y + TITLE.1 - 2.0 * line_h + 60.0 * (1.0 - come) - 150.0 * up;
+        let y = title_y + TITLE.1 - 2.0 * line_h + 60.0 * (1.0 - come) - 150.0 * up;
         for (i, line) in lines.iter().enumerate().filter(|_| below > 0.0) {
             let y = y + line_h * i as f32;
             look::text_over(p, REGULAR, size, line_h, LEFT, y, line, alpha(WHITE, below), room + 60.0);
@@ -296,7 +405,8 @@ fn other_title(title: &str, lang: Lang) -> Option<&str> {
     (!other.is_empty() && other != shown && i18n::legible(other)).then_some(other)
 }
 
-/// The year, the length or the seasons, what is new, the genres.
+/// The year, the length or the seasons, what is new, and what it is if not
+/// a film or a series.
 fn card_facts(page: &ItemPage, item: &crate::kinopub::Item, lang: Lang) -> Vec<(String, Color)> {
     let plain = theme::TEXT_BODY;
     let mut out = Vec::new();
@@ -319,19 +429,103 @@ fn card_facts(page: &ItemPage, item: &crate::kinopub::Item, lang: Lang) -> Vec<(
             out.push((look::duration(minutes, lang), plain));
         }
     }
-    let genres = genre_line(page, item, 3);
-    if !genres.is_empty() {
-        out.push((genres, plain));
-    }
+    let kind = match page.kind() {
+        "documovie" => "typeDocumentary",
+        "docuserial" => "typeDocuseries",
+        "tvshow" => "typeTvShow",
+        "concert" => "typeConcert",
+        "3D" => "type3D",
+        _ => return out,
+    };
+    out.push((tr(lang, kind).to_owned(), plain));
     out
 }
 
-/// "Ужасы, детектив": as many as given, the first with its capital.
-fn genre_line(page: &ItemPage, item: &crate::kinopub::Item, most: usize) -> String {
-    match &page.details {
-        Some(d) => look::listed(d.genres.iter().map(|g| g.title.as_str()), most),
-        None => look::listed(item.genres.split(','), most),
+/// The countries and the genres.
+fn origin(page: &ItemPage, item: &crate::kinopub::Item, lang: Lang) -> Vec<(&'static str, String)> {
+    let (countries, genres) = match &page.details {
+        Some(d) => (d.countries.join(", "), look::listed(d.genres.iter().map(|g| g.title.as_str()), 5)),
+        None => (item.countries.clone(), look::listed(item.genres.split(','), 5)),
+    };
+    let _ = lang;
+    [("factCountry", countries), ("factGenres", genres)].into_iter().filter(|t| !t.1.is_empty()).collect()
+}
+
+/// Who directed it and who plays in it.
+fn credits(page: &ItemPage, item: &crate::kinopub::Item) -> Vec<(&'static str, String)> {
+    let first = |names: &[String], most: usize| names[..names.len().min(most)].join(", ");
+    let (directors, cast) = match &page.details {
+        Some(d) => (first(&d.directors, 3), first(&d.actors, 6)),
+        None => (item.directors.clone(), item.cast.clone()),
+    };
+    [("roleDirector", directors), ("roleCast", cast)].into_iter().filter(|c| !c.1.is_empty()).collect()
+}
+
+/// Names that do not fit go from the end, whole ones.
+fn fewer(p: &mut Painter, size: f32, names: &str, room: f32) -> String {
+    let mut names = names;
+    while p.measure(REGULAR, size, names) > room
+        && let Some((head, _)) = names.rsplit_once(", ")
+    {
+        names = head;
     }
+    names.to_owned()
+}
+
+/// Several facts in one line; the last of them gives way first.
+fn draw_line(p: &mut Painter, parts: &[String], x: f32, y: f32, room: f32, c: Color) {
+    const GAP: f32 = 30.0;
+    let mut at = 0.0;
+    for part in parts {
+        let text = fewer(p, 28.0, part, room - at);
+        if room - at < 80.0 {
+            break;
+        }
+        at += look::text_over(p, REGULAR, 28.0, 40.0, x + at, y, &text, c, room - at) + GAP;
+    }
+}
+
+fn draw_credits(p: &mut Painter, credits: &[(&'static str, String)], y: f32, room: f32, a: f32) {
+    let lang = p.lang;
+    let names = credits.iter().map(|c| p.measure(REGULAR, 26.0, tr(lang, c.0))).fold(0.0, f32::max) + 20.0;
+    for (i, (name, who)) in credits.iter().enumerate() {
+        let y = y + CREDIT_H * i as f32;
+        look::text_over(p, REGULAR, 26.0, CREDIT_H, LEFT, y, tr(lang, name), alpha(theme::TEXT_2, a), names);
+        let who = fewer(p, 26.0, who, room - names);
+        let c = alpha(theme::TEXT_BODY, a);
+        look::text_over(p, REGULAR, 26.0, CREDIT_H, LEFT + names, y, &who, c, room - names);
+    }
+}
+
+/// What Down and the wheel lead to: a word over an arrow at the bottom of
+/// the screen (the owner, 22 Dec 2026).
+fn draw_below(p: &mut Painter, page: &ItemPage, y: f32, a: f32, live: bool, view: (f32, f32)) {
+    let id = look::name_of("card-below", page.serial, 0);
+    let known = if page.details.is_some() { 1.0 } else { 0.0 };
+    let a = a * p.motion.to(Key("card-below", page.serial, 0), known, FADE).clamp(0.0, 1.0);
+    let text = tr(p.lang, "moreAbout");
+    let w = p.measure(MEDIUM, 28.0, text);
+    let x = (view.0 - w) / 2.0;
+    let rect = [x - 34.0, y - 4.0, w + 68.0, 76.0];
+    let lit = if live { look::lit(p, id, rect) } else { 0.0 };
+    p.round_rect(rect[0], rect[1], rect[2], rect[3], theme::BUTTON_RADIUS, alpha(theme::RAISED, a * lit));
+    look::text_over(p, MEDIUM, 28.0, 36.0, x, y, text, alpha(WHITE, a), w + 4.0);
+    let nod = nod(p.now - page.opened_at);
+    p.icon(Icon::Below, view.0 / 2.0 - 30.0, y + 18.0 + nod, 60.0, alpha(WHITE, a));
+    if live {
+        page.hits.borrow_mut().push((rect, Hit::More));
+    }
+}
+
+/// How far down the arrow is `age` seconds after the card has opened: it
+/// nods twice, and twice again now and then for the first half a minute.
+fn nod(age: f64) -> f32 {
+    const NOD: f64 = 0.95;
+    let t = age - 1.3;
+    if !(0.0..27.0).contains(&t) || t % 9.0 > 2.0 * NOD {
+        return 0.0;
+    }
+    8.0 * (t % 9.0 / NOD * std::f64::consts::PI).sin().powi(2) as f32
 }
 
 /// The ratings and the facts in one line; what has no room is left out,
@@ -358,15 +552,40 @@ fn item_plot<'a>(page: &'a ItemPage, item: &'a crate::kinopub::Item) -> &'a str 
     page.details.as_ref().map_or(item.plot.trim(), |d| d.plot.trim())
 }
 
-fn draw_plot(p: &mut Painter, page: &ItemPage, item: &crate::kinopub::Item, y: f32, a: f32) {
-    if a <= 0.0 {
-        return;
-    }
-    let [x, _, w] = PLOT;
+/// The plot in one paragraph, or why there is none.
+fn plot_text(lang: Lang, page: &ItemPage, item: &crate::kinopub::Item) -> String {
     let failed = page.failure().is_some() && page.details.is_none();
-    let text = if failed { tr(p.lang, "loadingFailedHint") } else { item_plot(page, item) }.to_owned();
-    for (i, line) in p.lines(REGULAR, 28.0, &text, w, 4).iter().enumerate() {
-        look::text_over(p, REGULAR, 28.0, 40.0, x, y + 40.0 * i as f32, line, alpha(theme::TEXT_BODY, a), w + 20.0);
+    let text = if failed { tr(lang, "loadingFailedHint") } else { item_plot(page, item) };
+    text.replace('\n', " ")
+}
+
+/// The first `most` of several lines, cut with "…".
+fn shorter(p: &mut Painter, lines: &[String], most: usize, w: f32) -> Vec<String> {
+    match lines.len() > most {
+        true => p.lines(REGULAR, 28.0, &lines.join(" "), w, most),
+        false => lines.to_vec(),
+    }
+}
+
+/// Facts under the plot: a name and what it is, the last one in two lines.
+fn draw_rows(p: &mut Painter, rows: &[(&'static str, String)], x: f32, y: f32, w: f32, a: f32) {
+    let lang = p.lang;
+    let names = rows.iter().map(|c| p.measure(REGULAR, 25.0, tr(lang, c.0))).fold(0.0, f32::max) + 18.0;
+    let mut y = y;
+    for (i, (name, what)) in rows.iter().enumerate() {
+        look::text_over(p, REGULAR, 25.0, 34.0, x, y, tr(lang, name), alpha(theme::TEXT_2, a), names);
+        let most = if i + 1 == rows.len() { 2 } else { 1 };
+        // Names that have no room go whole.
+        let mut what = what.as_str();
+        while p.lines(REGULAR, 25.0, what, w - names, 9).len() > most
+            && let Some((head, _)) = what.rsplit_once(", ")
+        {
+            what = head;
+        }
+        for line in p.lines(REGULAR, 25.0, what, w - names, most) {
+            look::text_over(p, REGULAR, 25.0, 34.0, x + names, y, &line, alpha(theme::TEXT_BODY, a), w - names + 10.0);
+            y += 34.0;
+        }
     }
 }
 
@@ -412,15 +631,14 @@ fn button_look(page: &ItemPage, which: Focus, lang: Lang, starting: bool) -> (St
         }
         Focus::Watchlist => (words("toBookmarks"), Some(Icon::Bookmark), page.folders_busy && page.folders.is_none()),
         Focus::Trailer => (words("trailer"), Some(Icon::Trailer), false),
-        Focus::More => (words("moreAbout"), Some(Icon::ChevronDown), false),
         _ => (play_text(page, lang), Some(Icon::Play), starting),
     }
 }
 
-/// The row of buttons. More than the screen holds: the row moves under the
-/// focus.
-fn draw_buttons(p: &mut Painter, page: &ItemPage, y: f32, a: f32, live: bool, view: (f32, f32)) {
-    const GAP: f32 = 24.0;
+/// The row of buttons. More than there is room for: some are signs until
+/// they have the focus, and the row moves under it.
+fn draw_buttons(p: &mut Painter, page: &ItemPage, y: f32, a: f32, live: bool, room: f32) {
+    let gap = if room < 1200.0 { 16.0 } else { 24.0 };
     let lang = p.lang;
     let focus = match page.focus {
         Focus::QualitySelect => Focus::Quality,
@@ -428,26 +646,27 @@ fn draw_buttons(p: &mut Painter, page: &ItemPage, y: f32, a: f32, live: bool, vi
         f => f,
     };
     let starting = p.starting;
-    let room = view.0 - LEFT - theme::RIGHT;
     let mut x = 0.0;
     let mut row = Vec::new();
-    for signs in [true, false] {
+    for short in 0..3 {
         x = 0.0;
         row.clear();
         for which in page.buttons() {
             let (text, icon, wait) = button_look(page, which, lang, starting && focus == which);
-            // Too many for the screen: those whose words say enough go
-            // without their signs.
-            let icon = icon.filter(|_| signs || wait || !matches!(which, Focus::Watchlist | Focus::Trailer));
-            let w = Label { icon, key: None, text: &text, size: 30.0 }.width(p);
+            // First those whose words say enough go without their signs,
+            // then those whose signs do without words.
+            let icon = icon.filter(|_| short != 1 || wait || !matches!(which, Focus::Watchlist | Focus::Trailer));
+            let bare =
+                short == 2 && which != focus && matches!(which, Focus::Watching | Focus::Watchlist | Focus::Trailer);
+            let w = if bare { BUTTON_H + 6.0 } else { Label { icon, key: None, text: &text, size: 30.0 }.width(p) };
             row.push((which, text, icon, wait, x, w));
-            x += w + GAP;
+            x += w + gap;
         }
-        if x - GAP <= room {
+        if x - gap <= room {
             break;
         }
     }
-    let last = (x - GAP - room).max(0.0);
+    let last = (x - gap - room).max(0.0);
     let here = row.iter().find(|b| b.0 == focus).map_or((0.0, 0.0), |b| (b.4, b.5));
     let to = (here.0 + here.1 + 160.0 - room).clamp(0.0, last);
     let scroll = p.motion.to(Key("card", page.serial, 2), to, SCROLL);
@@ -459,21 +678,25 @@ fn draw_buttons(p: &mut Painter, page: &ItemPage, y: f32, a: f32, live: bool, vi
         // The details bring more buttons: the ones there make room. While
         // the row itself comes in, they stand in their places at once.
         let place = Key("button", page.serial, which as u64);
+        let width = Key("button-w", page.serial, which as u64);
         if a < 0.9 {
             p.motion.put(place, x, LAYER);
+            p.motion.put(width, w, LAYER);
         }
         let x = p.motion.to(place, x, LAYER);
+        let w = p.motion.to(width, w, LAYER);
         let come = p.motion.from(Key("button-in", page.serial, which as u64), 0.0, 1.0, FADE);
         let x = LEFT + x - scroll;
         let label = Label { icon, key: None, text: &text, size: 30.0 };
+        let whole = label.width(p);
+        let words = if w < whole - 2.0 { ((w - 120.0) / (whole - 120.0)).clamp(0.0, 1.0) } else { 1.0 };
         let kind = match which {
             Focus::Play => Kind::Main,
-            Focus::More => Kind::Bare,
             _ => Kind::Plain,
         };
         let id = look::name_of("card-button", page.serial, which as u64);
         let on = live && focus == which && !open_list;
-        look::button(p, id, [x, y, w, BUTTON_H], &label, kind, on, wait, a * come);
+        look::button_words(p, id, [x, y, w, BUTTON_H], &label, kind, on, wait, a * come, words);
         if live {
             page.hits.borrow_mut().push(([x, y, w, BUTTON_H], Hit::Button(which)));
         }
@@ -546,37 +769,28 @@ fn draw_lists(p: &mut Painter, page: &ItemPage, live: bool, view: (f32, f32)) {
 
 // ---------- The full information ----------
 
-fn draw_details(
-    p: &mut Painter,
-    page: &ItemPage,
-    item: &crate::kinopub::Item,
-    more: f32,
-    live: bool,
-    view: (f32, f32),
-) {
+fn draw_details(p: &mut Painter, page: &ItemPage, more: f32, live: bool, view: (f32, f32)) {
     let Some(d) = page.details.as_ref() else { return };
     let lang = p.lang;
     let base = p.gfx.alpha;
     // The text at the left waits until the title has passed over its place.
     let text_a = ((more - 0.86) / 0.14).clamp(0.0, 1.0);
     let lines = p.lines(REGULAR, 28.0, d.plot.trim(), PLOT_W, 40);
-    let facts = fact_rows(page, lang);
+    let facts = fact_rows(page);
     let right = view.0 - theme::RIGHT;
-    let genres = genre_places(p, page, FACT_X, right);
     // Measured first: the rows below stand under the longer side.
-    let fact_lines: Vec<Vec<String>> = facts
-        .iter()
-        .map(|(name, value)| match *name {
-            "factGenres" => vec![String::new(); genres.last().map_or(1, |g| g.2 + 1)],
-            _ => p.lines(REGULAR, 26.0, value, right - FACT_X, 2),
-        })
-        .collect();
+    let fact_lines: Vec<Vec<String>> =
+        facts.iter().map(|(_, value)| p.lines(REGULAR, 26.0, value, right - FACT_X, 2)).collect();
     let facts_h: f32 = fact_lines.iter().map(|l| FACT_LINE * l.len().max(1) as f32 + 6.0).sum();
     let people_y = PEOPLE_Y.max(TEXT_Y + facts_h.max(40.0 * lines.len() as f32) + 30.0);
     let similar_y = people_y + if page.people().is_empty() { 0.0 } else { PEOPLE_H };
-    // Down at a row the page moves up until it is whole.
+    let similar_h = if page.similar.is_empty() { 0.0 } else { 58.0 + ROW_CARD.height() + 26.0 };
+    let genres_y = similar_y + similar_h;
+    let end = genres_y + if page.genres().is_empty() { 0.0 } else { GENRE_H + 44.0 };
+    // Down at a row the page moves up until it is whole; the genres are seen
+    // under the similar titles.
     let below = match page.focus {
-        Focus::Similar => similar_y + 58.0 + 408.0 + 92.0,
+        Focus::Similar | Focus::Genres => end,
         Focus::Cast => people_y + PEOPLE_H,
         _ => 0.0,
     };
@@ -592,22 +806,19 @@ fn draw_details(
     let mut y = TEXT_Y;
     for ((name, _), lines) in facts.iter().zip(&fact_lines) {
         p.text_box(REGULAR, 26.0, FACT_LINE, FACTS_X, y, tr(lang, name), theme::TEXT_2, FACT_X - FACTS_X - 10.0);
-        if *name == "factGenres" {
-            draw_genres(p, page, &genres, y, live);
-        }
-        for (i, line) in lines.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
+        for (i, line) in lines.iter().enumerate() {
             p.text_box(REGULAR, 26.0, FACT_LINE, FACT_X, y + FACT_LINE * i as f32, line, WHITE, right - FACT_X + 20.0);
         }
         y += FACT_LINE * lines.len().max(1) as f32 + 6.0;
     }
     draw_people(p, page, people_y, live, view);
     draw_similar(p, page, similar_y, more, live, view);
+    draw_genres(p, page, genres_y, live);
     p.gfx.shift_y = base_shift;
-    let _ = item;
 }
 
 /// Country, genres, voices and subtitles; the ones KinoPub knows.
-fn fact_rows(page: &ItemPage, lang: Lang) -> Vec<(&'static str, String)> {
+fn fact_rows(page: &ItemPage) -> Vec<(&'static str, String)> {
     let Some(d) = page.details.as_ref() else { return Vec::new() };
     let mut out = Vec::new();
     let mut add = |name: &'static str, value: String| {
@@ -616,7 +827,7 @@ fn fact_rows(page: &ItemPage, lang: Lang) -> Vec<(&'static str, String)> {
         }
     };
     add("factCountry", d.countries.iter().take(3).cloned().collect::<Vec<_>>().join(", "));
-    add("factGenres", page.genres().iter().map(|g| g.title.clone()).collect::<Vec<_>>().join(", "));
+    add("factGenres", look::listed(page.genres().iter().map(|g| g.title.as_str()), 8));
     if let Some(v) = page.video() {
         // Each kind of voice once, with how many there are of it.
         let mut kinds: Vec<(String, usize)> = Vec::new();
@@ -642,46 +853,25 @@ fn fact_rows(page: &ItemPage, lang: Lang) -> Vec<(&'static str, String)> {
         }
         add("factSubtitles", langs.join(", "));
     }
-    let _ = lang;
     out
 }
 
-/// The genres' names, where each stands and on which line.
-fn genre_places(p: &mut Painter, page: &ItemPage, x: f32, right: f32) -> Vec<(String, f32, usize)> {
-    let (mut at, mut line) = (x, 0);
-    let mut out = Vec::new();
-    for (i, g) in page.genres().iter().enumerate() {
-        let name = if i == 0 { g.title.clone() } else { look::uncapital(&g.title) };
-        let w = p.measure(REGULAR, 26.0, &name);
-        if at > x && at + w > right {
-            (at, line) = (x, line + 1);
-        }
-        out.push((name, at, line));
-        at += w + p.measure(REGULAR, 26.0, ",") + 8.0;
+/// The genres, each of which opens its catalog: the last row of the page.
+fn draw_genres(p: &mut Painter, page: &ItemPage, y: f32, live: bool) {
+    if page.genres().is_empty() {
+        return;
     }
-    out
-}
-
-/// The genres, each of which opens its catalog.
-fn draw_genres(p: &mut Painter, page: &ItemPage, places: &[(String, f32, usize)], y: f32, live: bool) {
-    for (i, (name, x, line)) in places.iter().enumerate() {
-        let (x, y) = (*x, y + FACT_LINE * *line as f32);
-        let w = p.measure(REGULAR, 26.0, name);
+    let text = tr(p.lang, "moreInGenres");
+    let mut x = LEFT + 28.0 + p.text_box(REGULAR, 26.0, GENRE_H, LEFT, y, text, theme::TEXT_2, 500.0);
+    for (i, g) in page.genres().iter().enumerate() {
+        let label = Label { size: 26.0, ..Label::new(&g.title) };
+        let rect = [x, y, label.width(p), GENRE_H];
         let on = live && page.focus == Focus::Genres && page.meta_focus == i;
-        let id = look::name_of("genre", page.serial, i as u64);
-        let rect = [x - 12.0, y - 2.0, w + 24.0, 42.0];
-        let held = look::held(p, id, on).clamp(0.0, 1.0);
-        p.round_rect(rect[0], rect[1], rect[2], rect[3], 10.0, alpha(Color([255, 255, 255, 46]), held));
-        p.text_box(REGULAR, 26.0, FACT_LINE, x, y, name, WHITE, w + 4.0);
-        if on {
-            look::focus_button(p, id, rect, 10.0);
-        }
+        look::button(p, look::name_of("genre", page.serial, i as u64), rect, &label, Kind::Plain, on, false, 1.0);
         if live {
             add_hit(p, page, rect, Hit::Genre(i));
         }
-        if i + 1 < places.len() {
-            p.text_box(REGULAR, 26.0, FACT_LINE, x + w, y, ",", alpha(WHITE, 1.0 - held), 20.0);
-        }
+        x += rect[2] + 16.0;
     }
 }
 

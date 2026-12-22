@@ -443,6 +443,10 @@ impl Text {
     /// Breaks `text` into lines no wider than `max_width`, at spaces where
     /// possible. Not cached: used once per report.
     pub fn wrap(&mut self, style: Style, text: &str, max_width: f32) -> Vec<String> {
+        // A paragraph starts its own line.
+        if text.contains('\n') {
+            return text.split('\n').flat_map(|part| self.wrap(style, part, max_width)).collect();
+        }
         // One pass over the characters: every advance is looked up once.
         let chars = self.advances(style, text);
         let total: f32 = chars.iter().map(|(_, a)| a).sum();
@@ -612,7 +616,8 @@ const NOTHING: char = '\u{200b}';
 /// What is drawn for a character the fonts lack: the one closest to it.
 fn stand_in(ch: char) -> char {
     match ch {
-        '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => ' ',
+        '\t' | '\n' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => ' ',
+        '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}' => NOTHING,
         '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' => NOTHING,
         '\u{fe00}'..='\u{fe0f}' | '\u{feff}' => NOTHING,
         '\u{2010}' | '\u{2011}' | '\u{2043}' => '-',
@@ -763,6 +768,7 @@ mod tests {
             ("6\u{2032} 2\u{2033}", "6' 2\""),
             ("co\u{2011}op", "co-op"),
             ("сло\u{ad}во\u{200e}", "слово"),
+            ("Сите.\r\nРама", "Сите. Рама"),
         ] {
             assert_eq!(t.measure(s, given), t.measure(s, drawn), "{given:?}");
         }
