@@ -3,7 +3,7 @@
 <!-- A first heading "## 0.6.0 — 22 декабря 2026", with the version of Cargo.toml, releases it to everybody:
 see README.md, Releasing. Only what users see, in Russian, against the last version that was out. -->
 
-## Следующая версия
+## 0.6.0 — 22 декабря 2026
 
 Первый выпуск для всех. KPuppy Native — это KPuppy, написанный заново как обычное приложение телевизора, а не страница
 в его браузере. Он ставится рядом с KPuppy и ничего в нём не меняет, вход в KinoPub у него свой.

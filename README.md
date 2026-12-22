@@ -37,6 +37,26 @@ Packages are published via [GitHub Releases](https://github.com/darkpal/KPuppy/r
 <img src=".github/screenshots/screen1.png" alt="Home" width="400"> <img src=".github/screenshots/screen2.png" alt="Title details" width="400">
 <img src=".github/screenshots/screen3.png" alt="Catalog" width="400"> <img src=".github/screenshots/screen4.png" alt="Player" width="400">
 
+## KPuppy Native
+
+The same client written anew as a native TV app (Rust, OpenGL ES) instead of a page in the TV's browser. It is a separate app, KPuppy Native, in the same Homebrew Channel repository: it installs next to KPuppy, changes nothing in it and has its own sign-in.
+
+- The last home screen is there half a second after the start; rows, grids and transitions are drawn at 60 frames a second
+- Voice search with one press of the green button, words shown as you speak
+- History as one feed by days; facts and a frame of the film over the home rows
+- Title details with photos of directors and actors, similar titles
+- Hardware playback; voices, quality, subtitles and episodes as lists over the film, each with a colour button of the remote
+- When it crashes or cannot start a video, it tells the developer where the error was, with the TV's model, the versions and the last lines of its journal: no account, no titles, no searches. Settings → "Report crashes" switches this off
+
+Made for webOS 5 and 6, tested on one TV: an LG OLED GX with webOS 5.4. What is new: [native/CHANGELOG.md](native/CHANGELOG.md) (in Russian); how it is built: [native/README.md](native/README.md).
+
+<img src=".github/screenshots/native-home.jpg" alt="Home of KPuppy Native" width="400"> <img src=".github/screenshots/native-card.jpg" alt="Title card" width="400">
+<img src=".github/screenshots/native-history.jpg" alt="History by days" width="400"> <img src=".github/screenshots/native-player.jpg" alt="Player" width="400">
+
+The films in these pictures are the app's test catalog: old posters in the public domain and drawn frames.
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
+
 ## Requirements
 
 - Node.js 18+
