@@ -761,4 +761,16 @@ mod tests {
         assert_ne!(other, address);
         assert!(fetch(&address, &path(&address)).0.starts_with("HTTP/1.1 404"));
     }
+
+    /// By hand: hands the channel `KPUPPY_CHANNEL` over for a minute, for a
+    /// player on this computer.
+    #[test]
+    #[ignore = "needs a channel's address in KPUPPY_CHANNEL"]
+    fn hands_a_channel_over() {
+        let http = Arc::new(crate::net::Http::new("test".into()));
+        let relay = Relay::new(http.clone());
+        let (found, said) = look(http.as_ref(), &relay, &std::env::var("KPUPPY_CHANNEL").unwrap(), &|| true);
+        println!("{said}\n{found:?}");
+        std::thread::sleep(Duration::from_secs(60));
+    }
 }

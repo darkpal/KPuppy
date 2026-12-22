@@ -24,6 +24,7 @@ pub enum Icon {
     Mic,
     ChevronDown,
     ChevronUp,
+    ChevronLeft,
     ChevronRight,
     Catalog,
     Pause,
@@ -122,6 +123,7 @@ impl Icon {
                     line!("M5.6 11.6a6.4 6.4 0 0 0 12.8 0M12 18v2.8", 2.0),
                 ],
             ),
+            Icon::ChevronLeft => (24.0, &[line!("M15 5l-7 7 7 7", 2.0)]),
             Icon::ChevronRight => (24.0, &[line!("M9 5l7 7-7 7", 2.0)]),
             Icon::Catalog => {
                 (24.0, &[line!("M4 4h6.4v7.2H4zM13.6 4H20v7.2h-6.4zM4 14h6.4v6.2H4zM13.6 14H20v6.2h-6.4z", 2.0)])
@@ -254,7 +256,7 @@ pub fn rasterize(icon: Icon, size: usize) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 24] = [
+    const ALL: [Icon; 25] = [
         Icon::Home,
         Icon::Search,
         Icon::Live,
@@ -270,6 +272,7 @@ mod tests {
         Icon::Mic,
         Icon::ChevronDown,
         Icon::ChevronUp,
+        Icon::ChevronLeft,
         Icon::ChevronRight,
         Icon::Catalog,
         Icon::Pause,

@@ -216,15 +216,14 @@ class PlayerRun(Scenario):
         p = self.player()
         before, position = p.get(field), p.get("position", 0)
         opened = False
-        # The row opens on the current choice: one to the right, or to the
-        # left when that is the last one (a voice remembered from an earlier
-        # run).
-        for step in ("Right", "Left"):
+        # The list opens on the current choice: one down, or up when that is
+        # the last one (a voice remembered from an earlier run).
+        for step in ("Down", "Up"):
             self.press(key, pause=0.5)
             opened = opened or self.player().get("panel") == panel
             self.press(step, pause=0.2)
             self.press("OK", pause=0.5)
-            p = self.wait_player(lambda p: p.get("phase") == "playing" and p.get(field) != before, 15.0 if step == "Left" else 4.0, field)
+            p = self.wait_player(lambda p: p.get("phase") == "playing" and p.get(field) != before, 15.0 if step == "Up" else 4.0, field)
             if p.get(field) != before:
                 break
             if self.player().get("panel") not in (None, "none"):
@@ -262,7 +261,7 @@ class PlayerRun(Scenario):
             print("  {}: no subtitles".format(label))
             return
         self.press("Yellow", pause=0.5)
-        self.press("Right", pause=0.2)
+        self.press("Down", pause=0.2)
         self.press("OK", pause=0.3)
         p = self.wait_player(lambda p: p.get("subtitle") is not None and p.get("cues", 0) > 0, 10.0, "cues")
         self.check(label + ": subtitles on", p.get("subtitle") is not None and p.get("cues", 0) > 0, "{} cues".format(p.get("cues")))

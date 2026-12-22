@@ -1268,7 +1268,7 @@ impl App {
                     // bar: the time there shows.
                     let hit = crate::player_ui::hit_at(x, y).map(|(h, _)| h);
                     if let Some(crate::player_ui::Hit::Item(i)) = hit {
-                        p.hover_item(i);
+                        p.set_cursor(i);
                     }
                     p.bar_hover = (hit == Some(crate::player_ui::Hit::Bar)).then_some(x);
                     p.point_at(hit);
@@ -1373,19 +1373,11 @@ impl App {
                 p.press(b, false, &mut self.store, opener, now)
             }
             Hit::Item(i) => {
-                match p.panel {
-                    Panel::Quality => p.quality_focus = i,
-                    Panel::Audio => {}
-                    Panel::Subtitles => p.subtitle_cursor = i as i32 - 1,
-                    Panel::Episodes => p.episodes_focus.1 = i,
-                    Panel::None => {}
-                }
-                if p.panel == Panel::Audio {
-                    p.audio_focus = i;
-                }
                 // A click chooses the line, as OK on it.
+                p.set_cursor(i);
                 p.press(Button::Ok, false, &mut self.store, opener, now)
             }
+            Hit::List => crate::player::Outcome::None,
             Hit::Resume(i) => {
                 if let Some((at, _)) = p.resume_prompt {
                     p.resume_prompt = Some((at, i));
@@ -1417,6 +1409,11 @@ impl App {
             Screen::Seasons => {
                 if let Some(page) = self.seasons.last_mut() {
                     page.wheel(notches, now);
+                }
+            }
+            Screen::Player => {
+                if let Some(p) = &mut self.player {
+                    p.wheel(notches, now);
                 }
             }
             _ => {}

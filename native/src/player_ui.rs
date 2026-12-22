@@ -1,8 +1,8 @@
 //! Drawing of the player over the video (src/player.rs): the title and the
 //! clock at the top, the bar with the time under its knob and the buttons
-//! at the bottom; the choices of a panel in one row in their place, so that the picture above
-//! stays open; subtitles, the pause and what comes next. The window is
-//! see-through wherever the video should show.
+//! at the bottom; the choices of a panel in a list at the right, the
+//! episodes in a row of frames at the bottom; subtitles, the pause and what
+//! comes next. The window is see-through wherever the video should show.
 
 use std::cell::RefCell;
 
@@ -13,7 +13,7 @@ use crate::i18n::{tr, tr_with};
 use crate::icons::Icon;
 use crate::look::{self, Frame, Kind, Label, alpha};
 use crate::motion::{FADE, FOCUS, Key, LAYER, SCROLL, mix};
-use crate::player::{ErrorAction, Panel, Phase, Player, Primary, Problem};
+use crate::player::{ErrorAction, Lines, Panel, Phase, Player, Primary, Problem, ROWS};
 use crate::text::{BOLD, MEDIUM, REGULAR, even_digits};
 use crate::theme;
 
@@ -26,9 +26,12 @@ const TIME_Y: f32 = 886.0;
 const BUTTONS_Y: f32 = 944.0;
 const PLAY_SIDE: f32 = 84.0;
 const TOOL_H: f32 = 72.0;
-/// A panel's row: its name at the left, then the choices.
-const STRIP_Y: f32 = 882.0;
-const STRIP_H: f32 = 124.0;
+/// A panel's list: its name above, the lines, the space around them.
+const LINE_H: f32 = 58.0;
+const LIST_HEAD: f32 = 84.0;
+const LIST_PAD: f32 = 16.0;
+const LIST_BOTTOM: f32 = 44.0;
+/// The row of episodes: its name at the left, then the frames.
 const STRIP_X: f32 = 330.0;
 const EPISODES_Y: f32 = 840.0;
 const EPISODE_W: f32 = 272.0;
@@ -43,6 +46,8 @@ pub enum Hit {
     Primary(Primary),
     Hint(Panel),
     Item(usize),
+    /// Between the lines of a list.
+    List,
     Resume(usize),
     Next(usize),
     Error(usize),
@@ -134,13 +139,20 @@ pub fn draw(p: &mut Painter, pl: &Player, view: (f32, f32), ready: bool) {
     if top > 0.004 {
         draw_top(p, pl, view, top);
     }
-    let under = low.max(strip).max(rest).max(ask).clamp(0.0, 1.0);
-    let from = if panel && pl.panel == Panel::Episodes { 736.0 } else { 770.0 };
-    let from = p.motion.to(Key("player", 6, 0), from, LAYER);
+    if panel {
+        pl.last_panel.set(pl.panel);
+    }
+    let frames = pl.last_panel.get() == Panel::Episodes && !pl.versions();
+    let list = (strip > 0.004 && !frames).then(|| list(p, pl, pl.last_panel.get(), view));
+    let row = if frames { strip } else { 0.0 };
+    let under = low.max(row).max(rest).max(ask).clamp(0.0, 1.0);
+    let from = p.motion.to(Key("player", 6, 0), if panel && frames { 736.0 } else { 770.0 }, LAYER);
     if under > 0.004 {
         look::shade(p, [0.0, from, view.0, view.1 - from], Color([0, 0, 0, 255]), &SHADE, under);
     }
-    draw_cues(p, pl, view, low.max(strip).max(ask).clamp(0.0, 1.0), from);
+    // While the subtitles are chosen, they stand beside the list.
+    let beside = list.as_ref().filter(|l| l.panel == Panel::Subtitles).map(|l| (l.rect[0], strip.clamp(0.0, 1.0)));
+    draw_cues(p, pl, view, low.max(row).max(ask).clamp(0.0, 1.0), from, beside);
     if pl.buffering && pl.started && !seeking {
         let a = look::appear(p, "buffering", 0);
         look::waiting(p, view.0 / 2.0 + 1.0, view.1 / 2.0 + 2.0, 36.0, Color([0, 0, 0, (110.0 * a) as u8]));
@@ -155,11 +167,10 @@ pub fn draw(p: &mut Painter, pl: &Player, view: (f32, f32), ready: bool) {
     if quiet > 0.004 {
         draw_seek_time(p, pl, view, quiet);
     }
-    if panel {
-        pl.last_panel.set(pl.panel);
-    }
-    if strip > 0.004 {
-        draw_strip(p, pl, view, strip, panel);
+    if let Some(list) = &list {
+        draw_list(p, pl, list, strip, panel);
+    } else if row > 0.004 {
+        draw_episodes_row(p, pl, view, row, panel);
     }
     if rest > 0.004 {
         draw_rest(p, pl, view, rest);
@@ -335,17 +346,7 @@ fn tool_text(pl: &Player, panel: Panel, lang: crate::i18n::Lang) -> String {
         Panel::Subtitles => pl.shown_subtitle().and_then(|i| pb.subtitles.get(i)).map(details::subtitle_name),
         _ => None,
     };
-    text.unwrap_or_else(|| {
-        let versions = pl.list.len() == 1 && pl.list[0].number == 0;
-        let key = match panel {
-            Panel::Quality => "qualityShort",
-            Panel::Audio => "audio",
-            Panel::Subtitles => "subtitles",
-            _ if versions => "videoVersions",
-            _ => "episodes",
-        };
-        tr(lang, key).to_owned()
-    })
+    text.unwrap_or_else(|| panel_name(pl, panel, lang).to_owned())
 }
 
 /// A voice's kind with its studio, and its language with the sound.
@@ -458,7 +459,9 @@ fn draw_seek_time(p: &mut Painter, pl: &Player, view: (f32, f32), v: f32) {
     p.gfx.zoom(None);
 }
 
-fn draw_cues(p: &mut Painter, pl: &Player, view: (f32, f32), raised: f32, from: f32) {
+/// `beside`: the left edge of a list they make room for, and how far it is
+/// in.
+fn draw_cues(p: &mut Painter, pl: &Player, view: (f32, f32), raised: f32, from: f32, beside: Option<(f32, f32)>) {
     let lines = crate::player::cue_lines(pl, p.now);
     if lines.is_empty() {
         return;
@@ -467,7 +470,8 @@ fn draw_cues(p: &mut Painter, pl: &Player, view: (f32, f32), raised: f32, from: 
     let line_h = (size * 1.3f32).round();
     // Above whatever stands at the bottom.
     let bottom = mix(view.1 - 64.0, from + 62.0, raised);
-    let max_w = view.0 * 0.8;
+    let (room, list) = beside.unwrap_or((view.0, 0.0));
+    let max_w = if room < view.0 { room - 2.0 * LEFT } else { view.0 * 0.8 };
     let mut wrapped: Vec<String> = Vec::new();
     for l in &lines {
         wrapped.extend(p.lines(MEDIUM, size, l, max_w, 3));
@@ -475,7 +479,7 @@ fn draw_cues(p: &mut Painter, pl: &Player, view: (f32, f32), raised: f32, from: 
     let mut y = bottom - wrapped.len() as f32 * line_h;
     for line in &wrapped {
         let w = p.measure(MEDIUM, size, line);
-        let x = (view.0 - w) / 2.0;
+        let x = (mix(view.0, room, list) - w) / 2.0;
         if pl.subtitle_background {
             p.round_rect(x - 16.0, y, w + 32.0, line_h, 8.0, Color([0, 0, 0, 166]));
         } else {
@@ -491,38 +495,179 @@ fn draw_cues(p: &mut Painter, pl: &Player, view: (f32, f32), raised: f32, from: 
     }
 }
 
-// ---------- A panel's row ----------
+// ---------- A panel's list ----------
 
-/// One choice of a row.
+/// One line of a list.
 struct Choice {
     title: String,
+    /// More about it, at the right; the value of one that turns.
     under: String,
     current: bool,
-    /// Up and down change its value (the subtitles' size and ground).
+    /// Left and right change its value (the subtitles' size and ground).
     turns: bool,
-    width: f32,
 }
 
-fn draw_strip(p: &mut Painter, pl: &Player, view: (f32, f32), v: f32, live: bool) {
-    let panel = pl.last_panel.get();
-    let a = v.clamp(0.0, 1.0);
-    let lang = p.lang;
-    let versions = pl.list.len() == 1 && pl.list[0].number == 0;
-    let episodes = panel == Panel::Episodes && !versions;
-    let (y, h) = if episodes { (EPISODES_Y, EPISODE_H) } else { (STRIP_Y, STRIP_H) };
-    let down = 40.0 * (1.0 - v);
-    // The name, the season, and the key that closes the row.
-    let title = match panel {
+/// A panel's lines and where they stand.
+struct List {
+    panel: Panel,
+    choices: Vec<Choice>,
+    shape: Lines,
+    /// Rows in sight at a time.
+    seen: usize,
+    column: f32,
+    rect: [f32; 4],
+}
+
+/// Room for the sign of the choice in use, at the left of every line.
+const SIGN: f32 = 58.0;
+
+fn list(p: &mut Painter, pl: &Player, panel: Panel, view: (f32, f32)) -> List {
+    let choices = choices(p, pl, panel);
+    let (lines, turns) = pl.lines(panel);
+    let shape = Lines::of(lines);
+    let seen = shape.rows.min(ROWS - turns);
+    let line = |p: &mut Painter, c: &Choice| {
+        let under = p.measure(REGULAR, 25.0, &c.under);
+        let more = if c.turns { 30.0 + 96.0 } else { 36.0 };
+        SIGN + p.measure(MEDIUM, 29.0, &c.title) + if under > 0.0 { under + more } else { 0.0 } + 22.0
+    };
+    let widest = choices.iter().map(|c| line(p, c)).fold(0.0, f32::max);
+    let column = widest.clamp(460.0, if shape.columns() > 1 { 720.0 } else { 900.0 }).ceil();
+    let w = column * shape.columns() as f32 + LIST_PAD * (shape.columns() + 1) as f32;
+    let below = if turns > 0 { turns as f32 * LINE_H + 25.0 } else { 0.0 };
+    let h = LIST_HEAD + seen as f32 * LINE_H + below + LIST_PAD - 4.0;
+    List { panel, choices, shape, seen, column, rect: [view.0 - LEFT - w, view.1 - LIST_BOTTOM - h, w, h] }
+}
+
+/// The panel's name in the app's words.
+fn panel_name(pl: &Player, panel: Panel, lang: crate::i18n::Lang) -> &'static str {
+    match panel {
         Panel::Quality => tr(lang, "qualityShort"),
         Panel::Audio => tr(lang, "audio"),
         Panel::Subtitles => tr(lang, "subtitles"),
-        _ if versions => tr(lang, "videoVersions"),
+        _ if pl.versions() => tr(lang, "videoVersions"),
         _ => tr(lang, "episodes"),
-    };
-    let season = (episodes && pl.list.len() > 1).then(|| pl.list.get(pl.episodes_focus.0)).flatten();
+    }
+}
+
+/// A list comes up from the buttons' corner; `v` of the way in.
+fn draw_list(p: &mut Painter, pl: &Player, l: &List, v: f32, live: bool) {
+    let a = v.clamp(0.0, 1.0);
+    let base = p.gfx.alpha;
+    p.gfx.alpha = base * a;
+    let [x, y, w, h] = [l.rect[0], l.rect[1] + 48.0 * (1.0 - v), l.rect[2], l.rect[3]];
+    p.round_rect(x - 1.0, y - 1.0, w + 2.0, h + 2.0, 21.0, Color([255, 255, 255, 30]));
+    p.round_rect(x, y, w, h, 20.0, theme::SURFACE);
+    if live {
+        hit([x, y, w, h], Hit::List);
+    }
+    let focus = pl.cursor(l.panel);
+    let count = l.shape.count;
+    // Its key, its name, and which of how many.
+    let inner = x + LIST_PAD + 16.0;
+    look::key(p, inner, y + LIST_HEAD / 2.0, dots(l.panel), 1.0);
+    let title = panel_name(pl, l.panel, p.lang);
+    p.text_box(REGULAR, 36.0, LIST_HEAD, inner + look::KEY_W + 18.0, y, title, WHITE, w - 260.0);
+    if count > 8 && focus < count {
+        let place = [("n", &*(focus + 1).to_string()), ("total", &*count.to_string())];
+        let text = even_digits(&tr_with(p.lang, "positionOf", &place));
+        let tw = p.measure(REGULAR, 27.0, &text);
+        p.text_box(REGULAR, 27.0, LIST_HEAD, x + w - LIST_PAD - 20.0 - tw, y, &text, theme::TEXT_2, tw + 4.0);
+    }
+    if live {
+        hit([x, y, w, LIST_HEAD], Hit::Hint(l.panel));
+    }
+    // The rows glide when the focus leaves those in sight.
+    let row = l.shape.place(focus.min(count.saturating_sub(1))).0;
+    let last = l.shape.rows - l.seen;
+    let edge = usize::from(l.seen > 4);
+    let first = pl.first_row.get().min(row.saturating_sub(edge)).max((row + 1 + edge).saturating_sub(l.seen)).min(last);
+    pl.first_row.set(first);
+    let scroll = p.motion.from(Key("list", dots(l.panel) as u64, 0), first as f32, first as f32, SCROLL);
+    let top = y + LIST_HEAD;
+    if last > 0 {
+        p.clip(x, top - 8.0, w, l.seen as f32 * LINE_H + 12.0);
+    }
+    let mut frame = None;
+    for (i, c) in l.choices.iter().enumerate().take(count) {
+        let (row, column) = l.shape.place(i);
+        let ly = top + (row as f32 - scroll) * LINE_H;
+        if ly < top - LINE_H || ly > top + l.seen as f32 * LINE_H {
+            continue;
+        }
+        let rect = [x + LIST_PAD + column as f32 * (l.column + LIST_PAD), ly, l.column, LINE_H - 4.0];
+        let on = live && i == focus;
+        frame = frame.or(draw_line(p, c, look::name_of("choice", dots(l.panel) as u64, i as u64), rect, on));
+        if live && row >= first && row < first + l.seen {
+            hit(rect, Hit::Item(i));
+        }
+    }
+    if last > 0 {
+        p.unclip();
+    }
+    // What turns stands below, across the whole list.
+    let below = top + l.seen as f32 * LINE_H + 23.0;
+    for (n, c) in l.choices.iter().skip(count).enumerate() {
+        if n == 0 {
+            p.rect(x + LIST_PAD + 16.0, below - 14.0, w - 2.0 * (LIST_PAD + 16.0), 2.0, Color([255, 255, 255, 30]));
+        }
+        let i = count + n;
+        let rect = [x + LIST_PAD, below + n as f32 * LINE_H, w - 2.0 * LIST_PAD, LINE_H - 4.0];
+        let on = live && i == focus;
+        frame = frame.or(draw_line(p, c, look::name_of("choice", dots(l.panel) as u64, i as u64), rect, on));
+        if live {
+            hit(rect, Hit::Item(i));
+        }
+    }
+    if let Some((id, rect)) = frame {
+        look::focus_button(p, id, rect, theme::BUTTON_RADIUS);
+    }
+    p.gfx.alpha = base;
+}
+
+/// A line of a list; gives its box if it has the focus.
+fn draw_line(p: &mut Painter, c: &Choice, id: u64, rect: [f32; 4], focused: bool) -> Option<(u64, [f32; 4])> {
+    let held = look::held(p, id, focused).clamp(0.0, 1.0);
+    let press = if focused { p.pressed * 2.0 } else { 0.0 };
+    let [x, y, w, h] = rect;
+    let body = [x + press, y + press, w - 2.0 * press, h - 2.0 * press];
+    if held > 0.004 {
+        p.round_rect(body[0], body[1], body[2], body[3], theme::BUTTON_RADIUS, alpha(theme::RAISED_HI, held));
+    }
+    if c.current {
+        p.icon(Icon::Check, x + 14.0, y + (h - 32.0) / 2.0, 32.0, theme::POSITIVE);
+    }
+    let soft = look::blend(theme::TEXT_2, WHITE, held);
+    let mut right = x + w - 22.0;
+    if c.turns {
+        // The value between the arrows that change it.
+        p.icon(Icon::ChevronRight, right - 22.0, y + (h - 26.0) / 2.0, 26.0, soft);
+        right -= 22.0 + 10.0;
+        let tw = p.measure(MEDIUM, 27.0, &c.under);
+        p.text_box(MEDIUM, 27.0, h, right - tw, y, &c.under, WHITE, tw + 4.0);
+        right -= tw + 10.0 + 24.0;
+        p.icon(Icon::ChevronLeft, right, y + (h - 26.0) / 2.0, 26.0, soft);
+        right -= 20.0;
+    } else if !c.under.is_empty() {
+        let tw = p.measure(REGULAR, 25.0, &c.under).min(w * 0.45);
+        p.text_box(REGULAR, 25.0, h, right - tw, y, &c.under, soft, tw + 4.0);
+        right -= tw + 24.0;
+    }
+    p.text_box(MEDIUM, 29.0, h, x + SIGN, y, &c.title, WHITE, right - x - SIGN);
+    focused.then_some((id, body))
+}
+
+/// The row of episodes: its name, the season, and the key that closes it at
+/// the left; the frames.
+fn draw_episodes_row(p: &mut Painter, pl: &Player, view: (f32, f32), v: f32, live: bool) {
+    let a = v.clamp(0.0, 1.0);
+    let lang = p.lang;
+    let (y, h) = (EPISODES_Y, EPISODE_H);
+    let down = 40.0 * (1.0 - v);
+    let season = (pl.list.len() > 1).then(|| pl.list.get(pl.episodes_focus.0)).flatten();
     let block = 42.0 + 12.0 + 30.0 + if season.is_some() { 46.0 } else { 0.0 };
     let mut ty = y + (h - block) / 2.0 + down;
-    look::text_over(p, MEDIUM, 34.0, 42.0, LEFT, ty, title, alpha(WHITE, a), STRIP_X - LEFT - 10.0);
+    look::text_over(p, MEDIUM, 34.0, 42.0, LEFT, ty, tr(lang, "episodes"), alpha(WHITE, a), STRIP_X - LEFT - 10.0);
     ty += 52.0;
     if let Some(s) = season {
         let text = crate::i18n::season_name(s.number, lang);
@@ -532,145 +677,66 @@ fn draw_strip(p: &mut Painter, pl: &Player, view: (f32, f32), v: f32, live: bool
         p.icon(Icon::ChevronDown, LEFT + w + 8.0, ty + 17.0, 22.0, c);
         ty += 46.0;
     }
-    look::key(p, LEFT, ty + 15.0, dots(panel), a);
+    look::key(p, LEFT, ty + 15.0, dots(Panel::Episodes), a);
     p.text_box(REGULAR, 24.0, 30.0, LEFT + 52.0, ty, tr(lang, "closes"), alpha(theme::TEXT_2, a), 160.0);
     if live {
-        hit([LEFT - 20.0, y, STRIP_X - LEFT, h], Hit::Hint(panel));
+        hit([LEFT - 20.0, y, STRIP_X - LEFT, h], Hit::Hint(Panel::Episodes));
     }
-    if episodes {
-        draw_episodes(p, pl, view, a, down, live);
-        return;
-    }
-    let (choices, focus) = choices(p, pl, panel);
-    // The row moves so that the choice in focus and its neighbour show.
-    let mut x = 0.0;
-    let mut places = Vec::new();
-    for (i, c) in choices.iter().enumerate() {
-        if c.turns && i > 0 && !choices[i - 1].turns {
-            x += 24.0;
-        }
-        places.push(x);
-        x += c.width + 20.0;
-    }
-    let room = view.0 - STRIP_X - LEFT;
-    let last = (x - 20.0 - room).max(0.0);
-    let here = places.get(focus).copied().unwrap_or(0.0);
-    let to = (here + choices.get(focus).map_or(0.0, |c| c.width) * 1.6 - room).clamp(0.0, last).min(here);
-    let scroll = p.motion.to(Key("strip", dots(panel) as u64, 0), to, SCROLL);
-    for (i, c) in choices.iter().enumerate() {
-        // One after another, from the left.
-        let come = p.motion.from(Key("opt", dots(panel) as u64, i as u64), 0.0, 1.0, LAYER);
-        let k = (come * (1.0 + 0.22 * i.min(6) as f32) - 0.22 * i.min(6) as f32).clamp(0.0, 1.1);
-        let cx = STRIP_X + places[i] - scroll;
-        let edge = ((cx + 60.0 - 250.0) / 90.0).clamp(0.0, 1.0);
-        let shown = a * k.min(1.0) * edge;
-        if cx > view.0 || shown <= 0.0 {
-            continue;
-        }
-        if c.turns && i > 0 && !choices[i - 1].turns {
-            p.rect(cx - 23.0, y + 20.0 + down, 2.0, h - 40.0, Color([255, 255, 255, (51.0 * shown) as u8]));
-        }
-        let rect = [cx, y + down + 50.0 * (1.0 - k), c.width, h];
-        draw_choice(p, c, look::name_of("choice", dots(panel) as u64, i as u64), rect, live && i == focus, shown);
-        if live {
-            hit(rect, Hit::Item(i));
-        }
-    }
+    draw_episodes(p, pl, view, a, down, live);
 }
 
-fn draw_choice(p: &mut Painter, c: &Choice, id: u64, rect: [f32; 4], focused: bool, a: f32) {
-    let held = look::held(p, id, focused).clamp(0.0, 1.0);
-    let press = if focused { p.pressed * 3.0 } else { 0.0 };
-    let [x, y, w, h] = rect;
-    let body = [x + press, y + press, w - 2.0 * press, h - 2.0 * press];
-    let fill = look::blend(Color([255, 255, 255, 33]), theme::RAISED_HI, held);
-    let s = p.s;
-    let r = theme::BUTTON_RADIUS;
-    p.gfx.round_rect(body[0] * s, body[1] * s, body[2] * s, body[3] * s, r * s, alpha(fill, a));
-    let white = alpha(WHITE, a);
-    let soft = alpha(Color::rgb(0xd2d2d9), a);
-    if c.turns {
-        // Its name above, the value below, between the arrows.
-        let cx = x + w / 2.0;
-        p.text_centred(REGULAR, 26.0, 34.0, cx, y + 23.0, &c.title, soft);
-        p.text_centred(MEDIUM, 32.0, 40.0, cx, y + 61.0, &c.under, white);
-        let c = alpha(theme::TEXT_2, a * mix(0.5, 1.0, held));
-        p.icon(Icon::ChevronUp, x + w - 48.0, y + 34.0, 26.0, c);
-        p.icon(Icon::ChevronDown, x + w - 48.0, y + 64.0, 26.0, c);
-    } else {
-        let room = w - 52.0 - if c.current { 46.0 } else { 0.0 };
-        let two = !c.under.is_empty();
-        let ty = y + if two { 24.0 } else { (h - 40.0) / 2.0 };
-        p.text_box(MEDIUM, 30.0, 40.0, x + 26.0, ty, &c.title, white, room);
-        if two {
-            p.text_box(REGULAR, 26.0, 34.0, x + 26.0, ty + 42.0, &c.under, soft, room);
-        }
-        if c.current {
-            p.icon(Icon::Check, x + w - 60.0, y + (h - 34.0) / 2.0, 34.0, alpha(theme::POSITIVE, a));
-        }
-    }
-    if focused {
-        look::focus_button(p, id, body, r);
-    }
-}
-
-/// What a panel offers and which of it has the focus.
-fn choices(p: &mut Painter, pl: &Player, panel: Panel) -> (Vec<Choice>, usize) {
+/// What a panel offers.
+fn choices(p: &Painter, pl: &Player, panel: Panel) -> Vec<Choice> {
     let lang = p.lang;
     let pb = &pl.playback;
-    let mut out: Vec<Choice> = Vec::new();
-    let mut add = |title: String, under: String, current: bool, turns: bool| {
-        out.push(Choice { title, under, current, turns, width: 0.0 });
-    };
-    let focus = match panel {
+    let line = |title: String, under: String, current: bool| Choice { title, under, current, turns: false };
+    match panel {
         Panel::Quality => {
-            for q in &pb.qualities {
+            let of = |q: &&str| {
                 let (name, under) = look::stream_quality(q, lang);
-                add(name, under, Some(*q) == pb.quality.as_deref(), false);
-            }
-            pl.quality_focus
+                line(name, under, Some(*q) == pb.quality.as_deref())
+            };
+            pb.qualities.iter().map(of).collect()
         }
         Panel::Audio => {
-            for (i, a) in pb.audios.iter().enumerate() {
+            let of = |(i, a)| {
                 let (name, under) = voice_name(a, lang);
-                add(name, under, i == pl.shown_audio(), false);
-            }
-            pl.audio_focus
+                line(name, under, i == pl.shown_audio())
+            };
+            pb.audios.iter().enumerate().map(of).collect()
         }
         Panel::Subtitles => {
-            add(tr(lang, "subtitlesOff").to_owned(), String::new(), pl.shown_subtitle().is_none(), false);
-            for (i, s) in pb.subtitles.iter().enumerate() {
+            let mut out = vec![line(tr(lang, "subtitlesOff").to_owned(), String::new(), pl.shown_subtitle().is_none())];
+            out.extend(pb.subtitles.iter().enumerate().map(|(i, s)| {
                 let current = pl.shown_subtitle() == Some(i);
                 let under = if current && pl.cues_loading { tr(lang, "loading").to_owned() } else { String::new() };
-                add(details::subtitle_name(s), under, current, false);
-            }
+                line(details::subtitle_name(s), under, current)
+            }));
+            let turn = |name: &'static str, value: &'static str| Choice {
+                title: tr(lang, name).to_owned(),
+                under: tr(lang, value).to_owned(),
+                current: false,
+                turns: true,
+            };
             let sizes = ["subtitleSmall", "subtitleMedium", "subtitleLarge"];
-            add(tr(lang, "subtitleSize").to_owned(), tr(lang, sizes[pl.subtitle_size.min(2)]).to_owned(), false, true);
-            let ground = tr(lang, if pl.subtitle_background { "on" } else { "off" });
-            add(tr(lang, "subtitleBackground").to_owned(), ground.to_owned(), false, true);
-            (pl.subtitle_cursor + 1).max(0) as usize
+            out.push(turn("subtitleSize", sizes[pl.subtitle_size.min(2)]));
+            out.push(turn("subtitleBackground", if pl.subtitle_background { "on" } else { "off" }));
+            out
         }
         _ => {
             let current = (pb.season.unwrap_or(0), pb.video);
-            for s in &pl.list {
-                for e in &s.entries {
-                    let name = match e.title.trim() {
-                        "" => format!("{} {}", tr(lang, "videoVersion"), e.number),
-                        t => t.to_owned(),
-                    };
-                    let long = if e.duration > 0 { look::duration(e.duration / 60, lang) } else { String::new() };
-                    add(name, long, (s.number, e.number) == current, false);
-                }
-            }
-            pl.episodes_focus.1
+            let Some(s) = pl.list.get(pl.episodes_focus.0) else { return Vec::new() };
+            let of = |e: &crate::player::ListEntry| {
+                let name = match e.title.trim() {
+                    "" => format!("{} {}", tr(lang, "videoVersion"), e.number),
+                    t => t.to_owned(),
+                };
+                let long = if e.duration > 0 { look::duration(e.duration / 60, lang) } else { String::new() };
+                line(name, long, (s.number, e.number) == current)
+            };
+            s.entries.iter().map(of).collect()
         }
-    };
-    for c in &mut out {
-        let tw = p.measure(MEDIUM, 30.0, &c.title).max(p.measure(REGULAR, 26.0, &c.under));
-        c.width =
-            if c.turns { 290.0 } else { (tw + 52.0 + if c.current { 50.0 } else { 0.0 }).clamp(200.0, 460.0).ceil() };
     }
-    (out, focus)
 }
 
 /// The season's episodes: a frame each, its number and name under it.

@@ -225,6 +225,49 @@ pub enum Panel {
     Episodes,
 }
 
+/// How the lines of a panel stand: one under another, and in two columns
+/// when there are many, so that all of them are seen at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lines {
+    pub count: usize,
+    pub rows: usize,
+}
+
+/// So many rows fit on the screen.
+pub const ROWS: usize = 14;
+const ONE_COLUMN: usize = 10;
+
+impl Lines {
+    pub fn of(count: usize) -> Lines {
+        Lines { count, rows: if count > ONE_COLUMN { count.div_ceil(2) } else { count } }
+    }
+
+    pub fn columns(self) -> usize {
+        if self.rows < self.count { 2 } else { 1 }
+    }
+
+    /// Row and column of a line.
+    pub fn place(self, i: usize) -> (usize, usize) {
+        if i < self.rows { (i, 0) } else { (i - self.rows, 1) }
+    }
+
+    /// Where a key leads from the line `at`: up and down through all of
+    /// them, left and right to the other column. `all`: with the lines that
+    /// stand below the columns.
+    fn step(self, at: usize, b: Button, all: usize) -> usize {
+        let last = all.saturating_sub(1);
+        match b {
+            Button::Up => at.saturating_sub(1),
+            Button::Down => (at + 1).min(last),
+            Button::ChannelUp => at.saturating_sub(self.rows.min(ROWS)),
+            Button::ChannelDown => (at + self.rows.min(ROWS)).min(last),
+            Button::Left if at >= self.rows && at < self.count => at - self.rows,
+            Button::Right if at < self.rows && self.columns() == 2 => (at + self.rows).min(self.count - 1),
+            _ => at,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Primary {
     Previous,
@@ -442,10 +485,11 @@ pub struct Player {
     pub hover: Option<crate::player_ui::Hit>,
     /// A seek just done: from, to, when (its time stays up a moment).
     pub seek_note: Option<(f64, f64, f64)>,
-    /// A key that led nowhere, for the frame's nudge; and the panel shown
-    /// last, while it goes out.
+    /// A key that led nowhere, for the frame's nudge; the panel shown last,
+    /// while it goes out; and the first row of a list in sight.
     pub stuck: std::cell::Cell<(f32, f32)>,
     pub last_panel: std::cell::Cell<Panel>,
+    pub first_row: std::cell::Cell<usize>,
     pub cues: Vec<Cue>,
     pub cues_for: Option<String>,
     pub cues_loading: bool,
@@ -530,6 +574,7 @@ impl Player {
             seek_note: None,
             stuck: std::cell::Cell::default(),
             last_panel: std::cell::Cell::new(Panel::None),
+            first_row: std::cell::Cell::default(),
             cues: Vec::new(),
             cues_for: None,
             cues_loading: false,
@@ -1445,6 +1490,9 @@ impl Player {
             }
             _ => {}
         }
+        // The current choice comes in the middle.
+        let row = Lines::of(self.lines(panel).0).place(self.cursor(panel)).0;
+        self.first_row.set(row.saturating_sub(ROWS / 2));
     }
 
     /// A key went up: a held seek jumps (proposal 6).
@@ -1510,6 +1558,8 @@ impl Player {
                 }
                 return Outcome::None;
             }
+            // In a list they leaf through it, as everywhere.
+            Button::ChannelUp | Button::ChannelDown if self.panel != Panel::None && !self.episodes_row() => {}
             Button::ChannelUp => {
                 return match self.next {
                     Some((s, e)) => self.go_to(Some(s), e, store, now),
@@ -1692,15 +1742,11 @@ impl Player {
         a
     }
 
-    /// A panel is one row at the bottom: left and right go along it, OK
-    /// chooses, up, Back or its own key close it; another colour key opens
-    /// that key's panel.
+    /// A panel is a list (the owner, 22 Dec 2026: a row of voices was hard
+    /// to look through), the episodes a row of frames. OK chooses, Back or
+    /// the panel's own key closes it; another colour key opens that key's
+    /// panel.
     fn press_panel(&mut self, b: Button, store: &mut Store, open: &Opener, now: f64) -> Outcome {
-        let step = |at: usize, count: usize| match b {
-            Button::Left => at.saturating_sub(1),
-            Button::Right => (at + 1).min(count.saturating_sub(1)),
-            _ => at,
-        };
         let own = match self.panel {
             Panel::Quality => Button::Red,
             Panel::Audio => Button::Green,
@@ -1730,57 +1776,10 @@ impl Player {
             }
             _ => {}
         }
-        let before = (self.quality_focus, self.audio_focus, self.subtitle_cursor, self.episodes_focus);
-        match self.panel {
-            Panel::Quality => match b {
-                Button::Up => self.panel = Panel::None,
-                Button::Ok => {
-                    if let Some(q) = self.playback.qualities.get(self.quality_focus).copied() {
-                        self.select_quality(q, open, store, now);
-                    }
-                }
-                _ => self.quality_focus = step(self.quality_focus, self.playback.qualities.len()),
-            },
-            Panel::Audio => match b {
-                Button::Up => self.panel = Panel::None,
-                // The cursor moves; OK chooses, and only then the voice
-                // changes (the owner, 21 Dec 2026).
-                Button::Ok => {
-                    let i = self.audio_focus;
-                    self.panel = Panel::None;
-                    if i != self.playback.audio {
-                        self.apply_audio(i, store, open, now);
-                    }
-                }
-                _ => self.audio_focus = step(self.audio_focus, self.playback.audios.len()),
-            },
-            Panel::Subtitles => {
-                // Off, the tracks, the size, the background.
-                let n = self.playback.subtitles.len() as i32;
-                let cursor = self.subtitle_cursor;
-                match b {
-                    Button::Up | Button::Down | Button::Ok if cursor >= n => {
-                        if cursor == n {
-                            let size = self.subtitle_size as i32 + if b == Button::Down { -1 } else { 1 };
-                            self.subtitle_size = size.rem_euclid(crate::store::SUBTITLE_SIZES as i32) as usize;
-                        } else {
-                            self.subtitle_background = !self.subtitle_background;
-                        }
-                        store.set_subtitle_style(self.subtitle_size, self.subtitle_background);
-                        return Outcome::None;
-                    }
-                    Button::Up => self.panel = Panel::None,
-                    Button::Ok => {
-                        let index = (cursor >= 0).then_some(cursor as usize);
-                        self.panel = Panel::None;
-                        if index != self.playback.subtitle {
-                            self.apply_subtitle(index, store);
-                        }
-                    }
-                    _ => self.subtitle_cursor = step((cursor + 1) as usize, n as usize + 3) as i32 - 1,
-                }
-            }
-            Panel::Episodes => {
+        let before = self.episodes_focus;
+        let stuck = match self.panel {
+            Panel::None => return Outcome::None,
+            Panel::Episodes if self.episodes_row() => {
                 // Along the season and on into the next one; up and down
                 // change the season.
                 let (s, e) = self.episodes_focus;
@@ -1793,24 +1792,28 @@ impl Player {
                     Button::Up if s > 0 => self.episodes_focus = (s - 1, 0),
                     Button::Up if self.list.len() < 2 => self.panel = Panel::None,
                     Button::Down if s + 1 < self.list.len() => self.episodes_focus = (s + 1, 0),
-                    Button::Ok => {
-                        let Some(season) = self.list.get(s) else { return Outcome::None };
-                        let Some(entry) = season.entries.get(e) else { return Outcome::None };
-                        let target_season = (season.number > 0).then_some(season.number);
-                        let current = (self.playback.season, self.playback.video);
-                        if (target_season, entry.number) == current {
-                            self.panel = Panel::None;
-                            return Outcome::None;
-                        }
-                        return self.go_to(target_season, entry.number, store, now);
-                    }
+                    Button::Ok => return self.choose(store, open, now),
                     _ => {}
                 }
+                self.episodes_focus == before
             }
-            Panel::None => {}
-        }
-        let after = (self.quality_focus, self.audio_focus, self.subtitle_cursor, self.episodes_focus);
-        if after == before && self.panel != Panel::None {
+            _ => {
+                let at = self.cursor(self.panel);
+                let (lines, turns) = self.lines(self.panel);
+                match b {
+                    Button::Ok => return self.choose(store, open, now),
+                    Button::Left | Button::Right if at >= lines => {
+                        self.turn(at - lines, b == Button::Right, store);
+                        false
+                    }
+                    _ => {
+                        self.set_cursor(Lines::of(lines).step(at, b, lines + turns));
+                        self.cursor(self.panel) == at
+                    }
+                }
+            }
+        };
+        if stuck && self.panel != Panel::None {
             self.stuck.set(match b {
                 Button::Left => (-1.0, 0.0),
                 Button::Right => (1.0, 0.0),
@@ -1820,6 +1823,108 @@ impl Player {
             });
         }
         Outcome::None
+    }
+
+    fn episodes_row(&self) -> bool {
+        self.panel == Panel::Episodes && !self.versions()
+    }
+
+    /// A film's versions are listed like the voices; the episodes of a
+    /// series stand in a row of frames.
+    pub fn versions(&self) -> bool {
+        self.list.len() == 1 && self.list[0].number == 0
+    }
+
+    /// How many lines a panel's list has, and how many below them turn
+    /// their value (the subtitles' size and ground).
+    pub fn lines(&self, panel: Panel) -> (usize, usize) {
+        match panel {
+            Panel::Quality => (self.playback.qualities.len(), 0),
+            Panel::Audio => (self.playback.audios.len(), 0),
+            // Off, then the tracks.
+            Panel::Subtitles => (self.playback.subtitles.len() + 1, 2),
+            Panel::Episodes => (self.list.get(self.episodes_focus.0).map_or(0, |l| l.entries.len()), 0),
+            Panel::None => (0, 0),
+        }
+    }
+
+    /// The line of a panel that has the cursor.
+    pub fn cursor(&self, panel: Panel) -> usize {
+        match panel {
+            Panel::Quality => self.quality_focus,
+            Panel::Audio => self.audio_focus,
+            Panel::Subtitles => (self.subtitle_cursor + 1).max(0) as usize,
+            Panel::Episodes => self.episodes_focus.1,
+            Panel::None => 0,
+        }
+    }
+
+    /// The cursor goes to a line of the open panel; nothing is chosen until
+    /// OK or a click.
+    pub fn set_cursor(&mut self, i: usize) {
+        let (lines, turns) = self.lines(self.panel);
+        let i = i.min((lines + turns).saturating_sub(1));
+        match self.panel {
+            Panel::Quality => self.quality_focus = i,
+            Panel::Audio => self.audio_focus = i,
+            Panel::Subtitles => self.subtitle_cursor = i as i32 - 1,
+            Panel::Episodes => self.episodes_focus.1 = i,
+            Panel::None => {}
+        }
+    }
+
+    /// OK on the line with the cursor: the panel closes, and only then the
+    /// choice is made (the owner, 21 Dec 2026).
+    fn choose(&mut self, store: &mut Store, open: &Opener, now: f64) -> Outcome {
+        let i = self.cursor(self.panel);
+        match self.panel {
+            Panel::Quality => {
+                if let Some(q) = self.playback.qualities.get(i).copied() {
+                    self.select_quality(q, open, store, now);
+                }
+            }
+            Panel::Audio => {
+                self.panel = Panel::None;
+                if i != self.playback.audio {
+                    self.apply_audio(i, store, open, now);
+                }
+            }
+            Panel::Subtitles => {
+                let lines = self.lines(Panel::Subtitles).0;
+                if i >= lines {
+                    self.turn(i - lines, true, store);
+                    return Outcome::None;
+                }
+                self.panel = Panel::None;
+                let index = i.checked_sub(1);
+                if index != self.playback.subtitle {
+                    self.apply_subtitle(index, store);
+                }
+            }
+            Panel::Episodes => {
+                let Some(season) = self.list.get(self.episodes_focus.0) else { return Outcome::None };
+                let Some(entry) = season.entries.get(i) else { return Outcome::None };
+                let target_season = (season.number > 0).then_some(season.number);
+                if (target_season, entry.number) == (self.playback.season, self.playback.video) {
+                    self.panel = Panel::None;
+                    return Outcome::None;
+                }
+                return self.go_to(target_season, entry.number, store, now);
+            }
+            Panel::None => {}
+        }
+        Outcome::None
+    }
+
+    /// The next or the previous value of the subtitles' size (0) or ground.
+    fn turn(&mut self, which: usize, forward: bool, store: &mut Store) {
+        if which == 0 {
+            let size = self.subtitle_size as i32 + if forward { 1 } else { -1 };
+            self.subtitle_size = size.rem_euclid(crate::store::SUBTITLE_SIZES as i32) as usize;
+        } else {
+            self.subtitle_background = !self.subtitle_background;
+        }
+        store.set_subtitle_style(self.subtitle_size, self.subtitle_background);
     }
 
     /// The subtitle in use.
@@ -1832,18 +1937,12 @@ impl Player {
         self.playback.audio
     }
 
-    /// The pointer over a panel's line: the cursor goes there, nothing is
-    /// chosen until a click or OK.
-    pub fn hover_item(&mut self, i: usize) {
-        match self.panel {
-            Panel::Quality => self.quality_focus = i.min(self.playback.qualities.len().saturating_sub(1)),
-            Panel::Audio => self.audio_focus = i.min(self.playback.audios.len().saturating_sub(1)),
-            Panel::Subtitles => self.subtitle_cursor = i as i32 - 1,
-            Panel::Episodes => {
-                let n = self.list.get(self.episodes_focus.0).map_or(0, |l| l.entries.len());
-                self.episodes_focus.1 = i.min(n.saturating_sub(1));
-            }
-            Panel::None => {}
+    /// The wheel goes through an open panel.
+    pub fn wheel(&mut self, notches: i32, now: f64) {
+        if self.panel != Panel::None {
+            let to = self.cursor(self.panel) as i64 - notches as i64;
+            self.set_cursor(to.max(0) as usize);
+            self.show_controls(now);
         }
     }
 
@@ -2331,10 +2430,11 @@ mod tests {
         let open = opener();
         p.attach("w", &open, 0.0);
         p.update(&mut store, &open, 0.0);
-        // Red: qualities in a row; Right, OK: 720p from the same place.
+        // Red: a list of qualities; Down, OK: 720p from the same place.
         p.press(Button::Red, false, &mut store, &open, 1.0);
         assert_eq!((p.panel, p.quality_focus), (Panel::Quality, 0));
-        p.press(Button::Right, false, &mut store, &open, 1.1);
+        p.press(Button::Up, false, &mut store, &open, 1.1);
+        p.press(Button::Down, false, &mut store, &open, 1.1);
         p.press(Button::Ok, false, &mut store, &open, 1.2);
         assert_eq!(p.panel, Panel::None);
         assert_eq!(p.playback.url, "https://c/720/master-v1a1.m3u8");
@@ -2343,7 +2443,7 @@ mod tests {
         // address.
         p.update(&mut store, &open, 1.3);
         p.press(Button::Green, false, &mut store, &open, 2.0);
-        p.press(Button::Right, false, &mut store, &open, 2.0);
+        p.press(Button::Down, false, &mut store, &open, 2.0);
         p.update(&mut store, &open, 2.6);
         assert_eq!((p.playback.audio, p.audio_focus, p.shown_audio()), (0, 1, 0), "not before OK");
         p.press(Button::Ok, false, &mut store, &open, 2.7);
@@ -2352,7 +2452,7 @@ mod tests {
         assert_eq!(store.audio(77).map(|a| a.id), Some(10));
         // Yellow: Russian first in the list, then English; OK closes.
         p.press(Button::Yellow, false, &mut store, &open, 3.0);
-        p.press(Button::Right, false, &mut store, &open, 3.0);
+        p.press(Button::Down, false, &mut store, &open, 3.0);
         p.press(Button::Ok, false, &mut store, &open, 3.1);
         p.update(&mut store, &open, 3.2);
         assert_eq!(p.playback.subtitle, Some(0));
@@ -2362,13 +2462,19 @@ mod tests {
         // The size and background lines (proposal 10): passing English on
         // the way does not choose it.
         p.press(Button::Yellow, false, &mut store, &open, 4.0);
+        p.press(Button::Down, false, &mut store, &open, 4.0);
+        p.press(Button::Down, false, &mut store, &open, 4.0);
         p.press(Button::Right, false, &mut store, &open, 4.0);
-        p.press(Button::Right, false, &mut store, &open, 4.0);
-        p.press(Button::Up, false, &mut store, &open, 4.0);
         assert_eq!((p.subtitle_size, p.panel), (2, Panel::Subtitles));
-        p.press(Button::Right, false, &mut store, &open, 4.0);
+        for (b, size) in [(Button::Right, 0), (Button::Left, 2), (Button::Ok, 0), (Button::Left, 2)] {
+            p.press(b, false, &mut store, &open, 4.0);
+            assert_eq!(p.subtitle_size, size, "{b:?}");
+        }
+        p.press(Button::Down, false, &mut store, &open, 4.0);
         p.press(Button::Ok, false, &mut store, &open, 4.0);
         assert!(!p.subtitle_background);
+        p.press(Button::Down, false, &mut store, &open, 4.0);
+        assert_eq!((p.cursor(Panel::Subtitles), p.panel), (4, Panel::Subtitles), "the last line");
         p.update(&mut store, &open, 5.0);
         assert_eq!(p.playback.subtitle, Some(0), "the track stays");
         // The next playback remembers the subtitles (proposal 9).
@@ -2392,6 +2498,28 @@ mod tests {
         assert_eq!(q.playback.subtitle, Some(0));
         assert_eq!(q.playback.url, "https://c/720/master-v1a2.m3u8", "the voice too");
         assert_eq!((q.subtitle_size, q.subtitle_background), (2, false));
+    }
+
+    #[test]
+    fn many_voices_stand_in_two_columns() {
+        let few = Lines::of(10);
+        assert_eq!((few.rows, few.columns(), few.place(9)), (10, 1, (9, 0)));
+        let many = Lines::of(27);
+        assert_eq!((many.rows, many.columns()), (14, 2));
+        assert_eq!((many.place(13), many.place(14), many.place(26)), ((13, 0), (0, 1), (12, 1)));
+        let go = |at, b| many.step(at, b, 27);
+        // Up and down through both columns, left and right between them.
+        assert_eq!(
+            (go(13, Button::Down), go(14, Button::Up), go(26, Button::Down), go(0, Button::Up)),
+            (14, 13, 26, 0)
+        );
+        assert_eq!((go(3, Button::Right), go(17, Button::Left), go(13, Button::Right)), (17, 3, 26));
+        assert_eq!((go(3, Button::Left), go(17, Button::Right)), (3, 17));
+        assert_eq!((go(3, Button::ChannelDown), go(20, Button::ChannelDown), go(3, Button::ChannelUp)), (17, 26, 0));
+        // One column has no other; lines below the columns are reached down.
+        assert_eq!((few.step(3, Button::Right, 12), few.step(9, Button::Down, 12)), (3, 10));
+        assert_eq!((few.step(11, Button::Down, 12), few.step(10, Button::Left, 12)), (11, 10));
+        assert_eq!(Lines::of(0).step(0, Button::Down, 0), 0);
     }
 
     #[test]
