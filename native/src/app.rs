@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use crate::api::{Answer, Api, Call, Data, Ticket};
 use crate::auth::{Auth, Phase};
-use crate::browse::{Area, Browse, MenuId, Outcome};
+use crate::browse::{Area, Browse, KeptGrid, MenuId, Outcome};
 use crate::i18n::{Lang, tr};
 use crate::input::{
     BackAction, BackGate, Button, Combo, EventLog, HoldToExit, SC_POINTER_CLICK, SC_WEBOS_CURSOR_HIDE,
@@ -72,18 +72,24 @@ pub trait KeyNames {
     fn key_name(&self, keycode: i32) -> String;
 }
 
-/// What a search for a person from a card left behind (the web app's
-/// navHistory): Back from the search brings it back as it was.
+/// What a person or a genre chosen on a card left behind (the web app's
+/// navHistory, which knows persons only): Back brings it back as it was.
 pub struct NavEntry {
     screens: Vec<Screen>,
     items: Vec<ItemPage>,
     seasons: Vec<SeasonsPage>,
     menu: MenuId,
-    search: SearchPage,
+    under: Under,
+}
+
+/// What the page opened from the card has taken the place of.
+enum Under {
+    Search(Box<SearchPage>),
+    Catalogue(Box<KeptGrid>),
 }
 
 impl NavEntry {
-    /// The card the search was opened from.
+    /// The card the page was opened from.
     pub fn card(&self) -> Option<&ItemPage> {
         self.items.last()
     }
@@ -231,6 +237,9 @@ pub struct App {
     pub listener: Box<dyn Fn(Lang) -> Voice>,
     /// Cards left for a person's search, newest last.
     pub nav: Vec<NavEntry>,
+    /// The page under a card that came back from a genre, to be as it was,
+    /// and since when.
+    restore: Option<(Box<KeptGrid>, MenuId, f64)>,
     pub left: Left,
 }
 
@@ -339,6 +348,7 @@ impl App {
             defaults_wanted: false,
             local: Local::default(),
             nav: Vec::new(),
+            restore: None,
             left: Left::default(),
             screen_view: (1920.0, 1080.0),
             tv_player: None,
@@ -408,6 +418,7 @@ impl App {
     fn new_browse(&mut self, now: f64) {
         self.browse = Browse::new(crate::probe::unix_now() as i64, self.lang);
         self.nav.clear();
+        self.restore = None;
         let dir = self.network.as_ref().and_then(|n| n.dir.clone());
         self.browse_settings(dir, now);
     }
@@ -632,7 +643,9 @@ impl App {
         let remembered = |store: &Store, id: u64| store.quality(id).map(str::to_owned).or(default_quality.clone());
         // Cards left for a person's search take their answers too.
         for entry in &mut self.nav {
-            entry.search.answer(ticket, answer);
+            if let Under::Search(search) = &mut entry.under {
+                search.answer(ticket, answer);
+            }
             for page in &mut entry.items {
                 page.answer(ticket, answer, remembered(&self.store, page.id).as_deref());
             }
@@ -956,6 +969,7 @@ impl App {
 
     /// Closes every card, the seasons and the player (back to browsing).
     fn close_pages(&mut self, now: f64) {
+        self.settle(now, true);
         self.close_player(now);
         self.left.card = self.items.pop().map(|page| (page, now));
         self.left.seasons = None;
@@ -987,14 +1001,11 @@ impl App {
                     "tvshow" => MenuId::TvShows,
                     _ => MenuId::Movies,
                 };
-                self.close_pages(now);
-                if let Some(section) = menu.section() {
-                    let filters = crate::feed::Filters { genre: Some(id), ..crate::feed::Filters::default() };
-                    self.browse.feed.grids[section.index()].set_filters(filters);
-                }
-                self.browse.select(menu, now);
-                self.browse.focus_grid(0, now, true);
-                self.journal.log(ms(now), "info", &format!("section {} opened with a genre", menu.name()));
+                self.settle(now, true);
+                let from = self.browse.menu.selected;
+                let Some(kept) = self.browse.open_genre(menu, id, now) else { return };
+                self.put_cards_aside(from, Under::Catalogue(Box::new(kept)), now);
+                self.journal.log(ms(now), "info", &format!("section {} opened with a genre of a card", menu.name()));
             }
             O::Person { name, director } => self.person_search(&name, director, now),
             O::Trailer { url, title } => self.play_trailer(url, title, now),
@@ -1035,6 +1046,7 @@ impl App {
 
     /// The side menu over a card: the keys go to it until it closes.
     fn open_menu_over(&mut self, now: f64) {
+        self.settle(now, true);
         self.menu_over = true;
         self.browse.open_menu(now);
     }
@@ -1115,48 +1127,103 @@ impl App {
             PageOut::Live { url, title } => self.play_live(url, title, now),
             PageOut::Toast(text) => self.browse.show_toast(&text, now),
             PageOut::Settings => self.settings_changed(now),
-            PageOut::Back => self.back_from_search(now),
+            PageOut::Back => self.back_to_card(now),
         }
+    }
+
+    /// The cards give way to a page opened from one of them, and wait for
+    /// Back. `from`: the page of the menu under them.
+    fn put_cards_aside(&mut self, from: MenuId, under: Under, now: f64) {
+        self.close_player(now);
+        self.nav.push(NavEntry {
+            screens: std::mem::replace(&mut self.screens, vec![Screen::Browse]),
+            items: std::mem::take(&mut self.items),
+            seasons: std::mem::take(&mut self.seasons),
+            menu: from,
+            under,
+        });
+        self.menu_over = false;
+        self.note_over_card();
+    }
+
+    /// Whether the catalogue shown was opened from a card.
+    fn note_over_card(&mut self) {
+        self.browse.over_card = self.nav.last().and_then(|n| match &n.under {
+            Under::Catalogue(kept) => Some(kept.page),
+            Under::Search(_) => None,
+        });
     }
 
     /// An actor or director on a card (pushPersonSearch): the cards close,
     /// the search opens for the name, and Back from it brings them back.
     fn person_search(&mut self, name: &str, director: bool, now: f64) {
-        self.close_player(now);
-        let entry = NavEntry {
-            screens: std::mem::replace(&mut self.screens, vec![Screen::Browse]),
-            items: std::mem::take(&mut self.items),
-            seasons: std::mem::take(&mut self.seasons),
-            menu: self.browse.menu.selected,
-            search: std::mem::take(&mut self.browse.pages.search),
-        };
-        self.nav.push(entry);
-        self.menu_over = false;
+        self.settle(now, true);
+        let field = if director { "director" } else { "actor" };
+        let recent = self.browse.pages.search.recent.clone();
+        let page = SearchPage::person(name, field, self.lang).with_recent(recent);
+        let search = std::mem::replace(&mut self.browse.pages.search, page);
+        self.put_cards_aside(self.browse.menu.selected, Under::Search(Box::new(search)), now);
         self.browse.menu.selected = MenuId::Search;
         self.browse.menu.focus = MenuId::Search.group();
         self.browse.area = Area::Content;
-        let field = if director { "director" } else { "actor" };
-        let recent = self.nav.last().map(|n| n.search.recent.clone()).unwrap_or_default();
-        self.browse.pages.search = SearchPage::person(name, field, self.lang).with_recent(recent);
         // The name is not logged: what the user looks for is private.
         self.journal.log(ms(now), "info", &format!("search for an {field} opened from a card"));
     }
 
-    /// Back from a person's search: the cards as they were.
-    fn back_from_search(&mut self, now: f64) {
+    /// Back from a person's search or from a genre: the cards as they were.
+    fn back_to_card(&mut self, now: f64) {
         let Some(entry) = self.nav.pop() else {
             self.browse.open_menu(now);
             return;
         };
-        let person = std::mem::replace(&mut self.browse.pages.search, entry.search);
-        self.left.search = Some((person, now));
-        self.browse.menu.selected = entry.menu;
-        self.browse.menu.focus = entry.menu.group();
-        self.browse.area = Area::Content;
         self.items = entry.items;
         self.seasons = entry.seasons;
         self.screens = entry.screens;
-        self.journal.log(ms(now), "info", "search for a person closed: back to the card");
+        self.browse.area = Area::Content;
+        match entry.under {
+            Under::Search(search) => {
+                let person = std::mem::replace(&mut self.browse.pages.search, *search);
+                self.left.search = Some((person, now));
+                self.browse.menu.selected = entry.menu;
+                self.browse.menu.focus = entry.menu.group();
+            }
+            // It stays under the card until that has covered it.
+            Under::Catalogue(kept) => self.restore = Some((kept, entry.menu, now)),
+        }
+        self.note_over_card();
+        self.journal.log(ms(now), "info", "back to the card");
+    }
+
+    /// The page under a card that came back from a genre is as it was: once
+    /// the card has covered the genre's catalogue, or at once, before
+    /// anything needs that page.
+    fn settle(&mut self, now: f64, at_once: bool) {
+        if self.restore.as_ref().is_none_or(|(_, _, at)| !at_once && now - at < LEFT_FOR) {
+            return;
+        }
+        if let Some((kept, menu, _)) = self.restore.take() {
+            self.browse.put_back(*kept);
+            self.browse.menu.selected = menu;
+            self.browse.menu.focus = menu.group();
+            self.browse.on_tabs = false;
+            self.browse.area = Area::Content;
+        }
+    }
+
+    /// Another section was chosen: Back leads to no card any more, and the
+    /// catalogues that genres of cards had taken are as before; only the one
+    /// on the screen stays as it is.
+    fn forget_cards(&mut self) {
+        let shown = self.browse.menu.selected;
+        while let Some(entry) = self.nav.pop() {
+            if let Under::Catalogue(kept) = entry.under
+                && kept.page != shown
+            {
+                self.browse.put_back(*kept);
+            }
+        }
+        self.browse.pages.search.over_card = false;
+        self.browse.over_card = None;
     }
 
     pub fn push(&mut self, screen: Screen, now: f64) {
@@ -1165,6 +1232,7 @@ impl App {
     }
 
     fn pop(&mut self, now: f64) {
+        self.settle(now, true);
         if self.screens.len() > 1 {
             match self.screens.last() {
                 Some(Screen::Player) => return self.close_player(now),
@@ -1715,11 +1783,11 @@ impl App {
         if self.hold.should_exit(now) {
             self.request_exit("OK held");
         }
+        self.settle(now, false);
         // A section chosen in the menu forgets the cards a person's search
-        // left (handleMenuSelect empties navHistory).
+        // or a genre left (handleMenuSelect empties navHistory).
         if std::mem::take(&mut self.browse.chosen) {
-            self.nav.clear();
-            self.browse.pages.search.over_card = false;
+            self.forget_cards();
         }
         // The TV's keyboard (proposal 16): opened by the microphone key
         // where the TV does not let the app listen by itself, closed once no
@@ -1953,6 +2021,79 @@ mod tests {
         press(&mut app, SC_WEBOS_BACK, 12.0);
         assert_eq!(*app.top(), Screen::Browse);
         assert!(app.items.is_empty());
+    }
+
+    #[test]
+    fn back_from_a_genre_returns_to_the_card_and_then_to_the_place() {
+        let mut app = with_data();
+        app.browse.select(MenuId::Movies, 0.5);
+        app.update(0.6);
+        let section = MenuId::Movies.section().unwrap().index();
+        app.browse.feed.grids[section].filters.year = Some(1999);
+        app.browse.focus_grid(20, 0.7, true);
+        let (count, version) = (app.browse.feed.grids[section].items.len(), app.browse.feed.grids[section].version);
+        assert!(count > 20);
+        // A card, its full information, a genre of films there.
+        press(&mut app, SC_RETURN, 1.0);
+        let id = app.items[0].id;
+        app.items[0].expanded = true;
+        let genre = |id| crate::item::Outcome::Genre { id, kind: "movie".into() };
+        app.item_outcome(genre(5), 2.0);
+        app.update(2.1);
+        let grid = &app.browse.feed.grids[section];
+        assert_eq!(
+            (app.top(), grid.filters.genre, grid.filters.year, grid.items.len()),
+            (&Screen::Browse, Some(5), None, 0)
+        );
+        assert!(app.browse.grids[section].index == 0 && app.nav.len() == 1);
+        // Back, though there is nothing yet: the card as it was; the page
+        // under it changes when the card has covered it.
+        press(&mut app, SC_WEBOS_BACK, 3.0);
+        assert!(*app.top() == Screen::Item && app.items[0].id == id && app.items[0].expanded);
+        app.update(3.1);
+        assert_eq!(app.browse.feed.grids[section].filters.genre, Some(5));
+        app.update(4.5);
+        let grid = &app.browse.feed.grids[section];
+        assert_eq!((grid.filters.year, grid.items.len(), app.browse.grids[section].index), (Some(1999), count, 20));
+        assert!(grid.version > version, "a late answer for the genre is not taken for it");
+        // Again, now another card from the genre's list, and a genre of
+        // series from there; and quickly back all the way.
+        app.item_outcome(genre(5), 5.0);
+        app.open_item(4242, None, 5.1);
+        app.item_outcome(crate::item::Outcome::Genre { id: 6, kind: "serial".into() }, 5.2);
+        app.update(5.3);
+        assert_eq!((app.browse.menu.selected, app.browse.over_card), (MenuId::Series, Some(MenuId::Series)));
+        press(&mut app, SC_WEBOS_BACK, 5.4);
+        assert_eq!(app.items.last().unwrap().id, 4242);
+        press(&mut app, SC_WEBOS_BACK, 5.5);
+        assert_eq!((app.top(), app.browse.menu.selected), (&Screen::Browse, MenuId::Movies));
+        assert_eq!(app.browse.feed.grids[section].filters.genre, Some(5));
+        press(&mut app, SC_WEBOS_BACK, 5.6);
+        assert_eq!(app.items.last().unwrap().id, id);
+        app.items[0].expanded = false;
+        press(&mut app, SC_WEBOS_BACK, 5.7);
+        assert_eq!((app.top(), app.browse.grids[section].index), (&Screen::Browse, 20), "where the card was opened");
+        assert_eq!(app.browse.feed.grids[section].filters.year, Some(1999));
+        press(&mut app, SC_WEBOS_BACK, 5.8);
+        assert!(app.browse.menu_open(), "and here Back opens the menu again");
+    }
+
+    #[test]
+    fn a_section_chosen_after_a_genre_forgets_the_card() {
+        let mut app = with_data();
+        press(&mut app, SC_RETURN, 1.0);
+        let section = MenuId::Movies.section().unwrap().index();
+        let count = app.browse.feed.grids[section].items.len();
+        app.item_outcome(crate::item::Outcome::Genre { id: 5, kind: "movie".into() }, 2.0);
+        app.update(2.1);
+        assert_eq!(app.browse.feed.grids[section].filters.genre, Some(5));
+        app.browse.select(MenuId::Home, 3.0);
+        app.update(3.1);
+        assert!(app.nav.is_empty() && app.browse.over_card.is_none());
+        let grid = &app.browse.feed.grids[section];
+        assert_eq!((grid.filters.genre, grid.items.len()), (None, count), "the catalogue is as it was");
+        press(&mut app, SC_WEBOS_BACK, 3.2);
+        assert!(app.browse.menu_open());
     }
 
     #[test]

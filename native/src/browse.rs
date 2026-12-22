@@ -521,6 +521,29 @@ pub struct GridView {
     pub pending_down: bool,
 }
 
+impl GridView {
+    fn new() -> GridView {
+        GridView {
+            index: 0,
+            scroll_y: Tween::new(0.0),
+            area: GridArea::Cards,
+            filter_focus: 0,
+            dropdown: None,
+            pending_down: false,
+        }
+    }
+}
+
+/// A section's catalogue put aside for a genre opened from a card.
+#[derive(Debug)]
+pub struct KeptGrid {
+    /// The section's page in the menu.
+    pub page: MenuId,
+    section: Section,
+    grid: crate::feed::Grid,
+    view: GridView,
+}
+
 #[derive(Debug, Default)]
 pub struct Profile {
     pub user: Option<User>,
@@ -629,8 +652,11 @@ pub struct Browse {
     /// The side menu stays open beside the content (pinSideMenu): the app
     /// draws the content further right, in a narrower `view`.
     pub pinned: bool,
-    /// A section was chosen (in the menu or from a card's genre).
+    /// A section was chosen in the menu.
     pub chosen: bool,
+    /// The catalogue that a genre of a card has opened: Back from it leads
+    /// to the card.
+    pub over_card: Option<MenuId>,
     /// For the drawing: the way the focus just went, and a key that led
     /// nowhere (its direction); taken when drawn.
     pub went: std::cell::Cell<(f32, f32)>,
@@ -660,17 +686,7 @@ impl Browse {
                 scroll_y: Tween::new(0.0),
                 scroll_x: vec![Tween::new(0.0); n],
             },
-            grids: Section::ALL
-                .iter()
-                .map(|_| GridView {
-                    pending_down: false,
-                    index: 0,
-                    scroll_y: Tween::new(0.0),
-                    area: GridArea::Cards,
-                    filter_focus: 0,
-                    dropdown: None,
-                })
-                .collect(),
+            grids: Section::ALL.iter().map(|_| GridView::new()).collect(),
             feed,
             profile: Profile::default(),
             lang,
@@ -690,6 +706,7 @@ impl Browse {
             pages: Pages::default(),
             pinned: false,
             chosen: false,
+            over_card: None,
             went: std::cell::Cell::default(),
             stuck: std::cell::Cell::default(),
             leaving: std::cell::Cell::default(),
@@ -1251,6 +1268,13 @@ impl Browse {
         let before = self.focus_text();
         let outcome = match self.area {
             Area::Menu => self.press_menu(b, now),
+            Area::Content
+                if b == Button::Back
+                    && self.over_card == Some(self.menu.selected)
+                    && self.grid().is_none_or(|g| g.dropdown.is_none()) =>
+            {
+                Outcome::Page(PageOut::Back)
+            }
             Area::Content if self.on_tabs => self.press_tabs(b, now),
             Area::Content => match self.menu.selected {
                 MenuId::Home => self.press_home(b, now),
@@ -1395,6 +1419,37 @@ impl Browse {
             self.pages.opened(id, fresh, self.lang, now);
         }
         self.note_focus(now);
+    }
+
+    /// The catalogue of `page` with one genre, from its start, in place of
+    /// what was there, which is returned.
+    pub fn open_genre(&mut self, page: MenuId, genre: u64, now: f64) -> Option<KeptGrid> {
+        let section = page.section()?;
+        let i = section.index();
+        let mut grid = crate::feed::Grid::new(section);
+        grid.version = self.feed.grids[i].version + 1;
+        grid.filters.genre = Some(genre);
+        let grid = std::mem::replace(&mut self.feed.grids[i], grid);
+        let view = std::mem::replace(&mut self.grids[i], GridView::new());
+        self.parting.borrow_mut().clear();
+        self.select(page, now);
+        // Not in the menu: the cards wait for Back.
+        self.chosen = false;
+        Some(KeptGrid { page, section, grid, view })
+    }
+
+    /// The catalogue as it was before [`Browse::open_genre`].
+    pub fn put_back(&mut self, kept: KeptGrid) {
+        let i = kept.section.index();
+        let mut grid = kept.grid;
+        // Answers on their way for either are not for it any more: what it
+        // still waited for is asked for again.
+        grid.version = self.feed.grids[i].version + 1;
+        grid.requested &= !grid.loading;
+        grid.loading_more = false;
+        self.feed.grids[i] = grid;
+        self.grids[i] = GridView { pending_down: false, dropdown: None, ..kept.view };
+        self.parting.borrow_mut().clear();
     }
 
     fn press_home(&mut self, b: Button, now: f64) -> Outcome {

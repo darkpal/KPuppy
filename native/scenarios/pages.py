@@ -22,7 +22,7 @@ TV's own keyboard for voice input (proposal 16).
     python3 scenarios/pages.py --host 127.0.0.1 \\
         --code-file ~/.local/share/KPuppy/native/control-code --kinopub fake
 
---parts picks some of: menu, watching, history, bookmarks, collections, search,
+--parts picks some of: menu, genre, watching, history, bookmarks, collections, search,
 settings, live, voice, moves (all by default), and tvplayer — only when
 named, with the owner's leave: «Native (webOS)» in the settings hands a made-up
 film to the TV's «Photo & Video» app, which is closed after. The same
@@ -46,7 +46,7 @@ from player import FREE_TO_USE, START_FREE_MB, STOP_FREE_MB, Stop, element, pair
 from smoke import Scenario  # noqa: E402
 from tv import APP_ID, TV, TV_PLAYER  # noqa: E402
 
-PARTS = ("menu", "watching", "history", "bookmarks", "collections", "search", "settings", "live", "voice", "moves", "tvplayer")
+PARTS = ("menu", "genre", "watching", "history", "bookmarks", "collections", "search", "settings", "live", "voice", "moves", "tvplayer")
 # tvplayer opens another app: only when asked for by name.
 DEFAULT_PARTS = PARTS[:-1]
 
@@ -216,6 +216,33 @@ class PagesRun(Scenario):
             self.snapshot("watching", self.info)
         self.press("Left")
         self.check("watching: Left opens the menu", self.c.tree().get("focus") == "menu")
+
+    def genre(self):
+        """A genre chosen on a card opens its catalogue, and Back brings the
+        card back as it was, then the page it was opened from."""
+        self.c.screen("home", pause=1.0)
+        self.press("Down", pause=0.5)
+        place = {k: self.page("rows").get(k) for k in ("row", "column")}
+        self.press("Ok", pause=1.5)
+        for _ in range(6):
+            if self.page("card").get("focus") == "genres":
+                break
+            self.press("Down", pause=0.6)
+        e = self.page("card")
+        if not self.check("genre: the card's full information has some", e.get("focus") == "genres", str(e.get("focus"))):
+            return
+        self.press("Ok", pause=1.2)
+        t = self.c.tree()
+        self.check("genre: its catalogue opens", len(t.get("stack", [])) == 1, "stack {}".format(t.get("stack")))
+        self.press("Back", pause=1.2)
+        e = self.page("card")
+        self.check("genre: Back returns to the card, to that genre", e.get("focus") == "genres" and e.get("expanded"), "")
+        for _ in range(8):
+            if self.c.tree().get("focus") == "home":
+                break
+            self.press("Back", pause=0.6)
+        now = {k: self.page("rows").get(k) for k in ("row", "column")}
+        self.check("genre: and then to the place of the home screen", now == place, "{} → {}".format(place, now))
 
     def history(self):
         e = self.open("history", "history", lambda e: not e.get("loading", True))
