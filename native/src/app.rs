@@ -351,9 +351,10 @@ impl App {
         if logged_in {
             let saved = network.dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(HOME_FILE)).ok());
             let rows = saved.map_or(0, |s| self.browse.feed.load_home(&s));
-            let tiles = network.dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(TILES_FILE)).ok());
-            let tiles = tiles.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-            self.browse.pages.collections.covers.load(tiles);
+            // Posters of the collections, which builds up to 0.5.0 kept.
+            if let Some(dir) = &network.dir {
+                let _ = std::fs::remove_file(dir.join(TILES_FILE));
+            }
             self.browse.reconcile(now);
             self.journal.log(ms(now), "info", &format!("signed in; {rows} home rows from the last run"));
             self.screens = vec![Screen::Browse];
@@ -598,8 +599,7 @@ impl App {
         } else if logged_out && self.auth.is_none() {
             self.sign_out(Some("sessionEnded"), now);
         }
-        let changed = self.browse.feed.home_changed || self.browse.pages.collections.covers.changed;
-        if changed && now - self.home_saved_at >= HOME_SAVE_EVERY {
+        if self.browse.feed.home_changed && now - self.home_saved_at >= HOME_SAVE_EVERY {
             self.save_home(now);
         }
         self.answers_time += started.elapsed();
@@ -708,18 +708,9 @@ impl App {
 
     /// What changed of them since they were last written.
     fn home_to_write(&mut self) -> Option<impl FnOnce() + Send + 'static> {
-        let covers = &mut self.browse.pages.collections.covers;
-        let tiles = std::mem::take(&mut covers.changed).then(|| covers.save());
-        let home = std::mem::take(&mut self.browse.feed.home_changed).then(|| self.browse.feed.save_home());
+        let home = std::mem::take(&mut self.browse.feed.home_changed).then(|| self.browse.feed.save_home())?;
         let dir = self.network.as_ref()?.dir.clone()?;
-        (tiles.is_some() || home.is_some()).then_some(move || {
-            if let Some(home) = home {
-                write_private(&dir, HOME_FILE, home.json().as_bytes());
-            }
-            if let Some(tiles) = tiles {
-                write_private(&dir, TILES_FILE, serde_json::to_string(&tiles).unwrap_or_default().as_bytes());
-            }
-        })
+        Some(move || write_private(&dir, HOME_FILE, home.json().as_bytes()))
     }
 
     /// Focus moves of the browsing screens: test builds write them to
@@ -927,7 +918,7 @@ impl App {
             O::Menu => self.open_menu_over(now),
             O::Play(request) => self.play(request, now),
             O::Seasons => self.open_seasons(now),
-            O::Open(item) => self.open_item(item.id, Some(item), now),
+            O::Open(item) => self.open_item(item.id, Some(*item), now),
             O::Genre { id, kind } => {
                 let menu = match kind.as_str() {
                     "serial" => MenuId::Series,

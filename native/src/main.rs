@@ -45,6 +45,7 @@ mod look;
 mod luna;
 mod media;
 mod motion;
+mod names;
 mod net;
 mod pages;
 mod player;

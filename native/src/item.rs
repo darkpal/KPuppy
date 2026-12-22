@@ -94,7 +94,7 @@ pub enum Outcome {
     Play(PlayRequest),
     Seasons,
     /// A similar title: its own card opens over this one.
-    Open(Item),
+    Open(Box<Item>),
     Genre {
         id: u64,
         kind: String,
@@ -755,7 +755,7 @@ impl ItemPage {
             (Focus::Similar, Button::Right) => self.similar_scroll.bump(crate::browse::EDGE_PUSH, now),
             (Focus::Similar, Button::Ok) => {
                 if let Some(item) = self.similar.get(self.similar_focus) {
-                    return Outcome::Open(item.clone());
+                    return Outcome::Open(Box::new(item.clone()));
                 }
             }
             (Focus::Cast | Focus::Details, Button::Down) | (Focus::Genres, Button::Up) if !self.similar.is_empty() => {
@@ -914,7 +914,7 @@ impl ItemPage {
                 Outcome::None
             }
             Hit::Person(i) => self.person(i),
-            Hit::Similar(i) => self.similar.get(i).map_or(Outcome::None, |item| Outcome::Open(item.clone())),
+            Hit::Similar(i) => self.similar.get(i).map_or(Outcome::None, |item| Outcome::Open(Box::new(item.clone()))),
         }
     }
 
@@ -1090,7 +1090,7 @@ mod tests {
         }
         assert_eq!(p.similar_focus, 7, "the row ends with the list");
         assert!(p.similar_scroll.target() > 0.0);
-        assert_eq!(p.press(Button::Ok, None, 1.0), Outcome::Open(Item { id: 8, ..Default::default() }));
+        assert_eq!(p.press(Button::Ok, None, 1.0), Outcome::Open(Box::new(Item { id: 8, ..Default::default() })));
         p.press(Button::Up, None, 1.0);
         assert_eq!(p.focus, Focus::Cast);
         p.press(Button::Back, None, 1.0);

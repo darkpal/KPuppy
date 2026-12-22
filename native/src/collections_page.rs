@@ -1,7 +1,7 @@
-//! Collections (CollectionsScreen.tsx): tiles of three posters, with the
-//! colour keys: red A–Z, green shuffle, yellow a page down, blue back to
-//! the top. A collection's titles in a grid, sorted by year (yellow) or
-//! rating (blue).
+//! Collections (CollectionsScreen.tsx): a list of names, with the colour
+//! keys: red A–Z, green shuffle, yellow a page down, blue back to the top.
+//! A collection's titles in a grid, sorted by year (yellow) or rating
+//! (blue).
 
 use std::cell::Cell;
 
@@ -9,16 +9,18 @@ use crate::api::{Answer, Call, Data, Ticket};
 use crate::browse::MenuId;
 use crate::browse_ui::Painter;
 use crate::cardgrid::{self, CardGrid, Key};
-use crate::covers::{self, Covers, Seen, Step, Tile, Unfold};
+use crate::covers::{Seen, Step, Unfold};
 use crate::i18n::{self, tr};
 use crate::images::Images;
 use crate::input::Button;
 use crate::lists::{Collection, Sort, sorted};
+use crate::names::{Name, Names};
 use crate::pages::{
-    PageOut, UNDER_TITLE, empty_note, heading, hint_line, inside, layer, outside, retry_note, sort_hints, spinner,
+    PageOut, UNDER_TABS, UNDER_TITLE, empty_note, heading, hint_line, inside, layer, outside, retry_note, sort_hints,
+    spinner,
 };
 
-/// How long the focus rests on a tile before its titles are asked for.
+/// How long the focus rests on a name before its titles are asked for.
 const REST: f64 = 0.6;
 
 /// What to do with the whole list once every page has come.
@@ -31,7 +33,7 @@ enum Then {
 #[derive(Default)]
 pub struct CollectionsPage {
     pub items: Vec<Collection>,
-    pub covers: Covers,
+    pub names: Names,
     pub loading: bool,
     pub failed: bool,
     page: u32,
@@ -40,19 +42,20 @@ pub struct CollectionsPage {
     then: Option<Then>,
     /// The open collection and its titles.
     pub open: Option<Collection>,
-    /// The one closed last, while it goes back into its tile.
+    /// The one closed last, while it goes away.
     closed: Option<Collection>,
     pub grid: CardGrid,
     sort: Sort,
     pub wanted: Vec<(Call, Ticket)>,
     requested: bool,
     top: Cell<f32>,
-    /// The tile in focus as drawn last, and when.
+    /// The name in focus as drawn last, and when.
     seen: Cell<Option<(u64, f64)>>,
-    /// The tile the focus rests on, and since when.
+    /// The name the focus rests on, and since when.
     rest: (u64, f64),
-    /// The one whose titles were asked for ahead.
-    ahead: u64,
+    /// The one whose titles were asked for ahead, and whether they are on
+    /// their way.
+    ahead: (u64, bool),
     /// A seed for the shuffle, from the clock.
     seed: u64,
 }
@@ -97,22 +100,21 @@ impl CollectionsPage {
                 }
             }
             Ticket::CollectionItems { id } => {
-                let mine = self.open.as_ref().is_some_and(|c| c.id == *id);
+                if self.ahead.0 == *id {
+                    self.ahead.1 = false;
+                }
+                if self.open.as_ref().is_none_or(|c| c.id != *id) {
+                    return;
+                }
                 match answer.as_deref() {
                     Ok(Data::Items(items)) => {
-                        self.covers.set(*id, items);
-                        if mine {
-                            self.grid.set(items.clone(), vec![]);
-                            self.grid.loading_more = false;
-                        }
+                        self.grid.set(items.clone(), vec![]);
+                        self.grid.loading_more = false;
                     }
                     _ => {
-                        self.covers.failed(*id);
-                        if mine {
-                            // As the web app: back to the list.
-                            self.open = None;
-                            self.grid.clear();
-                        }
+                        // As the web app: back to the list.
+                        self.open = None;
+                        self.grid.clear();
                     }
                 }
             }
@@ -120,17 +122,14 @@ impl CollectionsPage {
         }
     }
 
-    /// The posters of the tiles in sight, and the titles of the one the
-    /// focus rests on: a large collection takes KinoPub seconds.
-    pub fn want_covers(&mut self) {
-        for id in self.covers.ask() {
-            self.wanted.push((Call::CollectionItems(id), Ticket::CollectionItems { id }));
-        }
+    /// The titles of the collection the focus rests on: a large one takes
+    /// KinoPub seconds.
+    pub fn want_ahead(&mut self) {
         let Some((id, now)) = self.seen.take() else { return };
         if self.rest.0 != id {
             self.rest = (id, now);
-        } else if self.ahead != id && now - self.rest.1 >= REST && self.covers.idle() {
-            self.ahead = id;
+        } else if self.ahead.0 != id && !self.ahead.1 && now - self.rest.1 >= REST {
+            self.ahead = (id, true);
             self.wanted.push((Call::CollectionItems(id), Ticket::CollectionItems { id }));
         }
     }
@@ -139,7 +138,7 @@ impl CollectionsPage {
         if self.open.is_some() {
             return Some((images.tone(self.grid.focused()?.id)?, self.grid.focus_x()));
         }
-        self.covers.tint(self.items.get(self.covers.index)?.id, images)
+        None
     }
 
     /// Sorts or shuffles the whole list (ensureAllLoaded first).
@@ -171,7 +170,7 @@ impl CollectionsPage {
                 self.seed = x;
             }
         }
-        self.covers.index = 0;
+        self.names.index = 0;
     }
 
     pub fn press(&mut self, b: Button, view: (f32, f32), now: f64) -> PageOut {
@@ -197,15 +196,13 @@ impl CollectionsPage {
         if count == 0 {
             return crate::pages::leave(b);
         }
-        let (columns, ..) = covers::layout(view.0);
-        let page = Covers::page_rows(view) * columns;
-        let index = self.covers.index;
+        let page = Names::page(view, UNDER_TABS);
+        let index = self.names.index;
         match b {
             Button::Back => return PageOut::Menu,
             Button::Ok => {
                 let c = self.items[index].clone();
                 self.grid.clear();
-                self.grid.preview(self.covers.fan(c.id));
                 self.sort = Sort::Default;
                 self.wanted.push((Call::CollectionItems(c.id), Ticket::CollectionItems { id: c.id }));
                 self.open = Some(c);
@@ -213,10 +210,10 @@ impl CollectionsPage {
             }
             Button::Red => self.want_all(Then::SortAz),
             Button::Green => self.want_all(Then::Shuffle),
-            Button::Yellow | Button::ChannelDown => self.covers.index = (index + page).min(count - 1),
-            Button::ChannelUp => self.covers.index = index.saturating_sub(page),
-            Button::Blue => self.covers.index = 0,
-            _ => match self.covers.press(b, count, columns, now) {
+            Button::Yellow | Button::ChannelDown => self.names.go((index + page).min(count - 1)),
+            Button::ChannelUp => self.names.go(index.saturating_sub(page)),
+            Button::Blue => self.names.go(0),
+            _ => match self.names.press(b, count, now) {
                 Step::LeftEdge => return PageOut::Menu,
                 Step::TopEdge => return PageOut::Tabs,
                 Step::None => return PageOut::None,
@@ -224,12 +221,12 @@ impl CollectionsPage {
             },
         }
         // Near the end: the next page (the web app: within a screen).
-        if self.has_more && !self.loading_more && self.covers.index + page >= count {
+        if self.has_more && !self.loading_more && self.names.index + page >= count {
             self.loading_more = true;
             let next = self.page + 1;
             self.ask(next);
         }
-        self.covers.follow(self.items.len() + if self.has_more { covers::layout(view.0).0 } else { 0 }, view, now);
+        self.names.follow(self.items.len(), view, UNDER_TABS, now);
         PageOut::None
     }
 
@@ -262,7 +259,7 @@ impl CollectionsPage {
     }
 
     pub fn moving(&self, now: f64) -> bool {
-        self.covers.moving(now) || self.grid.scroll.moving(now)
+        self.names.moving(now) || self.grid.scroll.moving(now)
     }
 
     pub fn pointer(&mut self, x: f32, y: f32) -> bool {
@@ -275,9 +272,9 @@ impl CollectionsPage {
                 None => false,
             };
         }
-        match self.covers.hit(x, y) {
+        match self.names.hit(x, y) {
             Some(i) => {
-                self.covers.index = i;
+                self.names.index = i;
                 true
             }
             None => false,
@@ -288,7 +285,7 @@ impl CollectionsPage {
         if self.open.is_some() {
             self.grid.wheel(notches, view.0, cardgrid::bottom(view.1) - self.top.get(), now);
         } else {
-            self.covers.wheel(notches, self.items.len(), view, now);
+            self.names.wheel(notches, self.items.len(), view, UNDER_TABS, now);
         }
     }
 
@@ -296,17 +293,14 @@ impl CollectionsPage {
         let open = self.open.is_some();
         let v = inside(p, MenuId::Collections, open);
         let shown = self.open.as_ref().or(self.closed.as_ref().filter(|_| v > 0.002));
-        // The collection's posters fly between its tile and the grid.
-        let flies = |c: &&Collection| v != 1.0 && self.grid.begins_with(self.covers.fan(c.id), p.now);
-        let away = shown.filter(flies).map(|c| c.id);
         if !open {
             self.top.set(UNDER_TITLE);
         }
         if !open || outside(v) > 0.0 {
-            layer(p, outside(v), !open, |p| self.draw_tiles(p, view, has_focus && !open, away));
+            layer(p, outside(v), !open, |p| self.draw_names(p, view, has_focus && !open));
         }
         if let Some(c) = shown {
-            let unfold = Unfold { v, seen: away.map_or(Seen::Nothing, |_| Seen::Tile(self.covers.body())) };
+            let unfold = Unfold { v, seen: Seen::Nothing };
             layer(p, 1.0, open, |p| self.draw_inside(p, c, view, has_focus && open, unfold));
         }
     }
@@ -329,7 +323,7 @@ impl CollectionsPage {
         }
     }
 
-    fn draw_tiles(&self, p: &mut Painter, view: (f32, f32), has_focus: bool, away: Option<u64>) {
+    fn draw_names(&self, p: &mut Painter, view: (f32, f32), has_focus: bool) {
         let lang = p.lang;
         if self.failed {
             retry_note(p, has_focus);
@@ -352,13 +346,9 @@ impl CollectionsPage {
                 (4, tr(lang, "collectionsJumpTop"), false),
             ],
         );
-        let tiles: Vec<Tile> = self
-            .items
-            .iter()
-            .map(|c| Tile { id: c.id, title: &c.title, count: (c.count > 0).then_some(c.count), plus: false })
-            .collect();
-        self.covers.draw(p, view, top, &tiles, has_focus, away);
-        self.seen.set(self.items.get(self.covers.index).filter(|_| has_focus).map(|c| (c.id, p.now)));
+        let names: Vec<Name> = self.items.iter().map(|c| Name { id: c.id, text: &c.title, count: c.count }).collect();
+        self.names.draw(p, view, top, &names, has_focus);
+        self.seen.set(self.items.get(self.names.index).filter(|_| has_focus).map(|c| (c.id, p.now)));
     }
 
     #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
@@ -368,7 +358,7 @@ impl CollectionsPage {
             self.loading,
             self.failed,
             self.items.len(),
-            self.covers.index,
+            self.names.index,
             self.has_more,
             self.open.is_some(),
             self.sort,
@@ -405,7 +395,7 @@ mod tests {
         // Blue to the top, a collection, its sort, Back.
         c.press(Button::Down, view, 0.0);
         c.press(Button::Blue, view, 0.0);
-        assert_eq!(c.covers.index, 0);
+        assert_eq!(c.names.index, 0);
         c.press(Button::Ok, view, 0.0);
         assert!(c.open.is_some());
         let items =

@@ -362,7 +362,7 @@ impl Pages {
     /// Requests the pages want sent.
     pub fn wanted(&mut self) -> Vec<(Call, Ticket)> {
         let mut out = Vec::new();
-        self.collections.want_covers();
+        self.collections.want_ahead();
         self.bookmarks.want_covers();
         out.append(&mut self.watching.wanted);
         out.append(&mut self.history.wanted);

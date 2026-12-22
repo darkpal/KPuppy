@@ -1,7 +1,5 @@
-//! Tiles of three posters: the collections and the folders of bookmarks.
-//! The posters of a tile come when it is first seen; a new order makes the
-//! tiles fly to their new places. The collections' are kept for the next
-//! run: KinoPub sends a whole collection for them, up to 3 MB and 6 s.
+//! Tiles of three posters: the folders of bookmarks. The posters of a tile
+//! come when it is first seen.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -27,8 +25,6 @@ const ROW_GAP: f32 = 88.0;
 const AT_ONCE: usize = 2;
 /// Posters on a tile.
 pub const POSTERS: usize = 3;
-/// Days before the posters kept from an earlier run are asked for again.
-const FRESH_DAYS: u32 = 7;
 /// On a tile 540 units wide: from one poster to the next, a poster's size.
 const FAN: (f32, f32, f32) = (171.0, 200.0, 300.0);
 
@@ -41,31 +37,11 @@ pub struct Tile<'a> {
     pub plus: bool,
 }
 
-/// The posters of a tile as they are kept for the next run.
-#[derive(serde::Serialize, serde::Deserialize)]
-pub struct SavedTile {
-    id: u64,
-    /// The day they came, since 1970.
-    day: u32,
-    items: Vec<Item>,
-}
-
-/// Today, since 1970.
-fn today() -> u32 {
-    (crate::probe::unix_now() / 86_400) as u32
-}
-
 #[derive(Default)]
 pub struct Covers {
     pub index: usize,
     scroll: Tween,
     posters: HashMap<u64, Vec<Item>>,
-    /// The day each tile's posters came.
-    days: HashMap<u64, u32>,
-    /// Posters of an earlier run, shown until newer ones come.
-    old: HashSet<u64>,
-    /// There are posters not yet kept for the next run.
-    pub changed: bool,
     /// Asked for and not answered yet.
     waiting: HashSet<u64>,
     /// Seen without posters, nearest to the focus first.
@@ -191,53 +167,13 @@ impl Covers {
     /// The posters of a tile arrived (its first titles).
     pub fn set(&mut self, id: u64, items: &[Item]) {
         self.waiting.remove(&id);
-        self.old.remove(&id);
         self.posters.insert(id, items.iter().filter(|i| !i.poster.is_empty()).take(POSTERS).cloned().collect());
-        self.changed |= self.days.insert(id, today()) != Some(today());
     }
 
     /// They could not be loaded: the tile stays as it is.
     pub fn failed(&mut self, id: u64) {
         self.waiting.remove(&id);
-        self.old.remove(&id);
         self.posters.entry(id).or_default();
-    }
-
-    /// What to keep for the next run: what the cards show, not the texts.
-    pub fn save(&self) -> Vec<SavedTile> {
-        let short = |i: &Item| Item {
-            plot: String::new(),
-            wide: String::new(),
-            genres: String::new(),
-            countries: String::new(),
-            directors: String::new(),
-            cast: String::new(),
-            ..i.clone()
-        };
-        let tiles = self.posters.iter().filter(|(_, items)| !items.is_empty());
-        let tiles = tiles.filter_map(|(id, items)| {
-            Some(SavedTile { id: *id, day: *self.days.get(id)?, items: items.iter().map(short).collect() })
-        });
-        tiles.collect()
-    }
-
-    pub fn load(&mut self, tiles: Vec<SavedTile>) {
-        for SavedTile { id, day, items } in tiles {
-            if self.posters.contains_key(&id) {
-                continue;
-            }
-            // A clock set back must not keep them for ever.
-            if today().abs_diff(day) >= FRESH_DAYS {
-                self.old.insert(id);
-            }
-            self.days.insert(id, day);
-            self.posters.insert(id, items);
-        }
-    }
-
-    /// No posters are on their way.
-    pub fn idle(&self) -> bool {
-        self.waiting.is_empty()
     }
 
     /// The titles whose posters are on a tile, if they fill it.
@@ -254,8 +190,7 @@ impl Covers {
     pub fn ask(&mut self) -> Vec<u64> {
         let mut out = Vec::new();
         for (_, id) in self.missing.borrow_mut().drain(..) {
-            let known = self.posters.contains_key(&id) && !self.old.contains(&id);
-            if self.waiting.len() < AT_ONCE && !known && self.waiting.insert(id) {
+            if self.waiting.len() < AT_ONCE && !self.posters.contains_key(&id) && self.waiting.insert(id) {
                 out.push(id);
             }
         }
@@ -299,12 +234,6 @@ impl Covers {
     pub fn follow(&mut self, count: usize, view: (f32, f32), now: f64) {
         let to = Self::scroll_for(self.index / layout(view.0).0, count, view);
         self.scroll.scroll_to(to, now, view.1);
-    }
-
-    /// Rows on the screen.
-    pub fn page_rows(view: (f32, f32)) -> usize {
-        let (_, _, h) = layout(view.0);
-        (((view.1 - 222.0) / (h + ROW_GAP)).floor() as usize).max(1)
     }
 
     pub fn wheel(&mut self, notches: i32, count: usize, view: (f32, f32), now: f64) {
@@ -362,7 +291,7 @@ impl Covers {
             if y > view.1 || y + h + 60.0 < top - browse::EDGE.0 {
                 continue;
             }
-            if !tile.plus && (!self.posters.contains_key(&tile.id) || self.old.contains(&tile.id)) {
+            if !tile.plus && !self.posters.contains_key(&tile.id) {
                 missing.push((i.abs_diff(self.index), tile.id));
             }
             hits.push((i, [x, y, w, h + 60.0]));
@@ -502,37 +431,6 @@ mod tests {
         let rows = Unfold { v: 0.0, seen: Seen::Cards(8, 72.0) };
         assert!(rows.knows(7) && !rows.knows(8));
         assert_eq!(rows.lower(9), 72.0, "the rows below come with them");
-    }
-
-    #[test]
-    fn posters_are_kept_for_the_next_run() {
-        let item = |id| Item { id, poster: format!("p{id}"), year: 2001, plot: "Plot".into(), ..Item::default() };
-        let mut covers = Covers::default();
-        covers.set(7, &[item(1), Item::default(), item(2), item(3), item(4)]);
-        covers.failed(8);
-        assert!(covers.changed);
-        let saved = serde_json::to_string(&covers.save()).unwrap();
-        assert!(!saved.contains("Plot"));
-
-        let mut next = Covers::default();
-        next.load(serde_json::from_str(&saved).unwrap());
-        assert_eq!(next.fan(7).iter().map(|i| (i.id, i.year)).collect::<Vec<_>>(), [(1, 2001), (2, 2001), (3, 2001)]);
-        assert!(!next.changed);
-        next.missing.borrow_mut().extend([(0, 7), (1, 8)]);
-        assert_eq!(next.ask(), [8], "one that failed is asked for again");
-
-        // A week later they are shown and asked for.
-        let mut tiles = covers.save();
-        tiles[0].day -= FRESH_DAYS;
-        let mut later = Covers::default();
-        later.load(tiles);
-        assert_eq!(later.fan(7).len(), 3);
-        later.missing.borrow_mut().push((0, 7));
-        assert_eq!(later.ask(), [7]);
-        later.set(7, &[item(5), item(6), item(9)]);
-        assert_eq!(later.fan(7)[0].id, 5);
-        later.missing.borrow_mut().push((0, 7));
-        assert!(later.ask().is_empty() && later.changed);
     }
 
     #[test]
