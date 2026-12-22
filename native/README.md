@@ -44,16 +44,32 @@ native/
     sdl.rs                    SDL2 bindings loaded at run time (dlopen)
     gfx.rs, atlas.rs          GLES 2 batch renderer and glyph atlas packer
     text.rs, fonts.rs         fontdue text rendering with a layout cache
-    icons.rs                  menu icons and rating logos from SVG paths
+    icons.rs                  line icons and rating logos from SVG paths
     images.rs                 posters: download, disk cache, JPEG, scaling, texture budget
+    theme.rs                  colours, margins and radii of the interface
+    motion.rs, anim.rs        springs: everything that moves, the one focus frame; scrolling
+    look.rs                   parts of the interface: posters, frames, buttons, hints, facts
+    scene.rs                  the picture of a frame: what lies over what and gives way to what
+    stage.rs, light.rs        behind the pages: the light of a picture, the film's wide frame
     net.rs                    HTTPS client (rustls) and URL cleaning for the journal
     kinopub.rs                KinoPub requests and answers, as the web app uses them
     api.rs                    requests on worker threads, 5-minute answer cache
     session.rs                the KinoPub tokens on disk, refresh
     auth.rs                   sign-in with a device code, QR code
     feed.rs                   what the home rows and grids show, paging, filters
-    browse.rs                 menu, rows, grids, filters, profile: layout and navigation
-    browse_ui.rs              drawing of the screens, cards, sign-in, clock, frame counter
+    browse.rs                 menu, tabs, rows, grids, filters, profile: layout and navigation
+    browse_ui.rs              drawing of those screens, sign-in, clock, frame counter
+    pages.rs, *_page.rs       the menu's other pages: watching, history, bookmarks,
+                              collections, search, settings, live TV
+    cardgrid.rs, covers.rs    grids of posters and of collections and folders
+    lists.rs, keyboard.rs     lists that page in, the on-screen keyboard
+    details.rs, store.rs      a title's details; places, voices and qualities remembered
+    item.rs, item_ui.rs       a film's card, its full information
+    seasons.rs                the episodes of a series, seasons as tabs
+    player.rs, player_ui.rs   the player: state and keys; what stands over the video
+    media.rs, luna.rs         playback through the TV's media server over the system bus
+    sysplayer.rs              handing a title to the TV's own player
+    subtitles.rs, settings.rs subtitle files; the app's own settings
     i18n.rs, locale.rs        the four languages, the TV's menu language
     anim.rs                   ease-out scrolling
     app.rs, input.rs          state, screen stack, remote keys, exit rules
@@ -64,6 +80,10 @@ native/
     ui.rs                     probe, diagnostics and report screens
     compat.rs                 getauxval for the glibc 2.12 sysroot
     control.rs                control channel (test builds only)
+    fake.rs, showcase.rs      a made-up KinoPub, and one with titles and pictures from a folder
+                              (test builds only)
+    film.rs                   films of the interface, frame by frame (test builds only)
+    video_probe.rs            ways to play video on the TV, tried out in stage 3 (test builds only)
   build.rs                    package version (x.y.z, test builds x.y.z+9000)
   assets/fonts/               Fira Sans and Fira Sans Condensed (SIL Open Font License),
                               cut down by scripts/cut-fonts.py
@@ -76,9 +96,42 @@ native/
     fetch-webos-sysroot.sh    downloads the webOS sysroot (checksum pinned)
     check-elf.py              verifies the binary can load on the TV
     import-translations.py    copies the web app's strings to assets/i18n.tsv
+    cut-fonts.py              makes assets/fonts from the whole Fira Sans families
+    film.sh                   records a film of the interface on a computer
   scenarios/                  scenario tests over the control channel, fake KinoPub server
   report-relay/               the report relay (one function, own README)
 ```
+
+## Design
+
+The rules the screens follow (the owner chose the direction on 21 December
+2026; the decisions are in `STATUS.md`):
+
+- **The picture first.** The film's frame fills the card; text stands on a
+  shade at the bottom and takes about a fifth of the screen. Behind lists
+  lies the light of a picture: 64 × 36 pixels made of it (`light.rs`),
+  spread over the screen with a little noise against bands.
+- **One focus frame.** Red around pictures, white around buttons. It flies
+  from one target to the next and changes its size and colour on the way
+  (`motion.rs`, `look::focus_card`, `look::focus_button`); the poster under
+  it grows a little and leans where the focus came from.
+- **Springs, not durations.** Everything moves by one of five springs
+  (`FOCUS`, `SCROLL`, `LAYER`, `FADE`, `LIGHT`: response and damping). A new
+  target keeps the speed a thing already has, so quick presses run together.
+  `Motion::to(key, target, way)` gives the value of a named thing in this
+  frame; a value not asked for in a frame is forgotten.
+- **Nothing is cut.** A page goes while the next one comes: a poster grows
+  into the film's frame and returns to its place, the title travels to the
+  top, rows dissolve at the edges (`Painter::under`, `Painter::beside`), and
+  the page a film was started from stays until there is a picture.
+- **Type.** Fira Sans, Regular for titles and text, Medium for what can be
+  pressed; the condensed cut under posters; digits of one width where they
+  change.
+- **Units.** All numbers are in base units, 1920 × 1080 to the screen.
+
+A frame is painted 1.4 to 2.7 times over at rest (`overdraw` in `STATS`):
+layers that something opaque covers are not drawn, and the few quads that
+fill the screen have short shader programs of their own.
 
 ## Running on a computer
 
@@ -318,20 +371,21 @@ without the owner. It is in `src/control.rs`, behind the Cargo feature
 | `PING` | `{"ok":true}` (works before pairing) |
 | `PAIR <code>` | pairs this connection |
 | `INFO` | app, version, package version, build, device, data folder, drawable size, refresh rate |
+| `HOLD <button>`, `RELEASE <button>` | the key goes down and stays down (it repeats, as from the remote), and comes up |
 | `PRESS <button>` | acts like a remote key: `Up Down Left Right Ok Back Exit Red Green Yellow Blue ChannelUp ChannelDown Play Pause Stop Rewind Forward 0` |
 | `POINTER <x>,<y>` | moves the pointer to a point in 1920×1080 units, as the Magic Remote does |
 | `CLICK` | the wheel pressed where the pointer is |
 | `WHEEL <n>` | wheel notches where the pointer is |
 | `SCREEN <page>\|probe\|diagnostics\|report` | opens a menu page (`home`, `movies`, `series`, …, `user`) or that screen (`report` builds a new report) |
 | `SNAPSHOT` | the next frame as PNG in base64, read from the GL back buffer |
-| `STATS` | frame rate, average and worst frame time, slow frames, memory (RSS and peak), texture memory |
+| `STATS` | frame rate, average and worst frame time, slow frames, memory (RSS and peak), texture memory, how full the letter atlas is, how many times over the last frame painted the screen and its draw calls |
 | `TREE` | the screen stack, the visible elements and the focus: positions, counts and states, never titles, ids, codes or account names; a grid lists the positions of titles rated above 0 and below 5 on IMDb and a card says whether it is one (`imdb_below_5`: the owner allows tests on his account only with those) |
 | `PLAY <way> <address>` | player research: plays an open test stream one way — `luna` (the TV's media server over the system bus, the player's way), `gst` (the TV's GStreamer with a webOS exported window), `gst-native`, `gst-plain` (GStreamer without a window); refused with less than 500 MB of available memory |
 | `PLAY seek <s>`, `PLAY pause`, `PLAY resume`, `PLAY audio <n>` | acts on what plays (`luna` only): seek to a second, pause, play on, choose an audio track |
 | `PLAY stop` | stops it and waits until its pipeline is torn down |
 | `PLAYER` | the player of a card (stage 4): phase, position, length, quality, voice and subtitle choices, the media server's audio tracks, panels, prompts and cards over the picture; otherwise what the player research sees (stage, element chain, decoder, position, buffering, errors without stream addresses, CPU load, available memory); `null` when nothing plays |
 | `TYPE <text>` | text as the TV's keyboard sends it (`+` for a space), to the field that has the focus |
-| `FAKE next\|off\|state` | the made-up KinoPub (`src/fake.rs`): `next` turns it on for the next launch only, `off` takes that back, `state` tells what it was sent (marks, toggles, lists) or `null` in the real mode. In that mode the app keeps its session, home screen and playback file in `fake/` of its data folder, is signed in at once and plays public test streams (Big Buck Bunny at Mux; Apple's example with two voices for series with an even id). `KPUPPY_FAKE=1` does the same on a computer |
+| `FAKE next\|off\|state\|slow:<ms>` | the made-up KinoPub (`src/fake.rs`): `next` turns it on for the next launch only, `off` takes that back, `slow:<ms>` makes every answer wait that long (loading screens), `state` tells what it was sent (marks, toggles, lists) or `null` in the real mode. In that mode the app keeps its session, home screen and playback file in `fake/` of its data folder, is signed in at once and plays public test streams (Big Buck Bunny at Mux; Apple's example with two voices for series with an even id). `KPUPPY_FAKE=1` does the same on a computer |
 
   Synthetic presses are journalled as `ctrl press <button>` and not counted
   as remote keys, so the key table still shows only what the real remote
@@ -343,6 +397,30 @@ To run a test build on a computer:
 ```bash
 cargo run --release --features test-channel -- --windowed
 ```
+
+### Pictures and films of the interface
+
+A test build on a computer can show titles of its own: `KPUPPY_SHOWCASE=
+<folder>` together with `KPUPPY_FAKE=1` takes texts from `titles.json` in
+that folder and the wide frames and episode pictures it names. The yellow
+banner is off then, the clock stands still, and the player shows the
+title's frame in place of a video. `KPUPPY_SHOWCASE_FAIL=<path>` makes one
+address answer 502, for the error screens.
+
+`scripts/film.sh script.txt out.mp4 [showcase folder]` records exact 60
+frames a second however slowly they are drawn: the app's clock goes one
+sixtieth on with every frame (`KPUPPY_FILM`, `src/film.rs`). A line of the
+script is `<seconds> <command>`, with the commands of the control channel
+and `record` and `end`:
+
+```text
+1.0 SCREEN home
+2.0 record
+2.5 PRESS Ok
+5.0 end
+```
+
+Animations are checked on such films, frame by frame.
 
 ## Scenario tests
 
@@ -360,19 +438,20 @@ and does not fail a phase (`smoke.py` counts the same way):
 1. waits for the home screen with its rows loaded, the measured
    presentation rate and the first screen of posters;
 2. walks the second row to its last card and back, one card every 0.15 s,
-   checking that the focused card sits in the fixed slot and the first card
-   at the row's edge; then the same with a "held" key (0.05 s apart);
+   checking that the last card ends at the right margin and the first one
+   stands at the row's edge; then the same with a "held" key (0.05 s apart),
+   which stops at the fourth place, where the focus stays while a row runs;
 3. goes down every row and back up, checking that rows keep their column;
 4. opens the movies grid, goes 30 rows down and back, then "holds" Down
    and Right;
-5. opens the menu with Left from the first column and the series grid
-   with OK;
+5. opens the menu with Left from the first column, goes into the
+   catalogue's pages with Right and opens the series grid with OK;
 6. moves the pointer onto a card, then checks that Down lands on the card
    under it, Right moves on without the row jumping, and a trembling
    pointer (a few units) leaves the focus where the keys put it;
 7. pages a grid down with the channel rocker's down arrow (CH−), checks that
-   Back opens the menu and Right returns to the same card, and pages back
-   up with CH+;
+   Back opens the menu and Right, over the list of pages, returns to the
+   same card, and pages back up with CH+;
 8. sets a filter (4K only) through its list, checks the grid reloads, and
    clears it with «Reset»;
 9. checks the poster textures stay within their budget and, once the
@@ -411,9 +490,11 @@ python3 scenarios/browse.py --host <tv address> --tv-ssh root@<tv address> \
 
 `player.py` (stage 4) finds a film and a series, opens their cards and
 plays them through the TV's media server: start, seek, quality, voice,
-subtitles, the pause screen, the stream details, leaving and «Continue»
-or «From the start», the seasons screen, CH+ and CH−, the next episode
-card and the move to the next episode. `--kinopub fake` restarts the app
+subtitles, the pause screen, the stream details, leaving, going on from the
+place and «From the start» on the card, the seasons screen, CH+ and CH−,
+the next episode card, the move to the next episode and the question where
+from for an episode chosen from the list. `--parts start` only starts a
+film and says how long the picture took. `--kinopub fake` restarts the app
 once with the made-up KinoPub and normally at the end; `--kinopub real`
 uses the owner's account and opens and plays only titles rated below 5 on
 IMDb. Before it starts it checks that no other app is in front and that
@@ -427,11 +508,16 @@ python3 scenarios/player.py --host <tv address> --tv-ssh root@<tv address> \
     --tv-key <key> --code-path <app folder>/control-code --kinopub fake --parts film
 ```
 
-`pages.py` (stage 5) goes through the side menu's pages: «I'm watching»,
+`watch_player.py` presses nothing: while the owner plays something himself
+it writes down each second the phase, the position, the buffer and the
+media server's events, without titles or addresses.
+
+`pages.py` (stage 5) goes through the side menu (six sections and the
+profile, a section's pages, the tabs at the top) and its pages: «I'm watching»,
 history (red removes a title, «See all»), bookmarks (a folder opened, made
 and deleted), collections (opened, sorted, red loads all), search (two
-letters on the on-screen keyboard, a result's card, a search for its actor
-and back), settings (a device setting and the server saved and restored,
+letters on the on-screen keyboard, a result's card, searches for its
+director and an actor and back, the search remembered), settings (a device setting and the server saved and restored,
 «Continue watching» off and on, the menu kept open), live TV (a film as
 a channel plays) and the TV's keyboard (the microphone key opens it; the
 TV's own screen picture shows it). `--kinopub real` only looks: nothing is
@@ -469,7 +555,7 @@ python3 scenarios/play.py --host <tv address> --tv-ssh root@<tv address> \
     --tv-key <key> --code-path <app folder>/control-code --way luna --keep-playing
 ```
 
-All five print each check, write `summary.json` (and the snapshots) to
+All of them print each check, write `summary.json` (and the snapshots) to
 `--out`, and exit with 0 when every check passed. `--max-slow-frames` changes the limit
 of slow frames (per phase in `browse.py`); `smoke.py --keep-running` skips
 closing the app.
@@ -553,10 +639,12 @@ Facts the probe and the scenarios found on the OLED55GX3LA (webOS 5.4.1):
   an unexpected driver string.
 - **Own batch renderer, not a vector library.** The interface is
   rectangles, rounded rectangles, text, icons and posters. `gfx.rs` draws
-  them all with one shader: rounded corners and the focus shadow come from
-  a signed distance in the fragment shader, glyphs and icons share one
-  atlas, and quads are batched until the texture changes, so a screen of
-  cards costs about one draw call per poster plus one for all the text.
+  them with three small shader programs: one for letters, pictures and shapes
+  (rounded corners come from a signed distance), and two for the few quads
+  that cover much of the screen, wide gradients with noise and the film's
+  frame with its soft edges. Glyphs and icons share one atlas, and quads are
+  batched until the texture or the program changes, so a screen of cards
+  costs about one draw call per poster plus one for all the text.
   [`femtovg`](https://crates.io/crates/femtovg) (the stage 0 candidate)
   would tessellate paths and use the stencil buffer for every rounded
   shape; nothing here needs general paths at run time.

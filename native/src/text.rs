@@ -637,7 +637,8 @@ enum Warm {
 }
 
 impl Warmup {
-    /// The browsing screens at `scale` pixels per base unit, most used first.
+    /// The app's screens at `scale` pixels per base unit, most used first: a
+    /// letter made while something moves costs the frame its time.
     pub fn browsing(scale: f32, lang: crate::i18n::Lang) -> Warmup {
         use crate::i18n::Lang;
         let style = |font, px: f32| Style { font, px: (px * scale).max(6.0) };
@@ -659,7 +660,7 @@ impl Warmup {
         }
         let mut add = |s: Style, chars: &str| queue.extend(chars.chars().map(|c| Warm::Glyph(s, c)));
         add(style(NARROW, 24.0), &letters); // titles under posters of a row
-        add(style(NARROW, 22.0), &format!("{DIGITS},HDK")); // year and quality
+        add(style(NARROW, 22.0), &letters); // year and quality, new episodes
         add(style(NARROW_BOLD, 23.0), DIGITS); // ratings on posters
         add(style(REGULAR, 28.0), &letters); // plots and most other text
         add(style(REGULAR, 56.0), &letters); // the title beside the frame
@@ -677,6 +678,11 @@ impl Warmup {
         add(style(REGULAR, 30.0), &letters); // lists at the right
         add(style(MEDIUM, 34.0), &letters); // the menu
         add(style(REGULAR, 48.0), &letters); // titles of pages
+        add(style(MEDIUM, 28.0), &letters); // the player's buttons, history
+        add(style(REGULAR, 44.0), &letters); // the player's title
+        add(style(REGULAR, 26.0), DIGITS);
+        add(style(REGULAR, 30.0), DIGITS); // the player's time
+        add(style(MEDIUM, 92.0), &format!("{DIGITS}:")); // and while seeking
         Warmup { queue, next: 0, made: 0 }
     }
 
@@ -694,7 +700,7 @@ mod tests {
     }
 
     #[test]
-    fn the_browsing_screens_leave_room_in_the_atlas() {
+    fn letters_made_ahead_leave_room_in_the_atlas() {
         let t = text();
         for lang in crate::i18n::Lang::ALL {
             let mut packer = Text::empty_atlas();
@@ -713,8 +719,8 @@ mod tests {
                 };
                 assert!(packer.alloc(w, h).is_some());
             }
-            // The cards, the player and rare letters need the rest.
-            assert!(packer.used_height() < crate::gfx::ATLAS_H * 2 / 3, "{lang:?}: {} rows", packer.used_height());
+            // Rare letters and sizes need the rest.
+            assert!(packer.used_height() < crate::gfx::ATLAS_H * 4 / 5, "{lang:?}: {} rows", packer.used_height());
         }
     }
 
