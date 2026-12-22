@@ -554,6 +554,7 @@ fn or_dash(text: &str) -> &str {
 
 fn main() {
     let start = *START.get_or_init(Instant::now);
+    crash::no_core_files();
     let ms_since = |at: Instant| at.duration_since(start).as_secs_f64() * 1000.0;
     let args = Args::parse(std::env::args().skip(1));
     let commit = option_env!("KPUPPY_BUILD_COMMIT").unwrap_or("dev");
@@ -740,7 +741,11 @@ fn main() {
     // time), textures kept under 48 MB.
     let poster_cache = |limit| net_dir.as_ref().map(|d| images::DiskCache { dir: d.join("posters"), limit });
     if let Some(cache) = poster_cache(POSTER_CACHE_BYTES) {
-        std::thread::spawn(move || cache.trim());
+        let folder = data_dir.as_ref().map(|(d, _)| d.clone());
+        std::thread::spawn(move || {
+            cache.trim();
+            folder.map(|f| crash::remove_core_files(&f))
+        });
     }
     let fetcher =
         images::Fetcher { transport: Arc::clone(&transport), portraits, cache: poster_cache(POSTER_CACHE_BYTES) };

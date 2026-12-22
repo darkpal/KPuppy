@@ -7,6 +7,28 @@
 //! All of it runs in the signal handler: nothing here allocates, locks or
 //! calls more of libc than open, read and close.
 
+/// The system writes down no memory of the app when it crashes. The TV would
+/// keep it in the app's folder for ever, 130 MB at a time, with the tokens of
+/// the session in it (22 Dec 2026).
+pub fn no_core_files() {
+    let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) };
+}
+
+/// Those that builds up to 0.5.0 have left in the app's folder.
+pub fn remove_core_files(dir: &std::path::Path) -> usize {
+    let is_core = |name: &str| {
+        name.strip_prefix("core").is_some_and(|n| {
+            n.is_empty() || n.strip_prefix('.').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+    };
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    files
+        .filter(|f| f.file_name().to_str().is_some_and(is_core) && f.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|f| std::fs::remove_file(f.path()).is_ok())
+        .count()
+}
+
 /// A line put together without the heap; what does not fit is left out.
 pub struct Line {
     bytes: [u8; 240],
@@ -221,6 +243,19 @@ b6f00000-b6f01000 r-xp 00000000 00:00 0          [sigpage]
         assert_eq!(told(0xb602_1234, 0x0042_0010), "in libmali one.so.0 at 0x21234 from kpuppy-native at 0x410010");
         // No file's: a call of nothing, the heap.
         assert_eq!(told(0, 0x01a0_0000), "in 0x0 from 0x1a00000");
+    }
+
+    #[test]
+    fn what_a_crash_left_is_removed_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("kpuppy-core-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("core.7")).unwrap();
+        for name in ["core", "core.28310", "core.", "core.log", "core.12a", "score.1", "home.json"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        assert_eq!(remove_core_files(&dir), 2);
+        assert!(!dir.join("core").exists() && !dir.join("core.28310").exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 6);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
