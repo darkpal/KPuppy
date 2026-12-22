@@ -1350,6 +1350,10 @@ impl Browse {
         self.menu.sub = None;
         self.area = Area::Content;
         self.on_tabs = false;
+        if fresh && let Some(section) = id.section() {
+            // Where it was left, but on its cards, not on a filter.
+            self.grids[section.index()].area = GridArea::Cards;
+        }
         if id == MenuId::Profile && self.profile.user.is_none() && !self.profile.failed {
             self.profile.requested = false;
         }
@@ -2375,6 +2379,10 @@ pub mod tests {
         b.select(MenuId::Series, 0.0);
         b.press(Button::Up, 1.0);
         assert_eq!(b.grid().unwrap().area, GridArea::Filters, "Up from the top row goes to the filters");
+        b.select(MenuId::Movies, 1.1);
+        b.select(MenuId::Series, 1.2);
+        assert_eq!(b.grid().unwrap().area, GridArea::Cards, "opened again: on its cards");
+        b.press(Button::Up, 1.3);
         let kinds = filter_kinds(Section::Series);
         assert_eq!(kinds.len(), 8, "series can be filtered to finished ones");
         assert_eq!(b.chip_count(Section::Series), 8, "no «Reset» while nothing is set");
