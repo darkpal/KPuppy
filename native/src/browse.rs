@@ -1884,6 +1884,10 @@ impl Browse {
                 self.on_tabs = false;
                 let out = self.pages.press(page, Button::Ok, self.view, self.lang, now);
                 self.page_outcome(out, now)
+            } else if self.pages.beside(page, x, y, self.view.0) {
+                // Beside an open list or dialog: it closes.
+                let out = self.pages.press(page, Button::Back, self.view, self.lang, now);
+                self.page_outcome(out, now)
             } else {
                 Outcome::None
             };
@@ -2109,6 +2113,23 @@ pub mod tests {
         assert_eq!(b.grid_cell(grid, 6, 0.0).1, 222.0 + b.grid_pitch().1);
         assert_eq!(MenuId::Movies.label(Lang::Ru), "Фильмы");
         assert_eq!(MenuId::Movies.label(Lang::Uk), "Фільми");
+    }
+
+    #[test]
+    fn a_click_beside_an_open_list_closes_it() {
+        let mut b = browse();
+        b.select(MenuId::Search, 0.0);
+        b.pointer_active = true;
+        b.pages.search.dropdown = Some(1);
+        b.click(1700.0, 900.0, 1.0);
+        assert_eq!(b.pages.search.dropdown, Some(1), "below its lines nothing happens");
+        b.click(700.0, 100.0, 2.0);
+        assert_eq!(b.pages.search.dropdown, None);
+        assert_eq!(b.area, Area::Content);
+        b.select(MenuId::Settings, 3.0);
+        b.pages.settings.dropdown = Some((crate::settings_page::Row::Quality, 0));
+        b.click(700.0, 600.0, 4.0);
+        assert_eq!(b.pages.settings.dropdown, None);
     }
 
     #[test]

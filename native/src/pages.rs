@@ -287,6 +287,18 @@ impl Pages {
         }
     }
 
+    /// A list or a dialog is open and the point is beside it: a click there
+    /// closes it (the owner, 22 Dec 2026).
+    pub fn beside(&self, id: MenuId, x: f32, y: f32, view_w: f32) -> bool {
+        let panel = x < view_w - crate::browse::PANEL_W;
+        match id {
+            MenuId::Search => self.search.dropdown.is_some() && panel,
+            MenuId::Settings => self.settings.dropdown.is_some() && panel,
+            MenuId::Bookmarks => self.bookmarks.beside_dialog(x, y),
+            _ => false,
+        }
+    }
+
     /// The colour key whose hint is under the pointer.
     pub fn key_at(&self, x: f32, y: f32) -> Option<Button> {
         let dots = HINTS_AT.with(|c| c.borrow().iter().find(|(r, _)| over(r, x, y)).map(|h| h.1))?;

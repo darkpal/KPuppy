@@ -22,6 +22,19 @@ use crate::pages::{PageOut, UNDER_TITLE, empty_note, heading, hint_line, inside,
 use crate::text::REGULAR;
 use crate::theme;
 
+/// Where the dialog was drawn last, for the pointer: its box, its keyboard,
+/// and what can be chosen, by the focus it takes.
+#[derive(Default)]
+struct DialogAt {
+    whole: Option<[f32; 4]>,
+    keys: Option<(f32, f32)>,
+    places: Vec<(usize, [f32; 4])>,
+}
+
+fn over(r: &[f32; 4], x: f32, y: f32) -> bool {
+    x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
     /// A new folder: the name field (0), Cancel (1), OK (2); the keyboard
@@ -45,6 +58,7 @@ pub struct BookmarksPage {
     pub grid: CardGrid,
     page: u32,
     pub dialog: Option<Dialog>,
+    dialog_at: RefCell<DialogAt>,
     /// The dialog as drawn last, with its text: it fades when closed.
     dialog_was: RefCell<Option<(Dialog, String)>>,
     busy: bool,
@@ -320,9 +334,28 @@ impl BookmarksPage {
         self.covers.moving(now) || self.grid.scroll.moving(now)
     }
 
+    /// The dialog is open and the point is not on it.
+    pub fn beside_dialog(&self, x: f32, y: f32) -> bool {
+        self.dialog.is_some() && !self.dialog_at.borrow().whole.is_some_and(|r| over(&r, x, y))
+    }
+
+    /// In the dialog: a key of its keyboard, the name, a button.
+    fn point_dialog(&mut self, x: f32, y: f32) -> bool {
+        let at = self.dialog_at.borrow();
+        let hit = at.places.iter().find(|(_, r)| over(r, x, y)).map(|p| p.0);
+        match &mut self.dialog {
+            Some(Dialog::Create { keyboard: Some(k), .. }) => at.keys.is_some_and(|keys| k.point(x, y, keys)),
+            Some(Dialog::Create { focus, .. } | Dialog::Delete { focus }) => {
+                *focus = hit.unwrap_or(*focus);
+                hit.is_some()
+            }
+            None => false,
+        }
+    }
+
     pub fn pointer(&mut self, x: f32, y: f32) -> bool {
         if self.dialog.is_some() {
-            return false;
+            return self.point_dialog(x, y);
         }
         if self.open.is_some() {
             return match self.grid.hit(x, y) {
@@ -442,6 +475,7 @@ impl BookmarksPage {
         };
         let h = pad + 53.0 + 26.0 + middle + 36.0 + 76.0 + pad;
         let (x, y) = ((view.0 - w) / 2.0, (view.1 - h) / 2.0 + rise);
+        let mut places = DialogAt { whole: Some([x, y, w, h]), ..DialogAt::default() };
         p.round_rect(x, y, w, h, 18.0, Color([24, 26, 33, (255.0 * v) as u8]));
         let white = alpha(WHITE, v);
         p.text_box(REGULAR, 44.0, 53.0, x + pad, y + pad, title, white, w - 2.0 * pad);
@@ -461,6 +495,8 @@ impl BookmarksPage {
                 if on {
                     look::focus_button(p, id, rect, theme::BUTTON_RADIUS);
                 }
+                places.places.push((0, rect));
+                places.keys = Some((x + pad, at + 84.0 + 22.0));
                 at += 84.0;
                 if let Some(k) = keyboard {
                     layer(p, v * (room * 2.0 - 1.0), true, |p| k.draw(p, x + pad, at + 22.0, true, lang));
@@ -482,9 +518,12 @@ impl BookmarksPage {
             let on = !typing && focus == Some(i);
             let id = look::name_of("dialog", i as u64, 0);
             let kind = if i == 1 { look::Kind::Main } else { look::Kind::Plain };
-            look::button(p, id, [right - bw, at, bw, 76.0], &label, kind, on, self.busy && i == 1, v);
+            let rect = [right - bw, at, bw, 76.0];
+            look::button(p, id, rect, &label, kind, on, self.busy && i == 1, v);
+            places.places.push((i + usize::from(matches!(d, Dialog::Create { .. })), rect));
             right -= bw + 20.0;
         }
+        *self.dialog_at.borrow_mut() = places;
     }
 
     #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
@@ -518,6 +557,25 @@ mod tests {
         Ok(Arc::new(Data::Folders(
             (1..=n).map(|id| Folder { id, title: format!("F{id}"), count: id as u32 }).collect(),
         )))
+    }
+
+    #[test]
+    fn the_pointer_uses_the_dialogs() {
+        let view = (1920.0, 1080.0);
+        let mut b = BookmarksPage::default();
+        b.answer(&Ticket::Folders, &folders(2), 0.0);
+        b.dialog = Some(Dialog::Delete { focus: 1 });
+        let places = vec![(1, [900.0, 600.0, 100.0, 76.0]), (0, [700.0, 600.0, 100.0, 76.0])];
+        b.dialog_at.replace(DialogAt { whole: Some([500.0, 300.0, 860.0, 400.0]), keys: None, places });
+        assert!(b.beside_dialog(100.0, 100.0) && !b.beside_dialog(600.0, 350.0));
+        assert!(!b.pointer(600.0, 350.0), "on the dialog, but on no button");
+        assert!(b.pointer(720.0, 610.0));
+        b.press(Button::Ok, view, 0.0);
+        assert!(b.dialog.is_none() && !b.beside_dialog(100.0, 100.0), "Cancel");
+        // The keyboard's keys, and only they, while a name is typed.
+        b.dialog = Some(Dialog::Create { focus: 0, keyboard: Some(Keyboard::new(b.lang, "", 60)), name: "".into() });
+        b.dialog_at.borrow_mut().keys = Some((520.0, 400.0));
+        assert!(b.pointer(530.0, 410.0) && !b.pointer(910.0, 1000.0));
     }
 
     #[test]
