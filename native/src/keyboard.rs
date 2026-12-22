@@ -1,8 +1,8 @@
 //! The on-screen keyboard (native/SPEC.md, section 10: «поиск с экранной
 //! клавиатурой»). The web app types with the TV's own keyboard, which a
 //! native app does not get, so the app draws one: letters in alphabetical
-//! order as TV apps lay them out for the remote, Russian, Ukrainian and
-//! English, digits, space, delete, clear and «Done». The microphone key
+//! order as TV apps lay them out for the remote, Russian, Ukrainian, English
+//! and German, digits, space, delete, clear and «Done». The microphone key
 //! lets the words be spoken (src/voice.rs), or opens the TV's own keyboard,
 //! whose voice input types into the same field (proposal 16).
 
@@ -19,6 +19,7 @@ pub enum Layout {
     Ru,
     Uk,
     En,
+    De,
 }
 
 impl Layout {
@@ -27,6 +28,7 @@ impl Layout {
             Layout::Ru => ["абвгдеёжзий", "клмнопрстуф", "хцчшщъыьэюя"],
             Layout::Uk => ["абвгґдеєжзи", "іїйклмнопрс", "туфхцчшщьюя"],
             Layout::En => ["abcdefghijk", "lmnopqrstuv", "wxyz.,'!?-&"],
+            Layout::De => ["abcdefghijk", "lmnopqrstuv", "wxyzäöüß,-&"],
         }
     }
 
@@ -35,15 +37,18 @@ impl Layout {
             Layout::Ru => "RU",
             Layout::Uk => "UK",
             Layout::En => "EN",
+            Layout::De => "DE",
         }
     }
 
-    /// The app's language first, then the others.
+    /// The app's language first, then the others; German has all the letters
+    /// of English.
     pub fn cycle(lang: Lang) -> [Layout; 3] {
         match lang {
             Lang::Uk => [Layout::Uk, Layout::En, Layout::Ru],
             Lang::Ru => [Layout::Ru, Layout::En, Layout::Uk],
-            _ => [Layout::En, Layout::Ru, Layout::Uk],
+            Lang::De => [Layout::De, Layout::Ru, Layout::Uk],
+            Lang::En => [Layout::En, Layout::Ru, Layout::Uk],
         }
     }
 }
@@ -111,12 +116,12 @@ impl Keyboard {
     }
 
     /// The language it types, for the words to be spoken.
-    pub fn spoken(&self, app: Lang) -> Lang {
+    pub fn spoken(&self) -> Lang {
         match self.layouts[self.layout] {
             Layout::Ru => Lang::Ru,
             Layout::Uk => Lang::Uk,
-            Layout::En if app == Lang::De => Lang::De,
             Layout::En => Lang::En,
+            Layout::De => Lang::De,
         }
     }
 
@@ -387,8 +392,18 @@ mod tests {
         assert_eq!(k.press(Button::Red), KeyOut::None, "nothing left to clear");
         assert!(k.text.is_empty());
         // Every letter row has eleven keys.
-        for l in [Layout::Ru, Layout::Uk, Layout::En] {
+        for l in [Layout::Ru, Layout::Uk, Layout::En, Layout::De] {
             assert!(l.rows().iter().all(|r| r.chars().count() == COLUMNS), "{l:?}");
         }
+        // In German: its own letters, and spoken words in it.
+        let mut k = Keyboard::new(Lang::De, "", 20);
+        k.press(Button::Down);
+        k.press(Button::Down);
+        for _ in 0..4 {
+            k.press(Button::Right);
+        }
+        k.press(Button::Ok);
+        assert_eq!(k.text, "ä");
+        assert_eq!(k.spoken(), Lang::De);
     }
 }

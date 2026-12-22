@@ -888,7 +888,7 @@ impl Listener for SearchPage {
     }
 
     fn spoken(&self) -> Lang {
-        self.keyboard.spoken(self.lang)
+        self.keyboard.spoken()
     }
 
     fn stop(&mut self) {

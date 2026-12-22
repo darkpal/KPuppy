@@ -6,6 +6,10 @@ Feed used by Homebrew Channel:
 
 That file’s `manifestUrl` must point at the **current** release manifest. Updating only the GitHub Release is not enough if `apps.json` still pins an older tag.
 
+KPuppy Native is the feed's second entry and has its own release workflow:
+see [native/README.md](../native/README.md#releasing). The steps below are
+the web app's.
+
 ## Steps (automated)
 
 `.github/workflows/release.yml` publishes the release. One commit on `main` is

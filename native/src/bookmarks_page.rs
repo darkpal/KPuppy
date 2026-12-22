@@ -575,7 +575,7 @@ impl Listener for BookmarksPage {
 
     fn spoken(&self) -> crate::i18n::Lang {
         match &self.dialog {
-            Some(Dialog::Create { keyboard: Some(k), .. }) => k.spoken(self.lang),
+            Some(Dialog::Create { keyboard: Some(k), .. }) => k.spoken(),
             _ => self.lang,
         }
     }

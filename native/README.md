@@ -5,7 +5,8 @@ app in this repository and installed side by side with it as
 `com.kpuppy.native`. The specification is in [`SPEC.md`](SPEC.md) (in
 Russian); progress reports for the owner are in [`STATUS.md`](STATUS.md).
 
-Status: **stage 5** — the rest of the screens. Since stage 4 a title's
+Status: **stage 6** — the release. What users get is in
+[`CHANGELOG.md`](CHANGELOG.md). Since stage 4 a title's
 card, its seasons and the player play KinoPub's streams through the TV's
 media server. Stage 5 adds the side menu's other pages, as the web app has
 them: search (words on an on-screen keyboard or the TV's own keyboard, with
@@ -30,8 +31,7 @@ shown at once on the next start. Stage 1's engine draws it all: on the
 owner's TV the rows and grids scroll without dropped frames (measurements
 in `STATUS.md`). The diagnostics screen (Up Up Down Down Left Right Left
 Right) has the journal, "Send report", the frame counter switch and stage
-0's probe; test builds add a control channel for scenario tests. The
-release (stage 6) comes next (SPEC.md, section 10).
+0's probe; test builds add a control channel for scenario tests.
 
 The web app in the repository root is unaffected by anything in `native/`.
 
@@ -99,7 +99,7 @@ native/
   assets/i18n-native.tsv      strings only the native app has
   testdata/                   test posters (public domain), drawn portraits and titles, for tests
                               and the fake server
-  webos/                      appinfo.json template and icons
+  webos/                      appinfo.json template, icons, the entry of the Homebrew Channel feed
   scripts/
     build-webos.sh            ARM build, ELF check, IPK and Homebrew manifest
     fetch-webos-sysroot.sh    downloads the webOS sysroot (checksum pinned)
@@ -107,6 +107,7 @@ native/
     import-translations.py    copies the web app's strings to assets/i18n.tsv
     cut-fonts.py              makes assets/fonts from the whole Fira Sans families
     licenses.py               the notices of the libraries inside, for the package
+    release.py                version, notes and feed entry of a release (tests: test_release.py)
     film.sh                   records a film of the interface on a computer
   scenarios/                  scenario tests over the control channel, fake KinoPub server
   report-relay/               the report relay (one function, own README)
@@ -293,8 +294,8 @@ manifest.
 
 The photos of directors and actors come from TMDB, which wants a key. The
 app's key is not in the repository: a build takes it from the environment
-(`KPUPPY_TMDB_KEY`), and the pre-release workflow gives it the repository's
-secret `TMDB_KEY`. In the package it is masked, which hides it from programs
+(`KPUPPY_TMDB_KEY`), and the workflows of releases and pre-releases give it
+the repository's secret `TMDB_KEY`. In the package it is masked, which hides it from programs
 that look for keys, not from a person. A build without it is complete too:
 the photos then come from Wikipedia, as they do where TMDB does not answer.
 
@@ -334,8 +335,9 @@ How the build works:
 
 ## Installing on the TV
 
-Until the app is in the Homebrew feed (stage 6 of the specification), install
-the IPK from the GitHub pre-release (`native-v<version>`) with the webOS CLI,
+Users install releases from Homebrew Channel: the repository
+`https://git.new/kpuppy` has the app next to the web app. An IPK of a
+release, a pre-release or one's own build goes on the TV with the webOS CLI,
 the same way the web app's `npm run deploy` does:
 
 ```bash
@@ -350,14 +352,42 @@ the TV"). The test build has the same app id, so installing it replaces the
 release build and the other way round; the launcher shows it as
 "KPuppy Native TEST".
 
+## Releasing
+
+A release reaches everybody who has the repository in Homebrew Channel, so
+the agent makes one only after the owner's clear yes. One commit on `main` is
+enough:
+
+1. `version` in `Cargo.toml` (and `Cargo.lock`: `cargo check` writes it): a
+   number that no release or pre-release has had.
+2. In `CHANGELOG.md` the first heading becomes that version and the day,
+   `## 0.6.0 — 22 декабря 2026`, over what users will notice since the last
+   release, in Russian. For the work after it a new first heading,
+   `## Следующая версия`, comes in a later commit.
+
+`.github/workflows/native-release.yml` sees the version in the changelog and
+does the rest in about ten minutes: it checks that the secret `TMDB_KEY` is
+there and that TMDB takes it, runs the tests, builds, publishes the GitHub
+release `native-v<version>` (never as the "latest" one, which is the web
+app's), and only then points `com.kpuppy.native` in `homebrew/apps.json` at
+it with a commit of its own. If a step fails, users see nothing of it; fix it
+and press **Run workflow** (Actions → Native release): what is done already
+is skipped. The name and the description in the feed are in
+`webos/homebrew.json`; `scripts/release.py` writes the entry and leaves the
+web app's as it is.
+
+An update through Homebrew Channel goes the same way as
+`scenarios/install-on-tv.sh`, over the app's own folder, and keeps the
+sign-in and the settings.
+
 ## Pre-releases
 
 `.github/workflows/native-prerelease.yml` publishes a pre-release
-`native-v<version>`, the version being the one in `Cargo.toml`. Once the
-owner approves a stage, he presses **Run workflow** on `main` (Actions →
-Native pre-release), and the run tags the commit it built. The agent cannot
-start it: its session may push commits to `main`, but GitHub refuses it
-tags and writes through the API. Pushing a matching tag works too:
+`native-v<version>` for a trial, the version being the one in `Cargo.toml`.
+The owner presses **Run workflow** on `main` (Actions → Native pre-release),
+and the run tags the commit it built. The agent cannot start it: its session
+may push commits to `main`, but GitHub refuses it tags and writes through the
+API. Pushing a matching tag works too:
 
 ```bash
 git fetch origin
@@ -372,8 +402,7 @@ pre-release with their checksums in the description. Pre-releases are never
 marked as the latest release, so the web app's "latest release" link and its
 Homebrew feed are unaffected. A tag that does not match `Cargo.toml` fails
 the run, and an existing release is never overwritten: to publish again,
-delete that release and tag or raise the version. Full releases and the
-Homebrew feed entry are stage 6.
+delete that release and tag or raise the version.
 
 ## Test builds and the control channel
 
@@ -702,26 +731,32 @@ Facts the probe and the scenarios found on the OLED55GX3LA (webOS 5.4.1):
   The web app's Material icons and rating logos are SVG paths; kurbo parses
   them (arcs included) and the rasterizer turns them into antialiased
   coverage once per size, into the atlas. Both are small and pure Rust.
-- **Posters with [`zune-jpeg`](https://crates.io/crates/zune-jpeg).** A pure
-  Rust JPEG decoder with DCT scaling (decoding a large poster straight at a
-  half, quarter or eighth of its size). Downloading, decoding, the cover
+- **Posters with libjpeg-turbo
+  ([`mozjpeg-sys`](https://crates.io/crates/mozjpeg-sys)) and libwebp
+  ([`libwebp-sys`](https://crates.io/crates/libwebp-sys)).** C libraries with
+  NEON code: a decoder in Rust took 1.5 s for one of KinoPub's 4K frames on
+  the TV, these take 0.25 s. They decode a large picture straight at a part
+  of its size. Downloading, decoding, the cover
   crop and the Catmull-Rom scaling (`images.rs`) run on four worker threads
   at a lower priority (they mostly wait for the network); the render thread
   uploads at most four finished posters per frame and stops after 2 ms.
   Textures stay under 48 MB, the least recently drawn go first. Downloaded
-  posters stay on disk, 150 MB at most. A few of KinoPub's posters and
-  banners are PNG or WebP: [`zune-png`](https://crates.io/crates/zune-png)
-  and [`image-webp`](https://crates.io/crates/image-webp) decode those, both
-  pure Rust.
+  posters stay on disk, 150 MB at most. The few PNG pictures are for
+  [`zune-png`](https://crates.io/crates/zune-png), in Rust.
+- **Faces by [PICO](https://github.com/nenadmarkus/pico).** Only what its
+  authors taught it, 210 KB in `assets/faces`; the hundred lines that read it
+  are in `faces.rs`. A photo takes about 2 ms on a computer, on a worker
+  thread, and never leaves the TV.
 - **HTTPS with [`ureq`](https://crates.io/crates/ureq) 2 and
   [`rustls`](https://crates.io/crates/rustls)** (crypto from
   [`ring`](https://crates.io/crates/ring), root certificates from
   `webpki-roots`). A blocking client is enough: requests run on worker
   threads, never on the render thread. rustls instead of the TV's OpenSSL:
   no dependency on the system's library version, and certificates the
-  app carries. ring is the one piece of C and assembly, compiled against
-  the sysroot's glibc 2.12 headers and without the stack protector (its
-  canary would tie the binary to the dynamic loader on 32-bit ARM).
+  app carries. ring's C and assembly, like the picture decoders', are
+  compiled against the sysroot's glibc 2.12 headers and without the stack
+  protector (its canary would tie the binary to the dynamic loader on 32-bit
+  ARM).
 - **[`serde_json`](https://crates.io/crates/serde_json)** reads KinoPub's
   answers leniently (numbers that come as strings, nulls).
 - **[`qrcode`](https://crates.io/crates/qrcode)** (without its image
@@ -731,7 +766,8 @@ Facts the probe and the scenarios found on the OLED55GX3LA (webOS 5.4.1):
 - **[`miniz_oxide`](https://crates.io/crates/miniz_oxide)**, test builds
   only: compresses `SNAPSHOT` PNGs.
 
-No other dependencies; nothing else is compiled from C.
+No other dependencies; from C are ring, the two picture decoders and
+`csrc/jpeg.c`, which calls one of them.
 
 ## Test data
 

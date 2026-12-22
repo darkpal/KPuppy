@@ -137,7 +137,7 @@ cat > "dist/$APP_ID.manifest.json" <<JSON
   "version": "$VERSION",
   "type": "native",
   "title": "KPuppy Native",
-  "appDescription": "Native KinoPub client for LG webOS TV (preview)",
+  "appDescription": "Native KinoPub client for LG webOS TV",
   "iconUri": "https://raw.githubusercontent.com/$REPO/main/native/webos/icon.png",
   "sourceUrl": "https://github.com/$REPO/tree/main/native",
   "rootRequired": false,

@@ -2,9 +2,8 @@ name: Native
 
 # Tests and builds KPuppy Native (native/) and keeps the IPK as a workflow
 # artifact. Runs only for changes in native/ or in this file; the web app's
-# release workflow is separate and unaffected. Pre-releases come from
-# native-prerelease.yml when the owner pushes a native-v* tag; full releases
-# are stage 6 of native/SPEC.md.
+# release workflow is separate and unaffected. Releases come from
+# native-release.yml, pre-releases for a trial from native-prerelease.yml.
 on:
   push:
     branches: [main]
@@ -43,6 +42,9 @@ jobs:
 
       - name: Check the scenario scripts
         run: python3 -m py_compile scenarios/*.py
+
+      - name: Test the release script
+        run: python3 scripts/test_release.py
 
       - name: Test the report relay
         working-directory: native/report-relay

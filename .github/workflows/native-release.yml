@@ -1,0 +1,195 @@
+name: Native release
+
+# Releases KPuppy Native to everybody once the first heading of
+# native/CHANGELOG.md is the version of native/Cargo.toml, for example
+# "## 0.6.0 — 22 декабря 2026" (native/README.md, Releasing). The run then
+# - tests and builds as native.yml does, with read-only rights and the
+#   repository's key for TMDB;
+# - publishes the GitHub release native-v<version> with the IPK, its Homebrew
+#   Channel manifest and SHA256SUMS. It is never the "latest" release: that
+#   link belongs to the web app;
+# - points com.kpuppy.native in homebrew/apps.json at it with a commit to
+#   main. This comes last: the feed never leads to files that are not there,
+#   and a build that failed changes nothing for anybody.
+# What is done already is skipped, so a run can be repeated (Run workflow).
+# The web app's release.yml is separate, and the commit to the feed does not
+# start it.
+on:
+  push:
+    branches: [main]
+    paths:
+      - native/CHANGELOG.md
+      - .github/workflows/native-release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      exists: ${{ steps.check.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Is there a version to release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 native/scripts/test_release.py
+          version="$(python3 native/scripts/release.py version)"
+          if [ -z "$version" ]; then
+            echo "native/CHANGELOG.md does not begin with a version: nothing to release."
+            exit 0
+          fi
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Releases come from main, not from $GITHUB_REF."
+            exit 1
+          fi
+          tag="native-v$version"
+          if kind="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease 2>/dev/null)"; then
+            if [ "$kind" = true ]; then
+              echo "::error::$tag is a pre-release already. A release needs a new version in native/Cargo.toml and native/CHANGELOG.md."
+              exit 1
+            fi
+            echo "$tag is released already; only the feed is looked at."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.version != '' && needs.check.outputs.exists == 'false'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v4
+
+      # Photos of directors and actors come from TMDB with the app's key; a
+      # release without it would show far fewer of them.
+      - name: Check the key for TMDB
+        env:
+          KEY: ${{ secrets.TMDB_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEY" ]; then
+            echo "::error::The repository has no secret TMDB_KEY (Settings → Secrets and variables → Actions). Add the key for the TMDB API there and run this again."
+            exit 1
+          fi
+          # Both kinds TMDB gives; curl reads the key from its input, not from its arguments.
+          status="$(case "$KEY" in
+            *.*) printf 'header = "Authorization: Bearer %s"\nurl = "https://api.themoviedb.org/3/configuration"\n' "$KEY" ;;
+            *) printf 'url = "https://api.themoviedb.org/3/configuration?api_key=%s"\n' "$KEY" ;;
+          esac | curl -sS -m 30 --retry 3 -o /dev/null -w '%{http_code}' --config -)"
+          if [ "$status" != 200 ]; then
+            echo "::error::TMDB answers $status to the key in the secret TMDB_KEY. It must be the API key alone, without spaces or line breaks."
+            exit 1
+          fi
+
+      - name: Install the ARM cross linker
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi
+
+      - name: Install the pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Test the app
+        run: cargo test --locked
+
+      - name: Test the app with the control channel (test builds)
+        run: cargo test --locked --features test-channel
+
+      - name: Build the IPK
+        env:
+          KPUPPY_TMDB_KEY: ${{ secrets.TMDB_KEY }}
+        run: ./scripts/build-webos.sh
+
+      - name: Write checksums and the text of the release
+        run: |
+          (cd dist && sha256sum -- *.ipk *.manifest.json > SHA256SUMS && cat SHA256SUMS)
+          python3 scripts/release.py notes dist > dist/notes.md
+          cat dist/notes.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kpuppy-native-release
+          path: |
+            native/dist/*.ipk
+            native/dist/*.manifest.json
+            native/dist/SHA256SUMS
+            native/dist/notes.md
+          if-no-files-found: error
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kpuppy-native-release
+          path: dist
+
+      - name: Publish the release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS
+          gh release create "native-v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+            --title "KPuppy Native $VERSION" --notes-file notes.md \
+            "com.kpuppy.native_${VERSION}_arm.ipk" com.kpuppy.native.manifest.json SHA256SUMS
+
+  feed:
+    needs: [check, publish]
+    if: >-
+      !cancelled() && needs.check.outputs.version != '' &&
+      (needs.check.outputs.exists == 'true' || needs.publish.result == 'success')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Point the Homebrew Channel feed at the release
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Somebody may push to main meanwhile: then once more, from there.
+          for try in 1 2 3 4 5; do
+            git fetch -q origin main
+            git reset -q --hard origin/main
+            python3 native/scripts/release.py feed homebrew/apps.json "$VERSION"
+            if git diff --quiet; then
+              echo "The feed is at $VERSION already."
+              exit 0
+            fi
+            git diff
+            # The manifest it leads to is there and is about this version.
+            url="$(sed -n 's/.*"manifestUrl": "\(.*com\.kpuppy\.native.*\)".*/\1/p' homebrew/apps.json)"
+            curl -sSfL --retry 5 --retry-all-errors "$url" | grep -F "\"version\": \"$VERSION\""
+            git commit -q -m "Homebrew feed: KPuppy Native $VERSION" -- homebrew/apps.json
+            if git push -q origin HEAD:main; then exit 0; fi
+            sleep "$((try * 5))"
+          done
+          echo "::error::Could not push homebrew/apps.json to main."
+          exit 1
