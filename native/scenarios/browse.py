@@ -45,9 +45,9 @@ from tv import TV  # noqa: E402
 # goes to the fourth poster, then the row runs under it, until its last
 # poster ends at the right margin.
 ROW_LEFT = 144
-CARD_STEP = 272
+CARD_STEP = 254
 FOCUS_SLOT_X = ROW_LEFT + 3 * CARD_STEP
-ROW_END_X = 1920 - 90 - 240
+ROW_END_X = 1920 - 90 - 224
 
 
 def near(x, want):
