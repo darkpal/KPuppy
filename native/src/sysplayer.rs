@@ -4,12 +4,9 @@
 //! picture and where to start. The stream's address never reaches the
 //! journal: only whether the TV took it.
 
-use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-const LUNA: &str = "/usr/bin/luna-send-pub";
 const APP: &str = "com.webos.app.photovideo";
 
 /// What applicationManager/launch is sent: the web app's payload.
@@ -51,35 +48,7 @@ pub fn launch(url: &str, title: &str, thumbnail: &str, start: u32) -> mpsc::Rece
 }
 
 fn send(payload: &str) -> Result<(), String> {
-    if !Path::new(LUNA).exists() {
-        return Err("no luna-send-pub (not a TV)".into());
-    }
-    let mut child = Command::new(LUNA)
-        .args(["-n", "1", "luna://com.webos.applicationManager/launch", payload])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("luna-send-pub: {e}"))?;
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() > Duration::from_secs(5) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("no answer in 5 s".into());
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    let mut out = String::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        use std::io::Read;
-        let _ = stdout.read_to_string(&mut out);
-    }
-    answer(&out)
+    answer(&crate::bus::ask("luna://com.webos.applicationManager/launch", payload, Duration::from_secs(5))?)
 }
 
 /// The launch's answer, reduced to what may be logged.

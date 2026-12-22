@@ -1,0 +1,249 @@
+//! Where the program was when a fatal signal came, for the journal's last
+//! line: the library, the address in it, who called and what was touched
+//! ("fatal signal 11 in libGLESv2.so.2 at 0x1a2b from kpuppy-native at
+//! 0x3c4d touching 0x0"). `addr2line` finds the line of the program by such
+//! an address (native/README.md).
+//!
+//! All of it runs in the signal handler: nothing here allocates, locks or
+//! calls more of libc than open, read and close.
+
+/// A line put together without the heap; what does not fit is left out.
+pub struct Line {
+    bytes: [u8; 240],
+    len: usize,
+}
+
+impl Line {
+    pub fn text(&mut self, text: &[u8]) {
+        for &b in text {
+            if self.len < self.bytes.len() {
+                self.bytes[self.len] = b;
+                self.len += 1;
+            }
+        }
+    }
+
+    fn number(&mut self, mut n: usize, base: usize) {
+        let mut digits = [0u8; 20];
+        let mut at = digits.len();
+        loop {
+            at -= 1;
+            digits[at] = b"0123456789abcdef"[n % base];
+            n /= base;
+            if n == 0 || at == 0 {
+                break;
+            }
+        }
+        self.text(&digits[at..]);
+    }
+
+    fn address(&mut self, n: usize) {
+        self.text(b"0x");
+        self.number(n, 16);
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+/// An address by the file whose code is there, if it is a file's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    name: [u8; 48],
+    len: usize,
+    at: usize,
+}
+
+impl Place {
+    fn told(&self, line: &mut Line, how: &[u8]) {
+        line.text(how);
+        if self.len > 0 {
+            line.text(&self.name[..self.len]);
+            line.text(b" at ");
+        }
+        line.address(self.at);
+    }
+}
+
+/// /proc/self/maps, taken byte by byte: "<start>-<end> <rights> <offset>
+/// <device> <inode>  <path>".
+struct Maps {
+    places: [Place; 2],
+    known: [bool; 2],
+    field: u8,
+    start: usize,
+    end: usize,
+    inode: usize,
+    /// The last part of the path.
+    name: [u8; 48],
+    len: usize,
+    /// The file of the line before, and where its first piece is.
+    file: usize,
+    base: usize,
+}
+
+impl Maps {
+    fn new(addresses: [usize; 2]) -> Maps {
+        Maps {
+            places: addresses.map(|at| Place { name: [0; 48], len: 0, at }),
+            known: [false; 2],
+            field: 0,
+            start: 0,
+            end: 0,
+            inode: 0,
+            name: [0; 48],
+            len: 0,
+            file: 0,
+            base: 0,
+        }
+    }
+
+    fn take(&mut self, b: u8) {
+        let digit = (b as char).to_digit(16).map_or(0, |d| d as usize);
+        match (self.field, b) {
+            (_, b'\n') => self.line(),
+            (0, b'-') => self.field = 1,
+            (1..=4, b' ') => self.field += 1,
+            (5, b' ') if self.inode > 0 => self.field = 6,
+            (5, b' ') => {}
+            (0, _) => self.start = (self.start << 4) | digit,
+            (1, _) => self.end = (self.end << 4) | digit,
+            (5, b'0'..=b'9') => self.inode = self.inode.wrapping_mul(10).wrapping_add(digit),
+            // "[heap]": no file.
+            (5, _) => self.field = 7,
+            (6, b'/') => self.len = 0,
+            (6, _) if self.len < self.name.len() && (b != b' ' || self.len > 0) => {
+                self.name[self.len] = b;
+                self.len += 1;
+            }
+            _ => {}
+        }
+    }
+
+    fn line(&mut self) {
+        if self.inode > 0 {
+            if self.inode != self.file {
+                (self.file, self.base) = (self.inode, self.start);
+            }
+            for (place, known) in self.places.iter_mut().zip(&mut self.known) {
+                if !*known && (self.start..self.end).contains(&place.at) {
+                    *known = true;
+                    (place.name, place.len) = (self.name, self.len);
+                    place.at -= self.base;
+                }
+            }
+        }
+        (self.field, self.start, self.end, self.inode, self.len) = (0, 0, 0, 0, 0);
+    }
+}
+
+fn places(addresses: [usize; 2]) -> [Place; 2] {
+    let mut maps = Maps::new(addresses);
+    let fd = unsafe { libc::open(c"/proc/self/maps".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if fd >= 0 {
+        let mut piece = [0u8; 512];
+        loop {
+            let n = unsafe { libc::read(fd, piece.as_mut_ptr().cast(), piece.len()) };
+            if n <= 0 {
+                break;
+            }
+            piece[..n as usize].iter().for_each(|&b| maps.take(b));
+        }
+        unsafe { libc::close(fd) };
+    }
+    maps.places
+}
+
+/// The instruction that was running and the one after the last call, if the
+/// processor keeps it at hand.
+fn registers(context: *mut libc::c_void) -> [usize; 2] {
+    if context.is_null() {
+        return [0, 0];
+    }
+    let at = unsafe { &(*context.cast::<libc::ucontext_t>()).uc_mcontext };
+    #[cfg(target_arch = "arm")]
+    // The last bit of the second tells Thumb code.
+    return [at.arm_pc as usize, at.arm_lr as usize & !1];
+    #[cfg(target_arch = "x86_64")]
+    return [at.gregs[libc::REG_RIP as usize] as usize, 0];
+    #[cfg(not(any(target_arch = "arm", target_arch = "x86_64")))]
+    {
+        let _ = at;
+        [0, 0]
+    }
+}
+
+/// The journal's line of a fatal signal, "?" where the time stands: a
+/// handler does not know it.
+pub fn line(signal: libc::c_int, info: *mut libc::siginfo_t, context: *mut libc::c_void) -> Line {
+    let mut line = Line { bytes: [0; 240], len: 0 };
+    line.text(b"        ? fatal signal ");
+    line.number(signal.unsigned_abs() as usize, 10);
+    let [here, caller] = registers(context);
+    let [here, caller] = places([here, caller]);
+    here.told(&mut line, b" in ");
+    if caller.at != 0 {
+        caller.told(&mut line, b" from ");
+    }
+    // For the others it is not an address.
+    if !info.is_null() && matches!(signal, libc::SIGSEGV | libc::SIGBUS) {
+        line.text(b" touching ");
+        line.address(unsafe { (*info).si_addr() } as usize);
+    }
+    line.text(b"\n");
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_is_told_by_its_file() {
+        let text = "\
+00010000-00410000 r-xp 00000000 b3:22 131090     /media/developer/apps/usr/palm/applications/com.kpuppy.native/kpuppy-native
+00420000-00440000 r--p 00400000 b3:22 131090     /media/developer/apps/usr/palm/applications/com.kpuppy.native/kpuppy-native
+01a00000-01c00000 rw-p 00000000 00:00 0          [heap]
+b6000000-b6010000 r-xp 00000000 b3:0a 77         /usr/lib/libmali one.so.0
+b6010000-b6020000 ---p 00010000 b3:0a 77         /usr/lib/libmali one.so.0
+b6020000-b6030000 r-xp 00020000 b3:0a 77         /usr/lib/libmali one.so.0
+b6f00000-b6f01000 r-xp 00000000 00:00 0          [sigpage]
+";
+        let told = |here: usize, caller: usize| {
+            let mut maps = Maps::new([here, caller]);
+            text.bytes().for_each(|b| maps.take(b));
+            let mut line = Line { bytes: [0; 240], len: 0 };
+            maps.places[0].told(&mut line, b"in ");
+            maps.places[1].told(&mut line, b" from ");
+            String::from_utf8(line.bytes().to_vec()).unwrap()
+        };
+        assert_eq!(told(0xb602_1234, 0x0042_0010), "in libmali one.so.0 at 0x21234 from kpuppy-native at 0x410010");
+        // No file's: a call of nothing, the heap.
+        assert_eq!(told(0, 0x01a0_0000), "in 0x0 from 0x1a00000");
+    }
+
+    #[test]
+    fn a_line_never_grows_past_its_room() {
+        let mut line = Line { bytes: [0; 240], len: 0 };
+        (0..50).for_each(|_| line.text(b"kpuppy"));
+        assert_eq!(line.bytes().len(), 240);
+        let mut line = Line { bytes: [0; 240], len: 0 };
+        line.number(0, 10);
+        line.address(usize::MAX);
+        assert!(line.bytes().starts_with(b"00xffffffff"));
+    }
+
+    #[test]
+    fn this_very_program_is_found() {
+        let here = this_very_program_is_found as *const () as usize;
+        let [place, _] = places([here, 0]);
+        let name = std::str::from_utf8(&place.name[..place.len]).unwrap();
+        let program = std::env::current_exe().unwrap();
+        assert!(program.file_name().unwrap().to_str().unwrap().starts_with(name), "{name}");
+        assert!(place.at > 0 && place.at < here);
+        // The whole line of a signal without anything known.
+        let line = line(6, std::ptr::null_mut(), std::ptr::null_mut());
+        assert_eq!(line.bytes(), b"        ? fatal signal 6 in 0x0\n");
+    }
+}

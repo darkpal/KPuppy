@@ -361,8 +361,10 @@ pub struct Journal {
     written: u64,
     pub total: u64,
     pub previous: PreviousRun,
-    /// Tail of the previous run's journal, kept for the report.
+    /// Tail of the previous run's journal, kept for the report, and when
+    /// that run began (Unix seconds).
     pub previous_tail: Vec<String>,
+    pub previous_began: u64,
     version: String,
 }
 
@@ -379,6 +381,7 @@ impl Journal {
             total: 0,
             previous: PreviousRun::FirstRun,
             previous_tail: Vec::new(),
+            previous_began: 0,
             version: version.to_owned(),
         };
         let Some(dir) = dir else { return journal };
@@ -397,14 +400,17 @@ impl Journal {
                 let mut parts = marker.split_whitespace();
                 let state = parts.next().unwrap_or("");
                 let version = parts.next().unwrap_or("?").to_owned();
+                journal.previous_began = parts.next().and_then(|t| t.parse().ok()).unwrap_or(0);
                 if state == "clean" {
                     PreviousRun::Clean { version }
                 } else {
-                    // A panic line explains more than the SIGABRT that follows it.
-                    let last = |what: &str| {
-                        previous_text.lines().rev().find(|l| l.contains(what)).map(|l| l.trim().to_owned())
+                    // By the kind of the line: others tell of the run before.
+                    // A panic explains more than the SIGABRT that follows it.
+                    let last = |kind: &str| {
+                        let of_kind = |l: &&str| l.split_whitespace().nth(1) == Some(kind);
+                        previous_text.lines().rev().find(of_kind).map(|l| l.trim().to_owned())
                     };
-                    let cause = last(" panic ").or_else(|| last(" fatal "));
+                    let cause = last("panic").or_else(|| last("fatal"));
                     PreviousRun::Abnormal { version, cause }
                 }
             }
@@ -517,26 +523,16 @@ pub fn record_panic(dir: &Path, time_ms: u64, info: &std::panic::PanicHookInfo) 
 const FATAL_SIGNALS: [libc::c_int; 5] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT];
 static mut PREVIOUS_ACTIONS: [Option<libc::sigaction>; 5] = [None; 5];
 
-/// Records a fatal signal in the journal (async-signal-safe: one write of
-/// a stack buffer), then hands the signal to the handler that was there
-/// before (Rust's stack-overflow handler) or to the default action.
+/// Records a fatal signal and its place in the journal (async-signal-safe,
+/// see [`crate::crash`]), then hands the signal to the handler that was
+/// there before (Rust's stack-overflow handler) or to the default action.
 extern "C" fn on_fatal_signal(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
     let moment = libc::timespec { tv_sec: 0, tv_nsec: (LAST_LINES * 1_000_000) as _ };
     unsafe { libc::nanosleep(&moment, std::ptr::null_mut()) };
     let fd = SIGNAL_FD.load(Ordering::Relaxed);
     if fd >= 0 {
-        let mut buf = *b"        ? fatal signal    \n";
-        let mut n = sig.unsigned_abs();
-        let mut pos = 24;
-        loop {
-            buf[pos] = b'0' + (n % 10) as u8;
-            n /= 10;
-            if n == 0 || pos == 23 {
-                break;
-            }
-            pos -= 1;
-        }
-        unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) };
+        let line = crate::crash::line(sig, info, ctx);
+        unsafe { libc::write(fd, line.bytes().as_ptr().cast(), line.bytes().len()) };
     }
     let index = FATAL_SIGNALS.iter().position(|&s| s == sig);
     let previous = index.and_then(|i| unsafe { (*std::ptr::addr_of!(PREVIOUS_ACTIONS))[i] });
@@ -672,11 +668,19 @@ mod tests {
             PreviousRun::Abnormal { version, cause: Some(c) } => {
                 assert_eq!(version, "0.1.0");
                 assert!(c.contains("panic at src/ui.rs:10"), "{c}");
+                assert_eq!(second.previous_began, 100);
             }
             other => panic!("unexpected {other:?}"),
         }
         assert!(second.previous_tail.iter().any(|l| l.contains("token=<redacted>")));
         assert!(!second.previous_tail.iter().any(|l| l.contains("secret123")));
+        second.log(1, "info", "second run");
+        // Killed, or the TV was switched off: its journal tells of the crash
+        // before it, and that is no crash of its own.
+        second.log(2, "info", &format!("previous run: {}", second.previous.describe()));
+        drop(second);
+        let mut second = Journal::open(Some(&dir), "0.1.1", 250);
+        assert_eq!(second.previous, PreviousRun::Abnormal { version: "0.1.1".into(), cause: None });
         second.log(1, "info", "second run");
         second.close(300);
 
@@ -714,21 +718,5 @@ mod tests {
         assert_eq!(j.entries().next().unwrap().text, "line 25");
         assert_eq!(j.total as usize, CAPACITY + 25);
         assert!(!j.is_persistent());
-    }
-
-    #[test]
-    fn signal_line_format() {
-        let mut buf = *b"        ? fatal signal    \n";
-        let mut n = 11u32;
-        let mut pos = 24;
-        loop {
-            buf[pos] = b'0' + (n % 10) as u8;
-            n /= 10;
-            if n == 0 || pos == 23 {
-                break;
-            }
-            pos -= 1;
-        }
-        assert_eq!(std::str::from_utf8(&buf).unwrap(), "        ? fatal signal 11 \n");
     }
 }

@@ -2,7 +2,7 @@ target/
 build/
 dist/
 __pycache__/
-scenario-out/
+*-out/
 # SSH key for the owner's TV (native/SPEC.md, section 9); never committed
 .tv-access/
 

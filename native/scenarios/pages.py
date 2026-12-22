@@ -447,6 +447,24 @@ class PagesRun(Scenario):
             any(r.get("key") == "categoryContinueWatching" for r in rows),
             "",
         )
+        # A report: to a stand-in for Sentry, which answers after a moment.
+        self.c.screen("settings", pause=0.8)
+        self.to_row("crashes")
+        self.press("Ok", pause=0.4)
+        self.check("settings: crashes can be kept quiet", self.row_value("crashes") is False)
+        self.press("Ok", pause=0.4)
+        self.to_row("report")
+        self.press("Ok", pause=0.3)
+        report = self.page("settings").get("report") or {}
+        self.check("settings: a report is on its way", report.get("state") == "going", str(report))
+        time.sleep(1.6)
+        report = self.page("settings").get("report") or {}
+        self.check(
+            "settings: it is sent and its number shows",
+            report.get("state") == "sent" and len(report.get("id", "")) == 6 and self.row_value("report") == report["id"],
+            str(report),
+        )
+        self.snapshot("settings-report", self.info)
 
     def live(self):
         e = self.open("livetv", "livetv", lambda e: not e.get("loading", True))

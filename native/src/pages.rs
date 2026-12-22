@@ -45,6 +45,8 @@ pub enum PageOut {
     Toast(String),
     /// A setting of this app changed (language, quality, the menu…).
     Settings,
+    /// A report is to be sent («Send a report» in the settings).
+    Report,
 }
 
 /// Top of a page's content below its title, and below tabs with a line of
@@ -254,13 +256,7 @@ impl Pages {
                 self.search = SearchPage::default().with_recent(recent);
                 self.search.lang = lang;
             }
-            MenuId::Settings => {
-                let local = std::mem::take(&mut self.settings.local);
-                let dir = self.settings.dir.take();
-                self.settings = SettingsPage::default();
-                self.settings.local = local;
-                self.settings.dir = dir;
-            }
+            MenuId::Settings => self.settings = std::mem::take(&mut self.settings).anew(),
             MenuId::LiveTv => self.livetv = LiveTvPage::default(),
             _ => {}
         }

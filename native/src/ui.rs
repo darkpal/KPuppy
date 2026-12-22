@@ -5,6 +5,7 @@
 use crate::app::{App, DIAG_BUTTONS, DIAG_HUD, DIAG_PROBE, DIAG_REPORT, ReportView, Screen as Page};
 use crate::gfx::{Color, Gfx};
 use crate::input::{Button, DIAGNOSTICS_COMBO_TEXT, HOLD_EXIT};
+use crate::sentry::Sending;
 use crate::text::{MEDIUM, REGULAR, Style, Text};
 use crate::theme;
 
@@ -511,7 +512,14 @@ fn draw_report(sc: &mut Screen, report: &ReportView) {
     let bw = sc.base_width();
     let margin = REPORT_MARGIN;
     sc.rect(margin, 36.0, 8.0, 56.0, RED);
-    sc.label(MEDIUM, 40.0, margin + 24.0, 80.0, &format!("Отчёт {}", report.id), WHITE, bw * 0.5);
+    let title = sc.label(MEDIUM, 40.0, margin + 24.0, 80.0, &format!("Отчёт {}", report.id), WHITE, bw * 0.5);
+    let (state, color, hint) = match report.sending {
+        Sending::Nowhere => ("", MUTED, " · сфотографируйте каждую страницу"),
+        Sending::Going => ("отправляется…", SECONDARY, ""),
+        Sending::Sent => ("отправлен, достаточно назвать этот номер", GOOD, ""),
+        Sending::Failed => ("не отправился", ERROR, " · сфотографируйте каждую страницу"),
+    };
+    sc.label(REGULAR, 28.0, margin + 24.0 + title + 28.0, 79.0, state, color, bw * 0.5);
     let total = report.pages.len().max(1);
     let page = report.page.min(total - 1);
     sc.label_right(MEDIUM, 28.0, bw - margin, 78.0, &format!("страница {} из {total}", page + 1), WHITE);
@@ -525,13 +533,5 @@ fn draw_report(sc: &mut Screen, report: &ReportView) {
         };
         y += REPORT_LINE;
     }
-    sc.label(
-        REGULAR,
-        19.0,
-        margin,
-        1050.0,
-        "Left / Right — листать · Back — назад · сфотографируйте каждую страницу",
-        MUTED,
-        width,
-    );
+    sc.label(REGULAR, 19.0, margin, 1050.0, &format!("Left / Right — листать · Back — назад{hint}"), MUTED, width);
 }

@@ -90,6 +90,8 @@ jobs:
           # The app's key for TMDB (photos of directors and actors), a secret
           # of the repository. Without it they come from Wikipedia.
           KPUPPY_TMDB_KEY: ${{ secrets.TMDB_KEY }}
+          # Where crashes and reports go; without it nothing is sent.
+          KPUPPY_SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
         run: ./scripts/build-webos.sh
 
       - name: Build the test IPK (control channel, version x.y.9xxx)

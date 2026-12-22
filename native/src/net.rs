@@ -15,6 +15,8 @@ pub enum Body {
     /// application/x-www-form-urlencoded
     Form(String),
     Json(String),
+    /// Text of another type, which is named first.
+    Other(&'static str, String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -128,6 +130,7 @@ impl Transport for Http {
                     call.set("Content-Type", "application/x-www-form-urlencoded").send_string(form)
                 }
                 Some(Body::Json(json)) => call.set("Content-Type", "application/json").send_string(json),
+                Some(Body::Other(kind, text)) => call.set("Content-Type", kind).send_string(text),
             };
             answer.map_err(Box::new)
         };

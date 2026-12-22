@@ -212,6 +212,25 @@ impl Transport for Portraits {
     }
 }
 
+/// Sentry for the made-up KinoPub: takes everything after a moment and
+/// tells nobody; with `KPUPPY_SENTRY=none` there is no network to it.
+pub struct Sentry;
+
+impl Sentry {
+    /// An address that leads nowhere.
+    pub const DSN: &str = "https://test@sentry.invalid/1";
+}
+
+impl Transport for Sentry {
+    fn send(&self, _request: &Request) -> Result<Response, NetError> {
+        std::thread::sleep(Duration::from_millis(900));
+        if std::env::var("KPUPPY_SENTRY").is_ok_and(|v| v == "none") {
+            return Err(NetError::Connection("made up: no network".into()));
+        }
+        Ok(Response { status: 200, body: b"{}".to_vec(), elapsed: Duration::from_millis(900) })
+    }
+}
+
 fn percent_decode(text: &str) -> String {
     let mut out = Vec::new();
     let mut bytes = text.bytes();

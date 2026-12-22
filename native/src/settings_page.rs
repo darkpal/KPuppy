@@ -18,10 +18,12 @@ use crate::details::{self, Choice, Device, TOGGLES};
 use crate::gfx::Color;
 use crate::i18n::{Lang, tr};
 use crate::icons::Icon;
+use crate::images::{ImageKey, Source};
 use crate::input::Button;
 use crate::look::{self, alpha};
 use crate::motion::{FOCUS, Key, LAYER, LIGHT, mix};
 use crate::pages::{PageOut, UNDER_TITLE, heading};
+use crate::sentry::Sending;
 use crate::settings::{Local, QUALITIES};
 use crate::text::{MEDIUM, REGULAR};
 use crate::theme;
@@ -34,6 +36,8 @@ const LIST_W: (f32, f32) = (900.0, 700.0);
 /// A part's name above its lines.
 const PART_H: f32 = 54.0;
 const PART_GAP: f32 = 28.0;
+/// TMDB's logo over its notice: less prominent than anything of the app's.
+const TMDB_LOGO: [f32; 2] = [138.6, 18.0];
 const LANGUAGES: [&str; 4] = ["English", "Русский", "Українська", "Deutsch"];
 const QUALITY_KEYS: [&str; 5] = ["qualityAuto", "quality4k", "quality1080p", "quality720p", "quality480p"];
 const TOGGLE_KEYS: [&str; 5] = ["support4k", "supportHevc", "supportHdr", "supportSsl", "mixedPlaylist"];
@@ -50,6 +54,8 @@ pub enum Row {
     Continue,
     Pin,
     Language,
+    Crashes,
+    Report,
 }
 
 impl Row {
@@ -64,6 +70,8 @@ impl Row {
             Row::Continue => "showContinueWatching",
             Row::Pin => "pinSideMenu",
             Row::Language => "language",
+            Row::Crashes => "tellCrashes",
+            Row::Report => "sendReport",
         }
     }
 
@@ -83,6 +91,8 @@ impl Row {
             Row::Continue => "aboutContinue",
             Row::Pin => "aboutPin",
             Row::Language => "aboutLanguage",
+            Row::Crashes => "aboutCrashes",
+            Row::Report => "aboutReport",
         }
     }
 
@@ -109,6 +119,10 @@ pub struct SettingsPage {
     applying: bool,
     /// «Recommended settings applied».
     pub status: Option<&'static str>,
+    /// The build can tell of crashes: there is a switch for it.
+    pub can_tell: bool,
+    /// The number of the report sent last, and how that is doing.
+    pub report: Option<(String, Sending)>,
     pub col: usize,
     pub row: usize,
     /// The open list and its highlighted line.
@@ -124,6 +138,12 @@ pub struct SettingsPage {
 }
 
 impl SettingsPage {
+    /// As it opens again: with what does not come from KinoPub.
+    pub fn anew(self) -> SettingsPage {
+        let SettingsPage { local, dir, can_tell, report, .. } = self;
+        SettingsPage { local, dir, can_tell, report, ..SettingsPage::default() }
+    }
+
     pub fn opened(&mut self, _now: f64) {
         if !self.loaded && !self.loading {
             self.loading = true;
@@ -134,7 +154,9 @@ impl SettingsPage {
     /// The two parts: the app's own settings and the device's, which come
     /// from KinoPub.
     fn columns(&self) -> [Vec<Row>; 2] {
-        let own = vec![Row::Quality, Row::Player, Row::Continue, Row::Pin, Row::Language];
+        let mut own = vec![Row::Quality, Row::Player, Row::Continue, Row::Pin, Row::Language];
+        own.extend(self.can_tell.then_some(Row::Crashes));
+        own.push(Row::Report);
         if self.loading {
             return [own, Vec::new()];
         }
@@ -173,6 +195,10 @@ impl SettingsPage {
             Row::Language => Lang::ALL.iter().zip(LANGUAGES).map(|(l, label)| (label.to_owned(), *l == lang)).collect(),
             _ => Vec::new(),
         }
+    }
+
+    fn sending(&self) -> bool {
+        self.report.as_ref().is_some_and(|(_, how)| *how == Sending::Going)
     }
 
     fn save_local(&mut self) -> PageOut {
@@ -289,6 +315,13 @@ impl SettingsPage {
                 self.local.pin_menu = !self.local.pin_menu;
                 return self.save_local();
             }
+            Row::Crashes => {
+                self.local.tell_crashes = !self.local.tell_crashes;
+                return self.save_local();
+            }
+            // One at a time.
+            Row::Report if self.sending() => {}
+            Row::Report => return PageOut::Report,
             _ => {
                 let selected = self.options(row, lang).iter().position(|(_, s)| *s).unwrap_or(0);
                 self.dropdown = Some((row, selected));
@@ -400,6 +433,9 @@ impl SettingsPage {
 
     fn value(&self, row: Row, lang: Lang) -> Option<String> {
         match row {
+            Row::Report => {
+                self.report.as_ref().filter(|(_, how)| *how == Sending::Sent).map(|(number, _)| number.clone())
+            }
             Row::Server | Row::Streaming | Row::Quality | Row::Player | Row::Language => Some(
                 self.options(row, lang)
                     .into_iter()
@@ -416,6 +452,7 @@ impl SettingsPage {
             Row::Toggle(i) => self.device.as_ref().map(|d| d.toggles[i]),
             Row::Continue => Some(self.local.show_continue),
             Row::Pin => Some(self.local.pin_menu),
+            Row::Crashes => Some(self.local.tell_crashes),
             _ => None,
         }
     }
@@ -457,15 +494,27 @@ impl SettingsPage {
         let x = theme::LEFT + list_w + 106.0;
         let w = (view.0 - theme::RIGHT - x).min(660.0);
         if w > 300.0 {
-            let id = look::name_of("about", self.col as u64, self.row as u64);
+            // The number of a report is what it is all about.
+            let report = self.report.as_ref().filter(|_| row == Row::Report);
+            let (head, number, about) = match report {
+                Some((_, Sending::Going)) => ("reportGoing", None, row.about()),
+                Some((id, Sending::Sent)) => ("reportSent", Some(id), "reportTell"),
+                Some((_, Sending::Failed)) => ("reportFailed", None, "reportAgain"),
+                Some((_, Sending::Nowhere)) | None => (row.label(), None, row.about()),
+            };
+            let id = look::name_of("about", crate::images::url_hash(head), self.row as u64);
             let a = look::appear(p, "about", id);
             let mut y = top + PART_H + 6.0;
-            for line in p.lines(REGULAR, 44.0, tr(lang, row.label()), w, 2) {
+            for line in p.lines(REGULAR, 44.0, tr(lang, head), w, 2) {
                 p.text_box(REGULAR, 44.0, 54.0, x, y, &line, alpha(WHITE, a), w + 10.0);
                 y += 54.0;
             }
             y += 20.0;
-            for line in p.lines(REGULAR, 28.0, tr(lang, row.about()), w, 7) {
+            if let Some(number) = number {
+                p.text_box(MEDIUM, 84.0, 100.0, x, y, number, alpha(WHITE, a), w + 10.0);
+                y += 116.0;
+            }
+            for line in p.lines(REGULAR, 28.0, tr(lang, about), w, 9) {
                 p.text_box(REGULAR, 28.0, 42.0, x, y, &line, alpha(theme::TEXT_BODY, a), w + 10.0);
                 y += 42.0;
             }
@@ -478,9 +527,21 @@ impl SettingsPage {
             }
         }
         if p.people.tmdb() {
-            // In these words, as TMDB wants them.
+            // Its logo, and the notice in these words, as TMDB wants them.
             let text = "This product uses the TMDB API but is not endorsed or certified by TMDB.";
-            p.text_box(REGULAR, 22.0, 30.0, x, view.1 - 72.0, text, theme::TEXT_3, w + 160.0);
+            let lines = p.lines(REGULAR, 22.0, text, w, 2);
+            let [w1, h1] = TMDB_LOGO;
+            let mut y = view.1 - 42.0 - lines.len() as f32 * 30.0;
+            let key = ImageKey { id: crate::images::url_hash("tmdb"), width: p.px(w1) as u32, height: p.px(h1) as u32 };
+            if let Some((t, age)) = p.images.get(key, 40, || Source::BuiltIn(include_bytes!("../assets/tmdb/logo.png")))
+            {
+                let (s, a) = (p.s, (255.0 * (age / look::FADE_IN).min(1.0)) as u8);
+                p.gfx.image(&t, x * s, (y - 32.0) * s, w1 * s, h1 * s, 0.0, a);
+            }
+            for line in lines {
+                p.text_box(REGULAR, 22.0, 30.0, x, y, &line, theme::TEXT_3, w + 10.0);
+                y += 30.0;
+            }
         }
         self.draw_choices(p, view);
     }
@@ -506,7 +567,7 @@ impl SettingsPage {
             let vw = p.measure(REGULAR, 28.0, &value).min(w * 0.5);
             p.text_box(REGULAR, 28.0, h, right - vw, y, &value, alpha(theme::TEXT_2, a), vw + 2.0);
             right -= vw + 24.0;
-        } else if row == Row::Recommended && self.applying {
+        } else if row == Row::Recommended && self.applying || row == Row::Report && self.sending() {
             look::waiting(p, right - 18.0, y + h / 2.0, 14.0, alpha(WHITE, a));
             right -= 60.0;
         }
@@ -561,8 +622,11 @@ impl SettingsPage {
             }
             None => "null".to_owned(),
         };
+        let report = self.report.as_ref().map_or("null".to_owned(), |(id, how)| {
+            format!("{{\"id\":\"{id}\",\"state\":\"{}\"}}", format!("{how:?}").to_lowercase())
+        });
         format!(
-            "{{\"role\":\"settings\",\"loading\":{},\"device\":{},\"saving\":{},\"status\":{},\"focus\":\"{}\",\"col\":{},\"row\":{},\"dropdown\":{dropdown},\"rows\":[{}]}}",
+            "{{\"role\":\"settings\",\"report\":{report},\"loading\":{},\"device\":{},\"saving\":{},\"status\":{},\"focus\":\"{}\",\"col\":{},\"row\":{},\"dropdown\":{dropdown},\"rows\":[{}]}}",
             self.loading,
             self.device.is_some(),
             self.saving,
@@ -602,7 +666,7 @@ mod tests {
         let lang = Lang::Ru;
         // Below the app's own part.
         assert_eq!(s.focused(), Row::Quality);
-        for _ in 0..5 {
+        for _ in 0..6 {
             s.press(Button::Down, (1920.0, 1080.0), lang, 0.0);
         }
         assert_eq!(s.focused(), Row::Toggle(0));
@@ -629,7 +693,7 @@ mod tests {
         assert_eq!(s.value(Row::Server, lang).as_deref(), Some("Нидерланды"));
         assert!(s.scroll.target() > 0.0, "the list follows the focus");
         // The app's own part stands above.
-        for _ in 0..7 {
+        for _ in 0..8 {
             s.press(Button::Up, (1920.0, 1080.0), lang, 0.0);
         }
         assert_eq!(s.focused(), Row::Pin);
@@ -666,14 +730,46 @@ mod tests {
         for _ in 0..9 {
             s.press(Button::Down, view, Lang::Ru, 0.0);
         }
-        assert_eq!(s.focused(), Row::Language);
-        s.press(Button::Up, view, Lang::Ru, 0.0);
-        s.press(Button::Up, view, Lang::Ru, 0.0);
+        assert_eq!(s.focused(), Row::Report);
+        for _ in 0..3 {
+            s.press(Button::Up, view, Lang::Ru, 0.0);
+        }
         assert_eq!(s.press(Button::Ok, view, Lang::Ru, 0.0), PageOut::Settings);
         assert!(!s.local.show_continue);
         // KinoPub's come below; the focus stays.
         s.answer(&Ticket::SettingsDevice, &Ok(Arc::new(Data::Device(device()))), 0.0);
         assert_eq!(s.focused(), Row::Continue);
+    }
+
+    #[test]
+    fn crashes_are_told_of_unless_switched_off_and_a_report_by_hand() {
+        let view = (1920.0, 1080.0);
+        let last = |s: &mut SettingsPage| {
+            for _ in 0..9 {
+                s.press(Button::Down, view, Lang::Ru, 0.0);
+            }
+        };
+        // A build that has nowhere to tell of them has no switch.
+        let mut s = SettingsPage { loading: true, ..SettingsPage::default() };
+        assert!(!s.columns()[0].contains(&Row::Crashes));
+        s.can_tell = true;
+        last(&mut s);
+        assert_eq!(s.focused(), Row::Report);
+        assert_eq!(s.press(Button::Ok, view, Lang::Ru, 0.0), PageOut::Report);
+        // One at a time; its number shows once it has gone.
+        s.report = Some(("7K2M9Q".into(), Sending::Going));
+        assert_eq!(s.press(Button::Ok, view, Lang::Ru, 0.0), PageOut::None);
+        assert_eq!(s.value(Row::Report, Lang::Ru), None);
+        s.report = Some(("7K2M9Q".into(), Sending::Sent));
+        assert_eq!(s.value(Row::Report, Lang::Ru).as_deref(), Some("7K2M9Q"));
+        assert_eq!(s.press(Button::Ok, view, Lang::Ru, 0.0), PageOut::Report);
+        s.press(Button::Up, view, Lang::Ru, 0.0);
+        assert_eq!((s.focused(), s.switch(Row::Crashes)), (Row::Crashes, Some(true)));
+        assert_eq!(s.press(Button::Ok, view, Lang::Ru, 0.0), PageOut::Settings);
+        assert!(!s.local.tell_crashes);
+        // Opened again, the number is still there.
+        let s = s.anew();
+        assert!(s.can_tell && !s.local.tell_crashes && s.report.is_some() && s.row == 0);
     }
 
     #[test]

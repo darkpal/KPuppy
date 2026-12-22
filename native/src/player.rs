@@ -529,6 +529,9 @@ pub struct Player {
     pub wanted: Vec<(Call, Ticket)>,
     /// Lines for the journal: decisions and errors, never addresses or titles.
     pub log: Vec<String>,
+    /// Why nothing plays, if that may be the app's own fault: the owner is
+    /// told (src/sentry.rs).
+    pub trouble: Option<String>,
     /// Since when the error has been shown and which button is focused.
     pub error_focus: usize,
     pub opened_at: f64,
@@ -614,6 +617,7 @@ impl Player {
             next: None,
             wanted: Vec::new(),
             log: Vec::new(),
+            trouble: None,
             error_focus: 0,
             opened_at: now,
         };
@@ -913,6 +917,9 @@ impl Player {
 
     fn fail(&mut self, problem: Problem, why: &str) {
         self.log.push(format!("cannot play: {why}"));
+        if matches!(problem, Problem::NoStream | Problem::Unplayable) {
+            self.trouble = Some(why.to_owned());
+        }
         self.phase = Phase::Failed(problem);
         self.error_focus = 0;
         self.controls = true;
@@ -1193,13 +1200,18 @@ impl Player {
                 self.position = self.time(now);
                 self.mark(self.position, store);
                 self.explain();
+                let had_begun = self.started;
                 self.release_stream();
                 if self.away || (text.contains("policy action") && self.again < TAKE_TRIES) {
                     self.lose(now);
                 } else if !self.channel_again(now) {
                     let live = self.channel.is_some();
                     let problem = if live { Problem::Channel } else { Problem::Unplayable };
-                    self.fail(problem, "the media server refused");
+                    self.fail(problem, &format!("the media server refused: {}", crate::media::without_urls(&text)));
+                    if had_begun {
+                        // It broke off: the network, more often than not.
+                        self.trouble = None;
+                    }
                 }
             }
             Event::Other(_) => {}

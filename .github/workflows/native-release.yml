@@ -3,8 +3,8 @@ name: Native release
 # Releases KPuppy Native to everybody once the first heading of
 # native/CHANGELOG.md is the version of native/Cargo.toml, for example
 # "## 0.6.0 — 22 декабря 2026" (native/README.md, Releasing). The run then
-# - tests and builds as native.yml does, with read-only rights and the
-#   repository's key for TMDB;
+# - tests and builds as native.yml does, with read-only rights, the
+#   repository's key for TMDB and the address that crashes go to;
 # - publishes the GitHub release native-v<version> with the IPK, its Homebrew
 #   Channel manifest and SHA256SUMS. It is never the "latest" release: that
 #   link belongs to the web app;
@@ -98,6 +98,29 @@ jobs:
             exit 1
           fi
 
+      # Crashes and reports go to the owner's project in Sentry; a release
+      # without its address would tell nobody of them.
+      - name: Check the address for crashes and reports
+        env:
+          DSN: ${{ secrets.SENTRY_DSN }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$DSN" =~ ^https://([A-Za-z0-9]+)@([A-Za-z0-9./:-]+)/([0-9]+)$ ]]; then
+            echo "::error::The repository has no secret SENTRY_DSN, or it is not a DSN (https://<key>@<host>/<project>). It is in Sentry under Settings → Projects → kpuppy-native → Client Keys (DSN); add it here under Settings → Secrets and variables → Actions and run this again."
+            exit 1
+          fi
+          # An envelope that counts as nothing: is the project there, does it take the key?
+          status="$(printf '{}\n{"type":"client_report"}\n{"timestamp":%s,"discarded_events":[]}\n' "$(date +%s)" |
+            curl -sS -m 30 --retry 3 -o /dev/null -w '%{http_code}' --data-binary @- \
+              -H 'Content-Type: application/x-sentry-envelope' \
+              "https://${BASH_REMATCH[2]}/api/${BASH_REMATCH[3]}/envelope/?sentry_version=7&sentry_key=${BASH_REMATCH[1]}")"
+          case "$status" in
+            401 | 403 | 404)
+              echo "::error::Sentry answers $status to the address in the secret SENTRY_DSN: copy it from Client Keys (DSN) once more."
+              exit 1 ;;
+            *) echo "Sentry answers $status." ;;
+          esac
+
       - name: Install the ARM cross linker
         # A mirror that hangs costs seconds, not a quarter of an hour.
         run: |
@@ -116,6 +139,7 @@ jobs:
       - name: Build the IPK
         env:
           KPUPPY_TMDB_KEY: ${{ secrets.TMDB_KEY }}
+          KPUPPY_SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
         run: ./scripts/build-webos.sh
 
       - name: Write checksums and the text of the release

@@ -9,6 +9,7 @@
 use std::ffi::CStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const MARKER_FILE: &str = ".kpuppy-native-probe";
 
@@ -173,6 +174,15 @@ pub fn webos_release() -> Option<String> {
     read_small("/etc/starfish-release")
         .and_then(|t| t.lines().next().map(|l| l.trim().to_owned()))
         .filter(|l| !l.is_empty())
+}
+
+/// The TV's model and firmware, as it tells any app ("OLED55GX3LA",
+/// "04.40.10"); nothing of this very TV.
+pub fn tv_model() -> Option<(String, String)> {
+    let uri = "luna://com.webos.service.tv.systemproperty/getSystemInfo";
+    let out = crate::bus::ask(uri, r#"{"keys":["modelName","firmwareVersion"]}"#, Duration::from_secs(3)).ok()?;
+    let model = json_str(&out, "modelName").filter(|m| !m.is_empty())?;
+    Some((model, json_str(&out, "firmwareVersion").unwrap_or_default()))
 }
 
 pub fn device_tree_model() -> Option<String> {

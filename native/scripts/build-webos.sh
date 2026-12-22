@@ -16,6 +16,8 @@
 # Set WEBOS_SYSROOT to use an already unpacked sysroot, KPUPPY_TMDB_KEY to
 # give the app its key for TMDB (photos of directors and actors); without it
 # they come from Wikipedia. The key never appears in the output.
+# KPUPPY_SENTRY_DSN is the project that crashes and reports go to
+# (src/sentry.rs); without it nothing is sent.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -55,6 +57,10 @@ if [ "$KIND" = test ]; then
   FEATURES=(--features test-channel)
 fi
 export KPUPPY_PACKAGE_VERSION="$PACKAGE_VERSION"
+if [ -n "${KPUPPY_SENTRY_DSN:-}" ] && ! [[ "$KPUPPY_SENTRY_DSN" =~ ^https://[A-Za-z0-9]+@[A-Za-z0-9./:-]+/[0-9]+$ ]]; then
+  echo "KPUPPY_SENTRY_DSN is not a DSN: https://<key>@<host>/<project>" >&2
+  exit 1
+fi
 
 # Link against the sysroot's glibc 2.12 rather than the cross compiler's own
 # newer one: -B and -L put the sysroot's start files and libraries first.
@@ -107,6 +113,12 @@ if [ -n "${KPUPPY_TMDB_KEY:-}" ]; then
   echo "key for TMDB: built in"
 else
   echo "key for TMDB: none, photos come from Wikipedia"
+fi
+if [ -n "${KPUPPY_SENTRY_DSN:-}" ]; then
+  LC_ALL=C grep -qaF "$KPUPPY_SENTRY_DSN" "$BIN" || { echo "the binary lacks the address for reports" >&2; exit 1; }
+  echo "crashes and reports: sent"
+else
+  echo "crashes and reports: not sent, this build has no address for them"
 fi
 
 stage="build/ipk/$APP_ID"

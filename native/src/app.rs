@@ -31,6 +31,7 @@ use crate::player::{Opener, Player, Stream};
 use crate::sdl::{Event, event_type_name, window_event, window_event_name};
 use crate::search_page::SearchPage;
 use crate::seasons::SeasonsPage;
+use crate::sentry::{Event as Told, Run, Sending, Telling};
 use crate::session::Session;
 use crate::settings::Local;
 use crate::stats::FrameStats;
@@ -95,9 +96,19 @@ impl NavEntry {
     }
 }
 
+/// Where a report was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskedBy {
+    /// It is shown there, page by page.
+    Diagnostics,
+    /// Its number is.
+    Settings,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReportView {
     pub id: String,
+    pub sending: Sending,
     pub pages: Vec<Vec<String>>,
     pub page: usize,
 }
@@ -173,7 +184,9 @@ pub struct App {
     pub visible: bool,
     pub size_changed: bool,
     /// Set by OK on the diagnostics screen; the main loop builds the report.
-    pub report_requested: bool,
+    pub report_requested: Option<AskedBy>,
+    /// Crashes, errors and reports on their way to the owner.
+    pub telling: Telling,
     pub exit: Option<String>,
     pub stats: FrameStats,
     pub browse: Browse,
@@ -316,7 +329,8 @@ impl App {
             wheel: (0, 0),
             visible: true,
             size_changed: false,
-            report_requested: false,
+            report_requested: None,
+            telling: Telling::default(),
             exit: None,
             stats: FrameStats::default(),
             browse: Browse::new(crate::probe::unix_now() as i64, Lang::Ru),
@@ -410,9 +424,39 @@ impl App {
         self.browse.pages.search.recent = std::rc::Rc::new(std::cell::RefCell::new(recent));
         self.browse.pages.settings.local = self.local.clone();
         self.browse.pages.settings.dir = dir;
+        self.browse.pages.settings.can_tell = self.telling.teller.works();
         self.browse.pinned = self.local.pin_menu;
         self.set_view(self.screen_view);
         self.browse.set_continue_watching(self.local.show_continue, now);
+    }
+
+    /// This run's journal, for an event that is told of.
+    pub fn run(&self, now: f64) -> Run {
+        let entries = self.journal.entries();
+        let skip = entries.len().saturating_sub(crate::sentry::LINES);
+        Run { lines: entries.skip(skip).map(|e| e.line()).collect(), began: crate::probe::unix_now() as f64 - now }
+    }
+
+    /// An error the app goes on after.
+    fn trouble(&mut self, kind: &'static str, what: &str, now: f64) {
+        let version = self.telling.teller.about.version.clone();
+        let event = Told::error(kind, what, &version, self.run(now));
+        self.telling.error(&event);
+    }
+
+    /// Where a report is by now, for whoever shows it.
+    fn report_is(&mut self, id: &str, how: Sending) {
+        let settings = &mut self.browse.pages.settings;
+        if let Some(report) = settings.report.as_mut().filter(|r| r.0 == id) {
+            report.1 = how;
+        }
+        for screen in &mut self.screens {
+            if let Screen::Report(view) = screen
+                && view.id == id
+            {
+                view.sending = how;
+            }
+        }
     }
 
     fn new_browse(&mut self, now: f64) {
@@ -445,6 +489,10 @@ impl App {
         if local.builtin != self.local.builtin {
             let player = if local.builtin { "built-in" } else { "the TV's" };
             self.journal.log(ms(now), "info", &format!("setting: player {player}"));
+        }
+        if let Some(on) = changed(self.local.tell_crashes, local.tell_crashes) {
+            self.journal.log(ms(now), "info", &format!("setting: crashes are told of {on}"));
+            self.telling.teller.on = on;
         }
         self.local = local;
         self.browse.pinned = self.local.pin_menu;
@@ -1130,6 +1178,7 @@ impl App {
             PageOut::Live { url, title } => self.play_live(url, title, now),
             PageOut::Toast(text) => self.browse.show_toast(&text, now),
             PageOut::Settings => self.settings_changed(now),
+            PageOut::Report => self.report_requested = Some(AskedBy::Settings),
             PageOut::Back => self.back_to_card(now),
         }
     }
@@ -1637,7 +1686,7 @@ impl App {
                         self.journal.log(ms(now), "info", &format!("frame counter {state}"));
                     }
                     DIAG_PROBE => self.push(Screen::Probe, now),
-                    _ => self.report_requested = true,
+                    _ => self.report_requested = Some(AskedBy::Diagnostics),
                 },
                 _ => {}
             },
@@ -1775,7 +1824,7 @@ impl App {
                 self.push(Screen::Diagnostics, now);
                 match target {
                     Target::Probe => self.push(Screen::Probe, now),
-                    Target::Report => self.report_requested = true,
+                    Target::Report => self.report_requested = Some(AskedBy::Diagnostics),
                     _ => {}
                 }
             }
@@ -1783,6 +1832,12 @@ impl App {
     }
 
     pub fn update(&mut self, now: f64) {
+        for (id, how) in self.telling.update(now) {
+            self.report_is(&id, how);
+        }
+        for line in std::mem::take(&mut self.telling.log) {
+            self.journal.log(ms(now), "info", &line);
+        }
         if self.hold.should_exit(now) {
             self.request_exit("OK held");
         }
@@ -1842,8 +1897,12 @@ impl App {
             }
             let outcome = p.update(&mut self.store, &*self.opener, now);
             let lines: Vec<String> = p.log.drain(..).collect();
+            let trouble = p.trouble.take();
             for line in lines {
                 self.journal.log(ms(now), "play", &line);
+            }
+            if let Some(why) = trouble {
+                self.trouble("Player", &why, now);
             }
             self.player_outcome(outcome, now);
         }
@@ -1866,7 +1925,9 @@ impl App {
             match result {
                 Ok(()) => self.journal.log(ms(now), "play", "the TV's player took the stream"),
                 Err(e) => {
-                    self.journal.log(ms(now), "play", &format!("the TV's player did not open: {e}"));
+                    let line = format!("the TV's player did not open: {e}");
+                    self.journal.log(ms(now), "play", &line);
+                    self.trouble("Player", &line, now);
                     let text = tr(self.lang, "systemPlayerFailed");
                     self.browse.show_toast(text, now);
                 }
@@ -2163,7 +2224,7 @@ mod tests {
         app.handle(&key(true, SC_RETURN), 5.0, &Names);
         app.update(9.0);
         assert!(app.exit.is_none());
-        assert!(app.report_requested);
+        assert_eq!(app.report_requested, Some(AskedBy::Diagnostics));
     }
 
     #[test]
@@ -2176,7 +2237,7 @@ mod tests {
         press(&mut app, SC_DOWN, 3.0);
         press(&mut app, SC_RETURN, 3.1);
         assert_eq!(app.hud, !shown, "OK on the second button switches the counter");
-        assert!(!app.report_requested);
+        assert_eq!(app.report_requested, None);
         press(&mut app, SC_DOWN, 3.2);
         press(&mut app, SC_DOWN, 3.3);
         assert_eq!(app.diag_focus, DIAG_PROBE, "stops at the last button");
@@ -2206,7 +2267,7 @@ mod tests {
         let mut app = App::default();
         open_diagnostics(&mut app, 0.0);
         app.handle(&click(true), 5.0, &Names);
-        assert!(app.report_requested);
+        assert_eq!(app.report_requested, Some(AskedBy::Diagnostics));
         // Other buttons are not OK.
         let mut app = App::default();
         app.handle(&Event::MouseButton { down: true, button: 3, clicks: 1, x: 0, y: 0 }, 1.0, &Names);
@@ -2229,7 +2290,12 @@ mod tests {
         open_diagnostics(&mut app, 0.0);
         assert_eq!(*app.top(), Screen::Diagnostics);
         assert!(app.journal.entries().any(|e| e.text == "screen diagnostics opened"));
-        let view = ReportView { id: "ABC123".into(), pages: vec![vec!["a".into()], vec!["b".into()]], page: 0 };
+        let view = ReportView {
+            id: "ABC123".into(),
+            sending: Sending::Nowhere,
+            pages: vec![vec!["a".into()], vec!["b".into()]],
+            page: 0,
+        };
         app.push(Screen::Report(view), 2.0);
         press(&mut app, SC_RIGHT, 2.1);
         press(&mut app, SC_RIGHT, 2.2);
@@ -2281,14 +2347,14 @@ mod tests {
         assert_eq!(*app.top(), Screen::Diagnostics);
         assert!(app.seen.keys.is_empty(), "synthetic presses are not remote codes");
         app.press(Button::Ok, 2.0);
-        assert!(app.report_requested);
-        app.report_requested = false;
+        assert_eq!(app.report_requested, Some(AskedBy::Diagnostics));
+        app.report_requested = None;
         app.go_to(Target::Probe, 3.0);
         assert_eq!(app.screens, vec![Screen::Browse, Screen::Diagnostics, Screen::Probe]);
         app.go_to(Target::Report, 4.0);
         assert_eq!(*app.top(), Screen::Diagnostics);
-        assert!(app.report_requested);
-        let view = ReportView { id: "ABC123".into(), pages: vec![vec![]], page: 0 };
+        assert_eq!(app.report_requested, Some(AskedBy::Diagnostics));
+        let view = ReportView { id: "ABC123".into(), sending: Sending::Nowhere, pages: vec![vec![]], page: 0 };
         app.push(Screen::Report(view), 4.5);
         app.go_to(Target::Diagnostics, 5.0);
         assert_eq!(app.screens, vec![Screen::Browse, Screen::Diagnostics]);

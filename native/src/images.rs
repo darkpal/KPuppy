@@ -59,6 +59,8 @@ pub enum Source {
     Url(String),
     /// A logo (live TV): fitted whole into the box, see-through around it.
     Logo(String),
+    /// The same from the program itself.
+    BuiltIn(&'static [u8]),
     /// A photo of a person (src/people.rs): a square around the face (faces.rs).
     Face(String),
     /// The light of a picture (light.rs), from the same file.
@@ -672,6 +674,10 @@ fn worker(shared: &Shared, results: &mpsc::Sender<Decoded>, fetcher: Option<&Fet
                 }
                 Err((e, retry)) => (Err(e), Timing::default(), retry),
             },
+            Source::BuiltIn(data) => {
+                let mut timing = Timing::default();
+                (decode_contain(data, job.key.width, job.key.height, &mut timing), timing, false)
+            }
         };
         let light = job.light.map(|(key, kind)| {
             let light = match &rgba {

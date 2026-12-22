@@ -12,12 +12,14 @@ mod auth;
 mod bookmarks_page;
 mod browse;
 mod browse_ui;
+mod bus;
 mod cardgrid;
 mod collections_page;
 mod compat;
 #[cfg(feature = "test-channel")]
 mod control;
 mod covers;
+mod crash;
 mod details;
 mod faces;
 #[cfg(feature = "test-channel")]
@@ -58,6 +60,7 @@ mod scene;
 mod sdl;
 mod search_page;
 mod seasons;
+mod sentry;
 mod session;
 mod settings;
 mod settings_page;
@@ -79,7 +82,6 @@ mod watching_page;
 
 use std::ffi::{CStr, c_void};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -108,6 +110,8 @@ fn version_label() -> String {
 static START: OnceLock<Instant> = OnceLock::new();
 /// Where the journal file lives, for the panic hook and fatal errors.
 static JOURNAL_DIR: OnceLock<PathBuf> = OnceLock::new();
+/// Tells the owner of errors that keep the app from starting.
+static TELLER: OnceLock<sentry::Teller> = OnceLock::new();
 
 fn uptime_ms() -> u64 {
     START.get().map_or(0, |s| s.elapsed().as_millis() as u64)
@@ -161,40 +165,62 @@ impl app::KeyNames for Sdl {
 /// Best effort: show a failure as a webOS toast, since the app may never get
 /// a window. A missing tool or a refused call is ignored.
 fn toast(message: &str) {
-    let tool = "/usr/bin/luna-send-pub";
-    if !Path::new(tool).exists() {
-        return;
-    }
     let short: String = message.chars().take(200).collect();
     let payload = format!("{{\"sourceId\":\"{APP_ID}\",\"message\":\"{}\"}}", report::json_escape(&short));
-    let Ok(mut child) = std::process::Command::new(tool)
-        .args(["-n", "1", "luna://com.webos.notification/createToast", &payload])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return;
-    };
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(2) {
-        if let Ok(Some(_)) = child.try_wait() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let _ = child.kill();
+    let _ = bus::ask("luna://com.webos.notification/createToast", &payload, Duration::from_secs(2));
 }
 
 /// Records the error in the journal (the session stays marked as running,
-/// so the next launch reports it), shows a toast and exits.
+/// so the next launch reports it), shows a toast, tells the owner and exits.
 fn fatal(message: &str) -> ! {
     eprintln!("kpuppy-native: {message}");
-    if let Some(dir) = JOURNAL_DIR.get() {
+    let dir = JOURNAL_DIR.get();
+    if let Some(dir) = dir {
         journal::append_line(dir, uptime_ms(), "fatal", message);
     }
     toast(&format!("KPuppy Native: {message}"));
+    if let Some(teller) = TELLER.get() {
+        let mut teller = teller.clone();
+        if let Some(tv) = probe::tv_model() {
+            (teller.about.model, teller.about.firmware) = tv;
+        }
+        let text = dir.and_then(|d| std::fs::read_to_string(d.join(journal::JOURNAL_FILE)).ok()).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        let lines = lines[lines.len().saturating_sub(sentry::LINES)..].iter().map(|l| (*l).to_owned()).collect();
+        let began = probe::unix_now() as f64 - uptime_ms() as f64 / 1000.0;
+        let event = sentry::Event::end(message, &version_label(), sentry::Run { lines, began });
+        if teller.tell(&event)
+            && let Some(dir) = dir
+        {
+            journal::append_line(dir, uptime_ms(), "info", sentry::TOLD);
+        }
+    }
     std::process::exit(1);
+}
+
+/// Who tells the owner of crashes: this TV and the user's word on it.
+fn teller(dsn: &str, settings: &settings::Local, dir: Option<PathBuf>, build: &str) -> sentry::Teller {
+    let release = probe::webos_release().unwrap_or_default();
+    let about = sentry::About {
+        version: version_label(),
+        build: build.split(' ').next().unwrap_or_default().to_owned(),
+        test: cfg!(feature = "test-channel"),
+        webos: release.split(' ').nth(1).unwrap_or_default().to_owned(),
+        chip: probe::device_tree_model().unwrap_or_default(),
+        ..sentry::About::default()
+    };
+    sentry::Teller::new(dsn, about, settings.tell_crashes, dir)
+}
+
+/// The crash the last run ended with, unless it has told of that itself.
+fn last_crash(journal: &journal::Journal) -> Option<sentry::Event> {
+    let journal::PreviousRun::Abnormal { version, cause: Some(cause) } = &journal.previous else { return None };
+    let lines = journal.previous_tail.clone();
+    if lines.last().is_some_and(|l| l.ends_with(sentry::TOLD)) {
+        return None;
+    }
+    let run = sentry::Run { lines, began: journal.previous_began as f64 };
+    Some(sentry::Event::crash(cause, version, run))
 }
 
 fn install_crash_handlers() {
@@ -411,8 +437,6 @@ fn images_lines(images: &images::Images) -> Vec<String> {
     lines
 }
 
-/// Builds the report and opens it in the pager.
-#[allow(clippy::too_many_arguments)]
 /// The parts of a frame that the slow-frame breakdown gives for the frame
 /// before a slow one.
 #[derive(Clone, Copy, Default)]
@@ -445,7 +469,19 @@ impl FrameParts {
     }
 }
 
-fn show_report(app: &mut App, view: &ui::View, text: &mut text::Text, build: &str, now: f64, scale: f32, draw_w: i32) {
+/// Builds the report and sends it if there is where to; shows it page by
+/// page on the diagnostics screen, or its number in the settings.
+#[allow(clippy::too_many_arguments)]
+fn make_report(
+    app: &mut App,
+    by: app::AskedBy,
+    view: &ui::View,
+    text: &mut text::Text,
+    build: &str,
+    now: f64,
+    scale: f32,
+    draw_w: i32,
+) {
     let now_unix = probe::unix_now();
     let seed = now_unix ^ (u64::from(std::process::id()) << 32) ^ (now * 1e6) as u64;
     let mut report = report::Report::new(report::short_id(seed), now_unix, &version_label(), build);
@@ -463,6 +499,11 @@ fn show_report(app: &mut App, view: &ui::View, text: &mut text::Text, build: &st
     report.section(
         "Summary",
         [
+            format!(
+                "TV {} · firmware {}",
+                or_dash(&app.telling.teller.about.model),
+                or_dash(&app.telling.teller.about.firmware)
+            ),
             format!("uptime {:.0} s", now),
             format!("previous run: {}", app.journal.previous.describe()),
             format!("journal: {}", view.journal_place),
@@ -483,9 +524,17 @@ fn show_report(app: &mut App, view: &ui::View, text: &mut text::Text, build: &st
     }
     report.fit_size();
     let json = report.to_json();
-    // The latest report also stays on disk, for sending once the relay exists.
+    // The latest report also stays on disk.
     if let Some(dir) = app.journal.dir() {
         let _ = std::fs::write(dir.join("last-report.json"), &json);
+    }
+    let contents = report.text_lines().join("\n");
+    let event = sentry::Event::report(&report.id, contents, &version_label(), app.run(now));
+    let sending = app.telling.report(&report.id, &event);
+    if by == app::AskedBy::Settings && sending != sentry::Sending::Nowhere {
+        app.journal.log(uptime_ms(), "info", &format!("report {} built: {} bytes", report.id, json.len()));
+        app.browse.pages.settings.report = Some((report.id, sending));
+        return;
     }
     let style = text::Style { font: text::REGULAR, px: ui::REPORT_TEXT_PX * scale };
     let width = draw_w as f32 - 2.0 * ui::REPORT_MARGIN * scale;
@@ -496,7 +545,11 @@ fn show_report(app: &mut App, view: &ui::View, text: &mut text::Text, build: &st
     let pages = report::paginate(lines, ui::report_lines_per_page());
     let summary = format!("report {} built: {} pages, {} bytes", report.id, pages.len(), json.len());
     app.journal.log(uptime_ms(), "info", &summary);
-    app.push(Screen::Report(ReportView { id: report.id, pages, page: 0 }), now);
+    app.push(Screen::Report(ReportView { id: report.id, sending, pages, page: 0 }), now);
+}
+
+fn or_dash(text: &str) -> &str {
+    if text.is_empty() { "—" } else { text }
 }
 
 fn main() {
@@ -508,7 +561,12 @@ fn main() {
     let build = format!("{commit} {date}");
     let version = version_label();
 
-    let mut sdl = Sdl::load().unwrap_or_else(|e| fatal(&e));
+    let mut sdl = Sdl::load().unwrap_or_else(|e| {
+        // The storage is not known yet: the settings of the app's own folder.
+        let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+        let _ = TELLER.set(teller(sentry::DSN, &settings::Local::load(dir.as_ref()), None, &build));
+        fatal(&e)
+    });
 
     // Storage and the journal come before SDL_Init, so a failure from here
     // on is recorded and shows up in the next run's report.
@@ -584,6 +642,8 @@ fn main() {
     app.set_language(lang, 0.0);
     app.journal.log(uptime_ms(), "info", &format!("interface language {} ({lang_source})", lang.code()));
     let locale_answer = locale::ask_webos();
+    let (model_known, model_answer) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().name("kpuppy-model".into()).spawn(move || model_known.send(probe::tv_model()));
     // KinoPub sees the device as the web app on this TV: same user agent,
     // same entry in the account's device list (no app name).
     let (hardware, user_agent) = kinopub::web_identity(probe::webos_release().as_deref());
@@ -619,6 +679,35 @@ fn main() {
         },
         0.0,
     );
+
+    // Crashes, errors and reports for the owner (src/sentry.rs).
+    #[cfg_attr(not(feature = "test-channel"), allow(unused_mut))]
+    let (mut dsn, mut stand_in) = (sentry::DSN, None::<Arc<dyn net::Transport>>);
+    #[cfg(feature = "test-channel")]
+    if fake.is_some() {
+        dsn = fake::Sentry::DSN;
+        stand_in = Some(Arc::new(fake::Sentry));
+    }
+    let mut teller = teller(dsn, &app.local, net_dir.clone(), &build);
+    teller.about.language = app.lang.code();
+    let _ = TELLER.set(teller.clone());
+    let crash = last_crash(&app.journal);
+    if crash.is_some()
+        && let Ok(Some(tv)) = model_answer.recv_timeout(Duration::from_millis(1500))
+    {
+        // Rare enough to wait a moment for it.
+        (teller.about.model, teller.about.firmware) = tv;
+    }
+    app.telling = sentry::Telling::new(teller, stand_in);
+    app.browse.pages.settings.can_tell = app.telling.teller.works();
+    if let Some(event) = &crash {
+        if event.soon() {
+            // This run may end as soon as the last one did.
+            app.telling.teller.tell(event);
+        } else {
+            app.telling.crashed(event);
+        }
+    }
 
     // Receive Back and Exit instead of letting the TV handle them
     // (LG SDL hints from SDL_webOS.h; ignored by other SDL builds).
@@ -920,6 +1009,10 @@ fn main() {
                 Err(e) => app.journal.log(uptime_ms(), "info", &format!("TV menu language unknown: {e}")),
             }
         }
+        if let Ok(Some(tv)) = model_answer.try_recv() {
+            app.journal.log(uptime_ms(), "info", &format!("TV {}, firmware {}", tv.0, tv.1));
+            (app.telling.teller.about.model, app.telling.teller.about.firmware) = tv;
+        }
         app.network(now);
         // A remote key hides the pointer: the keys lead now (webOS apps do
         // the same); moving the remote shows it again.
@@ -967,9 +1060,8 @@ fn main() {
             }
             view.test_banner = showcase.is_none().then(|| test_build::banner(&control, fake.is_some()));
         }
-        if app.report_requested {
-            app.report_requested = false;
-            show_report(&mut app, &view, &mut text, &build, now, scale, draw_w);
+        if let Some(by) = app.report_requested.take() {
+            make_report(&mut app, by, &view, &mut text, &build, now, scale, draw_w);
         }
         if !app.visible {
             std::thread::sleep(Duration::from_millis(50));

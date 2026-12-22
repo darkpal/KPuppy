@@ -6,15 +6,13 @@
 //! (the owner's language; the web app would take English).
 
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::i18n::Lang;
 
 /// The language found last time, in the app's data folder.
 pub const CACHE_FILE: &str = "system-language";
-const LUNA: &str = "/usr/bin/luna-send-pub";
 
 /// The language to start with, and where it came from.
 pub fn initial(dir: Option<&Path>) -> (Lang, &'static str) {
@@ -48,33 +46,8 @@ pub fn ask_webos() -> mpsc::Receiver<Result<String, String>> {
 }
 
 fn query() -> Result<String, String> {
-    if !Path::new(LUNA).exists() {
-        return Err("no luna-send-pub (not a TV?)".into());
-    }
-    let mut child = Command::new(LUNA)
-        .args(["-n", "1", "luna://com.webos.settingsservice/getSystemSettings", r#"{"keys":["localeInfo"]}"#])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("luna-send-pub: {e}"))?;
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < Duration::from_secs(3) => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("luna-send-pub did not answer in 3 s".into());
-            }
-        }
-    }
-    let mut out = String::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        use std::io::Read;
-        let _ = stdout.read_to_string(&mut out);
-    }
+    let uri = "luna://com.webos.settingsservice/getSystemSettings";
+    let out = crate::bus::ask(uri, r#"{"keys":["localeInfo"]}"#, Duration::from_secs(3))?;
     ui_locale(&out).ok_or_else(|| format!("no UI locale in the answer ({} bytes)", out.len()))
 }
 

@@ -80,8 +80,10 @@ native/
     subtitles.rs, settings.rs subtitle files; the app's own settings
     i18n.rs, locale.rs        the four languages, the TV's menu language
     app.rs, input.rs          state, screen stack, remote keys, exit rules
-    journal.rs                journal on disk, data cleaning, crash records
-    report.rs                 the report (JSON for the relay, pages for the TV)
+    journal.rs, crash.rs      journal on disk, data cleaning, crash records; where a signal came
+    report.rs                 the report: its parts, its number, its pages for the TV
+    sentry.rs                 crashes, errors and reports on their way to the owner's Sentry project
+    bus.rs                    one question to the TV's bus through luna-send-pub
     stats.rs                  frame timing
     probe.rs                  platform facts (CPU, memory, storage, libraries)
     ui.rs                     probe, diagnostics and report screens
@@ -95,6 +97,7 @@ native/
   assets/fonts/               Fira Sans and Fira Sans Condensed (SIL Open Font License),
                               cut down by scripts/cut-fonts.py
   assets/faces/               what the face finder has learnt (PICO, MIT licence)
+  assets/tmdb/                TMDB's logo, which stands over its notice in the settings
   assets/i18n.tsv             the web app's strings (scripts/import-translations.py)
   assets/i18n-native.tsv      strings only the native app has
   testdata/                   test posters (public domain), drawn portraits and titles, for tests
@@ -110,7 +113,7 @@ native/
     release.py                version, notes and feed entry of a release (tests: test_release.py)
     film.sh                   records a film of the interface on a computer
   scenarios/                  scenario tests over the control channel, fake KinoPub server
-  report-relay/               the report relay (one function, own README)
+  report-relay/               a relay for reports, never deployed: they go to Sentry (own README)
 ```
 
 ## Design
@@ -201,9 +204,10 @@ installed in; on a computer, SDL's preference path):
 | `people.json` | whose photo is where, for three months, mode 0600 | the app |
 | `tmdb.txt` | one's own key for TMDB in place of the app's, put there by hand | the app only |
 | `system-language` | the TV's menu language found last time | the next start |
-| `settings.json` | the app's own settings: default quality, player, «Continue watching», the menu kept open, the language chosen | the app |
+| `settings.json` | the app's own settings: default quality, player, «Continue watching», the menu kept open, the language chosen, whether crashes are told of | the app |
 | `device-registration` | how the device was registered with KinoPub | the app |
 | `journal.log`, `journal.prev.log`, `session`, `last-report.json` | the journal (see below) | reports |
+| `unsent-event` | a crash or an error until Sentry has taken it, mode 0600 | the next start |
 | `navigation.log` | test builds: focus moves for the navigation test, positions only | the agent, over SSH |
 | `control-code` | test builds: the pairing code | scenario scripts, over SSH |
 
@@ -218,7 +222,8 @@ is opened, the names of those not found by the number go to TMDB and to the
 Russian Wikipedia, and the number to Wikidata. With a photo of Wikipedia's
 in focus its author and licence
 stand over the row. Faces are looked for on the TV itself (`faces.rs`): no
-photo leaves it. The journal records each request as
+photo leaves it. Crashes, errors and reports go to the owner's project in
+Sentry (`sentry.rs`; what is in them stands below). The journal records each request as
 method, path with numbers replaced by `{id}`, parameter names without
 values, status, time and size; never tokens, codes, account names, titles
 or ids of what was watched.
@@ -243,8 +248,36 @@ only a server that refuses the refresh ends it.
 - **Crashes.** A `session` marker says whether the last run exited
   cleanly. A Rust panic writes its location and message to the journal
   before the process aborts; SIGSEGV, SIGBUS, SIGILL, SIGFPE and SIGABRT
-  write `fatal signal N` (async-signal-safe) and then go to the previous
-  handler. The next run shows the cause on screen and in the report.
+  write where they came (`crash.rs`, async-signal-safe): `fatal signal 11 in
+  libGLESv2.so.2 at 0x1a2b from kpuppy-native at 0x3c4d touching 0x0`, and
+  then go to the previous handler. The next run shows the cause on the
+  diagnostics screen, puts it in the report and tells the owner.
+- **Telling the owner.** With a DSN in the build (`KPUPPY_SENTRY_DSN`) the
+  app sends the owner's Sentry project three things (`sentry.rs`), on a
+  thread of its own:
+
+  | What | When | What is in it |
+  | --- | --- | --- |
+  | A crash | at the next start, eight seconds after it; at once if the run was shorter than 15 s, since this one may end the same way; what keeps the app from starting, right then | the place, the last 60 lines of that run's journal |
+  | An error the app goes on after: a stream that cannot be opened, the TV's player that does not start | at once, each kind once in a run, three at most | the error, the last 80 lines of the journal |
+  | A report | only by hand: «Send a report» in the settings or on the diagnostics screen | the whole report as a file, under a number of six characters that the TV shows |
+
+  With each go the versions of the app and of webOS, the firmware, the
+  TV's model and chip and the interface language. There is no account, no
+  title, no search, no address and nothing that tells one TV from another of
+  its model: the lines are cleaned when they are written and once more
+  before they go. Crashes and errors stop with «Report crashes» in the
+  settings; a report goes only when somebody sends it. Without a network
+  a crash waits in `unsent-event`. A build without a DSN sends nothing, has
+  no switch, and shows the report page by page to be photographed.
+- **Reading an address.** Releases have no symbols. Build the same commit
+  with them, the code comes out the same, and ask for the line:
+
+  ```bash
+  git checkout native-v<version>
+  CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_DEBUG=line-tables-only ./scripts/build-webos.sh
+  arm-linux-gnueabi-addr2line -Cfie target/armv7-unknown-linux-gnueabi/release/kpuppy-native 0x3c4d
+  ```
 - **Diagnostics screen.** Opened from anywhere with
   Up Up Down Down Left Right Left Right: frame rate and time, the app's
   work per frame, slow frames, texture memory, posters (textures, decoding and upload times), device, app
@@ -273,9 +306,9 @@ only a server that refuses the refresh ends it.
   swap.
 - **Report.** Summary, remote keys, platform facts, this run's journal and
   the previous run's last lines, cleaned and capped at 60 KiB
-  (`report.rs`). Shown on the TV page by page (Left/Right) and saved as
-  `last-report.json`. Sending it to the relay comes once the relay is
-  deployed ([`report-relay/`](report-relay/README.md)).
+  (`report.rs`). From the settings it is sent and its number shows; on the
+  diagnostics screen it can be read page by page too (Left/Right). The last
+  one is saved as `last-report.json`.
 
 ## Building for the TV
 
@@ -300,6 +333,11 @@ app's key is not in the repository: a build takes it from the environment
 the repository's secret `TMDB_KEY`. In the package it is masked, which hides it from programs
 that look for keys, not from a person. A build without it is complete too:
 the photos then come from Wikipedia, as they do where TMDB does not answer.
+
+Crashes and reports go to the Sentry project in `KPUPPY_SENTRY_DSN`, which
+the same workflows take from the secret `SENTRY_DSN`. A DSN only lets an app
+send events, so it need not be hidden in the package; it is a secret of the
+repository so that nobody's own builds send theirs to the owner.
 
 How the build works:
 
@@ -368,8 +406,8 @@ enough:
    `## Следующая версия`, comes in a later commit.
 
 `.github/workflows/native-release.yml` sees the version in the changelog and
-does the rest in about ten minutes: it checks that the secret `TMDB_KEY` is
-there and that TMDB takes it, runs the tests, builds, publishes the GitHub
+does the rest in about ten minutes: it checks that the secrets `TMDB_KEY` and
+`SENTRY_DSN` are there and that TMDB and Sentry take them, runs the tests, builds, publishes the GitHub
 release `native-v<version>` (never as the "latest" one, which is the web
 app's), and only then points `com.kpuppy.native` in `homebrew/apps.json` at
 it with a commit of its own. If a step fails, users see nothing of it; fix it

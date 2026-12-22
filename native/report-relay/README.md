@@ -1,14 +1,16 @@
 # KPuppy Native report relay
 
+**Not in use.** Since 0.6.0 reports go to the owner's Sentry project together
+with crashes (`src/sentry.rs`), so no relay has to be kept running. It was
+never deployed; it stays here in case reports should become GitHub issues.
+
 A single function between the TV app and GitHub (native/SPEC.md, section 8).
 The app sends a report here; the relay checks it and files it as an issue in
 the owner's private reports repository with its own token. The app never
 holds a GitHub key, so nothing in the IPK can be used to write to GitHub.
 
 Deploying it, creating the private repository and issuing the token are the
-owner's steps: see [`DEPLOY.md`](DEPLOY.md) (in Russian). Until it is
-deployed and its address is built into the app, "Send report" shows the
-report on the TV page by page.
+owner's steps: see [`DEPLOY.md`](DEPLOY.md) (in Russian).
 
 ## API
 
