@@ -34,6 +34,9 @@ pub const MARK_EVERY: f64 = 10.0;
 pub const CONTROLS_HIDE: f64 = 5.0;
 /// "Continue from …" stays this long (proposal 7).
 pub const RESUME_PROMPT: f64 = 5.0;
+/// Seconds after which a stream that has not started is explained in the
+/// journal.
+const SLOW_START: f64 = 8.0;
 /// The next episode card shows this long before the end … (proposal 8)
 pub const NEXT_CARD_BEFORE: f64 = 20.0;
 /// … and counts down this long.
@@ -976,6 +979,7 @@ impl Player {
                 // An error after the start is shown; the position is kept.
                 self.position = self.time(now);
                 self.mark(self.position, store);
+                self.explain();
                 self.release_stream();
                 if self.away || text.contains("policy action") {
                     self.log.push("another app has the decoder; the place is kept".into());
@@ -1171,11 +1175,30 @@ impl Player {
         Some(stream)
     }
 
+    /// What the media server said of a stream that does not play, for the
+    /// journal; a live channel is also asked whether it answers at all.
+    fn explain(&mut self) {
+        let raw = self.stream.as_ref().map(|s| s.raw()).unwrap_or_default();
+        for line in &raw[raw.len().saturating_sub(8)..] {
+            self.log.push(format!("  media server: {line}"));
+        }
+        if self.is_live() && self.playback.url.contains(".m3u8") {
+            self.wanted.push((Call::Playlist(self.playback.url.clone()), Ticket::Playlist));
+        }
+    }
+
+    /// A channel: an address alone, with no length.
+    fn is_live(&self) -> bool {
+        self.request.id == 0 && self.version.is_none()
+    }
+
     /// Leaving: the position goes to the server; the stream unloads.
     pub fn close(&mut self, store: &mut Store, now: f64) {
         if self.started {
             let t = self.time(now);
             self.mark(t, store);
+        } else if self.stream.is_some() && now - self.position_at > SLOW_START {
+            self.explain();
         }
         self.release_stream();
     }

@@ -348,7 +348,7 @@ class PagesRun(Scenario):
             self.snapshot("search-" + field, self.info)
             self.press("Back", pause=0.6)
             self.check("search: Back returns to the card", self.c.tree().get("screen") == "card")
-            self.press("Down", times=2)
+            self.press("Right", times=2)
         # Back from the full information, then from the card.
         self.press("Back", pause=0.6)
         self.press("Back", times=2, pause=0.5)

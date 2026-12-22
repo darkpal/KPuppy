@@ -90,6 +90,8 @@ pub enum Ticket {
     },
     /// The device's details, to give it the web app's settings once.
     DeviceDefaults,
+    /// Whether a live channel that does not play answers at all.
+    Playlist,
     // Stage 5's screens.
     History {
         page: u32,
@@ -206,6 +208,8 @@ pub enum Call {
         kind: Option<String>,
     },
     Tv,
+    /// A stream that does not play: does its playlist answer?
+    Playlist(String),
 }
 
 /// What the cache keys of collections' titles begin with.
@@ -246,7 +250,7 @@ impl Call {
                 Some(format!("search:{q}:{}:{}", field.unwrap_or(""), kind.as_deref().unwrap_or("")))
             }
             Call::Tv => Some("tv".into()),
-            Call::ClearHistory(_) | Call::CreateFolder(_) | Call::RemoveFolder(_) => None,
+            Call::ClearHistory(_) | Call::CreateFolder(_) | Call::RemoveFolder(_) | Call::Playlist(_) => None,
             Call::DeviceCode
             | Call::Poll(_)
             | Call::Notify(_)
@@ -617,6 +621,51 @@ fn send(
     }
 }
 
+/// Whether a stream's playlist, and the one it names, can be had. The
+/// addresses are not told: they are the user's own.
+fn check_playlist(transport: &dyn Transport, url: &str) -> String {
+    let mut said = Vec::new();
+    let mut get = |what: &str, url: &str| {
+        let answer = transport.send(&Request::get(url.to_owned()));
+        let (word, body) = match answer {
+            Ok(r) if r.ok() => (format!("{} in {} ms", r.status, r.elapsed.as_millis()), Some(r.body)),
+            Ok(r) => (r.status.to_string(), None),
+            Err(crate::net::NetError::Timeout) => ("no answer".to_owned(), None),
+            Err(_) => ("no connection".to_owned(), None),
+        };
+        said.push(format!("{what} {word}"));
+        body.map(|b| String::from_utf8_lossy(&b).into_owned())
+    };
+    if let Some(text) = get("playlist", url) {
+        let mut lines = text.lines().map(str::trim).skip_while(|l| !l.starts_with("#EXT-X-STREAM-INF")).skip(1);
+        let inner = lines.find(|l| !l.is_empty() && !l.starts_with('#'));
+        let list = match inner {
+            Some(inner) => get("the one in it", &beside(url, inner)),
+            None => Some(text.clone()),
+        };
+        if let Some(list) = list {
+            said.push(format!("{} segments", list.lines().filter(|l| l.starts_with("#EXTINF")).count()));
+        }
+    }
+    said.join(", ")
+}
+
+/// An address given relative to another.
+fn beside(base: &str, to: &str) -> String {
+    if to.contains("://") {
+        return to.to_owned();
+    }
+    let base = base.split(['?', '#']).next().unwrap_or(base);
+    let host = base.find("://").map_or(0, |i| i + 3);
+    let host_end = base[host..].find('/').map_or(base.len(), |i| host + i);
+    if to.starts_with('/') {
+        format!("{}{to}", &base[..host_end])
+    } else {
+        let dir = base.rfind('/').filter(|i| *i >= host_end).unwrap_or(host_end);
+        format!("{}/{to}", &base[..dir])
+    }
+}
+
 fn ok(r: Response) -> Result<Response, Failure> {
     if r.ok() { Ok(r) } else { Err(Failure::Http(r.status)) }
 }
@@ -785,6 +834,10 @@ fn run(call: &Call, transport: &dyn Transport, session: &Session, base: &str, lo
             let r = ok(send(request, true, transport, session, base, log)?)?;
             Data::Items(details::parse_items(&r.body).map_err(bad)?)
         }
+        Call::Playlist(url) => {
+            log.push(format!("live channel: {}", check_playlist(transport, url)));
+            Data::Done
+        }
         Call::Tv => {
             let r = ok(send(lists::tv_request(base), true, transport, session, base, log)?)?;
             Data::Channels(lists::parse_channels(&r.body).map_err(bad)?)
@@ -798,6 +851,29 @@ mod tests {
     use super::*;
     use crate::kinopub::Tokens;
     use crate::session::tests::{Script, answer};
+
+    #[test]
+    fn a_channel_that_does_not_play_is_asked_without_telling_its_address() {
+        assert_eq!(beside("https://h/a/b.m3u8?t=1", "c/d.m3u8"), "https://h/a/c/d.m3u8");
+        assert_eq!(beside("https://h/a/b.m3u8", "/d.m3u8"), "https://h/d.m3u8");
+        assert_eq!(beside("https://h", "d.m3u8"), "https://h/d.m3u8");
+        assert_eq!(beside("https://h/a", "https://i/d"), "https://i/d");
+        let url = "https://h/secret/index.m3u8?token=xyz";
+        let t = Script::new(vec![
+            answer(200, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow/list.m3u8\n"),
+            answer(200, "#EXTM3U\n#EXTINF:6,\n1.ts\n#EXTINF:6,\n2.ts\n"),
+        ]);
+        let said = check_playlist(&t, url);
+        assert_eq!(said, "playlist 200 in 5 ms, the one in it 200 in 5 ms, 2 segments");
+        assert_eq!(t.seen.lock().unwrap()[1].url, "https://h/secret/low/list.m3u8");
+        assert_eq!(check_playlist(&Script::new(vec![answer(403, "")]), url), "playlist 403");
+        assert_eq!(check_playlist(&Script::new(vec![]), url), "playlist no connection");
+        // The journal's line from a worker: no part of the address.
+        let mut log = Vec::new();
+        let t = Script::new(vec![answer(404, "")]);
+        let _ = run(&Call::Playlist(url.into()), &t, &logged_in(), "https://api", &mut log);
+        assert_eq!(log, ["live channel: playlist 404"]);
+    }
 
     fn logged_in() -> Arc<Session> {
         let s = Arc::new(Session::open(None));

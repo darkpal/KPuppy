@@ -856,7 +856,7 @@ impl App {
         let id = p.request.id;
         if let Some(api) = &mut self.api {
             for (call, ticket) in p.wanted.drain(..) {
-                if matches!(call, Call::MarkTime { .. }) {
+                if matches!(call, Call::MarkTime { .. } | Call::Playlist(_)) {
                     api.request(call, ticket);
                 }
             }

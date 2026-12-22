@@ -412,6 +412,8 @@ struct FrameParts {
     draw: f32,
     build: f32,
     text: f32,
+    /// Of `draw`: the driver taking the quads.
+    driver: f32,
     swap: f32,
     layouts: usize,
     glyphs: usize,
@@ -426,8 +428,8 @@ impl FrameParts {
 
     fn describe(&self) -> String {
         format!(
-            "draw {:.0} (build {:.0} with text {:.1}) · swap {:.0} ms, {} layouts, {} glyphs, {} uploads",
-            self.draw, self.build, self.text, self.swap, self.layouts, self.glyphs, self.uploads
+            "draw {:.0} (build {:.0} with text {:.1}, driver {:.1}) · swap {:.0} ms, {} layouts, {} glyphs, {} uploads",
+            self.draw, self.build, self.text, self.driver, self.swap, self.layouts, self.glyphs, self.uploads
         )
     }
 }
@@ -844,6 +846,7 @@ fn main() {
         let (journal_before, layouts_before, glyphs_before) = (app.journal.total, text.layouts_built, text.rasterized);
         let text_time_before = text.text_time;
         let (answers_before, writing_before) = (app.answers_time, app.journal.writing);
+        let driver_before = gfx.driver_time;
         let mut events = 0u32;
         while let Some(event) = sdl.poll_event() {
             if let Some(layout) = sdl.take_key_layout_switch() {
@@ -1103,6 +1106,7 @@ fn main() {
             draw: part(t_input, t_draw),
             build: part(t_begun, t_built),
             text: (text.text_time - text_time_before).as_secs_f32() * 1000.0,
+            driver: (gfx.driver_time - driver_before).as_secs_f32() * 1000.0,
             swap: part(t_draw, t_swapped),
             layouts: text.layouts_built - layouts_before,
             glyphs: text.rasterized - glyphs_before,
@@ -1126,7 +1130,7 @@ fn main() {
                 // A frame handed over late shows as a long wait in the
                 // frame after it, so the previous frame's work is given too.
                 slow_detail = format!(
-                    "events {:.0} (answers {:.1}, journal {:.1}) · draw {:.0} (setup {:.0}, build {:.0} with text {:.1}, flush {:.0}, posters {:.0}) · swap {:.0} · wait {:.0} ms; {screen}; {events} events, {} journal lines, {} layouts, {} glyphs, {} uploads, {} draw calls, {} quads{}; the frame before: {}",
+                    "events {:.0} (answers {:.1}, journal {:.1}) · draw {:.0} (setup {:.0}, build {:.0} with text {:.1}, driver {:.1}, flush {:.0}, posters {:.0}) · swap {:.0} · wait {:.0} ms; {screen}; {events} events, {} journal lines, {} layouts, {} glyphs, {} uploads, {} draw calls, {} quads{}; the frame before: {}",
                     parts.events,
                     parts.answers,
                     parts.writing,
@@ -1134,6 +1138,7 @@ fn main() {
                     part(t_begin, t_begun),
                     parts.build,
                     parts.text,
+                    parts.driver,
                     part(t_built, t_flushed),
                     part(t_flushed, t_images),
                     parts.swap,

@@ -251,6 +251,8 @@ pub struct Gfx {
     clip: Option<(i32, i32, i32, i32)>,
     /// Draw calls issued in the current frame.
     pub draw_calls: u32,
+    /// Spent in the driver on handing the quads over.
+    pub driver_time: std::time::Duration,
     /// Quads issued in the current frame.
     pub quads: u32,
     /// Pixels they paint, counting each as often as it is painted.
@@ -365,6 +367,7 @@ impl Gfx {
                 transparent: false,
                 clip: None,
                 draw_calls: 0,
+                driver_time: Default::default(),
                 shift_x: 0.0,
                 shift_y: 0.0,
                 alpha: 1.0,
@@ -1107,10 +1110,12 @@ impl Gfx {
             return;
         }
         let quads = self.vertices.len() / 4;
+        let started = std::time::Instant::now();
         unsafe {
             self.gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, as_bytes(&self.vertices), glow::STREAM_DRAW);
             self.gl.draw_elements(glow::TRIANGLES, (quads * 6) as i32, glow::UNSIGNED_SHORT, 0);
         }
+        self.driver_time += started.elapsed();
         self.draw_calls += 1;
         self.vertices.clear();
     }
