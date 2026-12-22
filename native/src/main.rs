@@ -977,7 +977,7 @@ fn main() {
             }
         }
         let player_shows = scene::video_shows(&app);
-        gfx.transparent = video_lines.is_some() || player_shows;
+        gfx.transparent = video_lines.is_some() || player_shows || app.left.picture.is_some();
         let t_begin = Instant::now();
         gfx.begin(draw_w, draw_h, ui::BG);
         images.begin_frame(now);
@@ -1008,8 +1008,12 @@ fn main() {
             };
             painter.motion.begin(now);
             #[cfg(feature = "test-channel")]
-            if let Some(player) = app.player.as_ref().filter(|_| showcase.is_some() && player_shows) {
-                player_ui::draw_still(&mut painter, player, base);
+            {
+                let left = app.left.player.as_ref().filter(|_| app.left.picture.is_some()).map(|(p, _)| p);
+                let player = app.player.as_ref().filter(|_| player_shows).or(left);
+                if let Some(player) = player.filter(|_| showcase.is_some()) {
+                    player_ui::draw_still(&mut painter, player, base);
+                }
             }
             scene::draw(&mut painter, &app, base);
             if app.hud && *app.top() == Screen::Browse {
@@ -1234,7 +1238,7 @@ fn manage_video_window(app: &mut App, sdl: &Sdl) {
         }
     } else if !wants
         && app.player.is_none()
-        && app.releasing.is_empty()
+        && app.video_is_free()
         && let Some(id) = app.video_window.take()
         && id != DESKTOP_WINDOW
     {

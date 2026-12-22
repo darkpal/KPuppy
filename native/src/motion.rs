@@ -210,8 +210,9 @@ impl Motion {
     pub fn focus(&mut self, id: u64, rect: [f32; 4], radius: f32, around: Around) {
         let r = &mut self.ring;
         let white = if around == Around::Button { 1.0 } else { 0.0 };
-        if r.shown.value <= 0.02 && r.shown.target == 0.0 {
-            // Nothing had the focus: the frame appears in its place.
+        if r.shown.value < 0.3 && r.shown.target == 0.0 {
+            // Nothing had the focus, or what had it is as good as gone: the
+            // frame appears in its place.
             r.off = [Spring::new(0.0, FOCUS); 4];
             r.radius = Spring::new(radius, FOCUS);
             r.white = Spring::new(white, FADE);

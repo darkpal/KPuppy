@@ -190,8 +190,10 @@ fn draw_poster(p: &mut Painter, page: &ItemPage, item: &crate::kinopub::Item, co
     let from = origin.as_ref().map_or([x, y + 80.0, w, h], |o| o.rect);
     let closing = p.stage.card != page.serial;
     let to = if closing && origin.is_some() { from } else { POSTER_FRAME };
+    // It flies when the card opens; back from the player it is in place.
+    let start = if p.now - page.opened_at < 0.5 { from } else { to };
     let place: [f32; 4] =
-        std::array::from_fn(|i| p.motion.from(Key("card-poster", page.serial, i as u64), from[i], to[i], LAYER));
+        std::array::from_fn(|i| p.motion.from(Key("card-poster", page.serial, i as u64), start[i], to[i], LAYER));
     let [x, y, w, h] = [place[0], place[1] - 150.0 * way.up, place[2], place[3]];
     let a = way.rest * if origin.is_some() { 1.0 } else { come.clamp(0.0, 1.0) };
     let s = p.s;

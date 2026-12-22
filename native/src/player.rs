@@ -1122,6 +1122,23 @@ impl Player {
         Outcome::Episode { season, episode }
     }
 
+    /// Leaving for the page the player was opened from: the position goes to
+    /// the server, and the stream stands still and comes back, to unload
+    /// when the page has come over its last picture. One that showed nothing
+    /// yet unloads at once.
+    pub fn leave(&mut self, store: &mut Store, now: f64) -> Option<Box<dyn Stream>> {
+        if !self.started {
+            self.close(store, now);
+            return None;
+        }
+        self.position = self.time(now);
+        self.position_at = now;
+        self.mark(self.position, store);
+        let mut stream = self.stream.take()?;
+        stream.pause();
+        Some(stream)
+    }
+
     /// Leaving: the position goes to the server; the stream unloads.
     pub fn close(&mut self, store: &mut Store, now: f64) {
         if self.started {
@@ -1232,12 +1249,11 @@ impl Player {
             return Outcome::None;
         }
         if b == Button::Stop {
-            self.close(store, now);
             return Outcome::Close;
         }
         match &self.phase {
             Phase::Preparing | Phase::System => return if b == Button::Back { Outcome::Close } else { Outcome::None },
-            Phase::Failed(problem) => return self.press_failed(*problem, b, open, store, now),
+            Phase::Failed(problem) => return self.press_failed(*problem, b, open, now),
             Phase::Loading | Phase::Playing => {}
         }
         // The pause screen goes with the first key; OK and Play also play.
@@ -1390,10 +1406,7 @@ impl Player {
                 self.primary = Some(Primary::Play);
                 self.show_controls(now);
             }
-            Button::Back => {
-                self.close(store, now);
-                return Outcome::Close;
-            }
+            Button::Back => return Outcome::Close,
             Button::Red => self.panel_toggle(Panel::Quality, now),
             Button::Green => self.panel_toggle(Panel::Audio, now),
             Button::Yellow => self.panel_toggle(Panel::Subtitles, now),
@@ -1403,7 +1416,7 @@ impl Player {
         Outcome::None
     }
 
-    fn press_failed(&mut self, problem: Problem, b: Button, open: &Opener, store: &mut Store, now: f64) -> Outcome {
+    fn press_failed(&mut self, problem: Problem, b: Button, open: &Opener, now: f64) -> Outcome {
         let actions = self.error_actions(problem);
         match b {
             Button::Left => self.error_focus = self.error_focus.saturating_sub(1),
@@ -1429,10 +1442,7 @@ impl Player {
                 }
                 ErrorAction::Back => return Outcome::Close,
             },
-            Button::Back | Button::Stop => {
-                self.close(store, now);
-                return Outcome::Close;
-            }
+            Button::Back | Button::Stop => return Outcome::Close,
             _ => {}
         }
         Outcome::None
@@ -1852,6 +1862,36 @@ mod tests {
         p.press(Button::Ok, false, &mut store, &open, 0.3);
         assert!(p.resume_prompt.is_none());
         assert!(p.time(0.3) < 1.0);
+    }
+
+    #[test]
+    fn leaving_keeps_the_last_picture_for_the_page_to_come_over() {
+        let mut store = Store::open(None);
+        let links = || details::MediaLinks {
+            files: vec![File {
+                quality: "720p".into(),
+                hls: "https://c/master-v1a1.m3u8".into(),
+                ..Default::default()
+            }],
+            subtitles: Vec::new(),
+        };
+        let open = opener();
+        let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
+        finish_preparing(&mut p, &mut store, links(), None);
+        p.attach("w", &open, 0.0);
+        // Nothing was seen yet: it unloads at once.
+        assert!(p.leave(&mut store, 0.05).is_none());
+        assert_eq!(p.releasing.len(), 1);
+        let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
+        finish_preparing(&mut p, &mut store, links(), None);
+        p.attach("w", &open, 0.0);
+        p.update(&mut store, &open, 0.1);
+        p.position = 300.0;
+        p.position_at = 5.0;
+        p.wanted.clear();
+        assert_eq!(p.press(Button::Back, false, &mut store, &open, 5.0), Outcome::Close);
+        assert!(p.leave(&mut store, 5.0).is_some() && p.releasing.is_empty());
+        assert!(p.wanted.iter().any(|(call, _)| matches!(call, Call::MarkTime { .. })), "the place is saved");
     }
 
     #[test]

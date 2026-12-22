@@ -218,10 +218,17 @@ pub struct App {
 pub struct Left {
     pub card: Option<(ItemPage, f64)>,
     pub seasons: Option<(SeasonsPage, f64)>,
+    pub player: Option<(Player, f64)>,
+    /// The closed player's stream, paused on its last picture, over which
+    /// the page comes back.
+    pub picture: Option<(Box<dyn Stream>, f64)>,
 }
 
 /// A closed page is kept this long.
 const LEFT_FOR: f64 = 0.8;
+/// The last picture of a closed player stays under the page coming back for
+/// as long as that takes (scene.rs), then its stream unloads.
+const PICTURE_FOR: f64 = 0.5;
 
 impl Default for App {
     fn default() -> Self {
@@ -777,16 +784,34 @@ impl App {
     /// what playing changed is asked for again.
     fn close_player(&mut self, now: f64) {
         let Some(mut p) = self.player.take() else { return };
-        p.close(&mut self.store, now);
-        self.finish_player(p, now);
+        self.let_picture_go();
+        self.left.picture = p.leave(&mut self.store, now).map(|stream| (stream, now));
+        let p = self.finish_player(p, now);
+        if p.on_screen {
+            self.left.player = Some((p, now));
+        }
         if self.screens.last() == Some(&Screen::Player) {
             self.screens.pop();
             self.journal.log(ms(now), "info", "screen player closed");
         }
     }
 
-    /// The player's last requests, journal lines and streams.
-    fn finish_player(&mut self, mut p: Player, now: f64) {
+    /// The closed player's last picture goes, its stream unloads.
+    fn let_picture_go(&mut self) {
+        if let Some((mut stream, _)) = self.left.picture.take() {
+            stream.unload();
+            self.releasing.push(stream);
+        }
+    }
+
+    /// No stream of a player before holds the video window.
+    pub fn video_is_free(&self) -> bool {
+        self.releasing.is_empty() && self.left.picture.is_none()
+    }
+
+    /// The player's last requests, journal lines and streams; what is left of
+    /// it can still be drawn.
+    fn finish_player(&mut self, mut p: Player, now: f64) -> Player {
         // Prepared before this playback, it holds the old place.
         self.prepared = None;
         for line in p.log.drain(..) {
@@ -821,6 +846,7 @@ impl App {
             self.browse.feed.refresh_watching();
             self.browse.pages.stale();
         }
+        p
     }
 
     /// Another episode or version of the same title, in the same player.
@@ -1622,6 +1648,11 @@ impl App {
         let old = |at: f64| now - at > LEFT_FOR;
         self.left.card.take_if(|(_, at)| old(*at));
         self.left.seasons.take_if(|(_, at)| old(*at));
+        self.left.player.take_if(|(_, at)| old(*at));
+        // Another playback was asked for, or the page is back.
+        if self.player.is_some() || self.left.picture.as_ref().is_some_and(|(_, at)| now - at > PICTURE_FOR) {
+            self.let_picture_go();
+        }
         self.releasing.retain_mut(|s| !s.released());
         // The player: events, timers, and the window once the last stream
         // let go of it.
@@ -1629,6 +1660,7 @@ impl App {
             if p.window.is_none()
                 && p.wants_window()
                 && self.releasing.is_empty()
+                && self.left.picture.is_none()
                 && let Some(w) = &self.video_window
             {
                 p.attach(w, &*self.opener, now);
@@ -1721,6 +1753,7 @@ impl App {
     /// Before exiting: the player leaves its position and unloads.
     pub fn shutdown_player(&mut self, now: f64) {
         self.close_player(now);
+        self.let_picture_go();
         self.prepared = None;
         self.store.flush();
     }

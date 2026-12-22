@@ -159,15 +159,6 @@ pub struct Place {
     pub alpha: f32,
 }
 
-impl Stage {
-    /// Another screen covers everything (the player): what was on the stage
-    /// is not there when it comes back.
-    pub fn clear(&mut self) {
-        self.light.layers.clear();
-        self.wide.layers.clear();
-    }
-}
-
 /// The light a picture throws on the screen.
 pub fn light_of(url: &str, kind: Kind) -> Option<Picture> {
     if url.is_empty() {
@@ -194,6 +185,7 @@ pub fn wide(url: &str, width: u32, height: u32) -> Option<Picture> {
 }
 
 /// The wide picture fills the screen, opaque: nothing behind it is seen.
+/// (While the page gives way to the video, only the video shows through.)
 pub fn covers(p: &Painter, view: (f32, f32)) -> bool {
     let at = |i: u64| p.motion.peek(Key("wide", i, 0)).unwrap_or(0.0);
     let whole = p.stage.wide.layers.iter().any(|l| l.ready && l.shown.value > 0.999);
@@ -205,7 +197,6 @@ pub fn covers(p: &Painter, view: (f32, f32)) -> bool {
         && at(1) <= sliver
         && at(0) + at(2) >= view.0 - sliver
         && at(1) + at(3) >= view.1 - sliver
-        && p.gfx.alpha >= 1.0
 }
 
 /// The light of `picture` over the whole screen; without one the ground is

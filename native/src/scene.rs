@@ -49,17 +49,17 @@ pub fn draw(p: &mut Painter, app: &App, view: (f32, f32)) {
         let video = p.motion.to(Key("video", 0, 0), if shows { 1.0 } else { 0.0 }, VIDEO).clamp(0.0, 1.0);
         if video < DONE {
             p.gfx.alpha = 1.0 - video;
-            draw_pages(p, app, view, !shows);
+            // The focus is on the page once it can be made out.
+            draw_pages(p, app, view, !shows && video < 0.35);
             p.gfx.alpha = 1.0;
-        } else {
-            p.stage.clear();
         }
-        if let Some(player) = app.player.as_ref().filter(|_| shows) {
-            let ready = video > 0.8;
+        let closed = app.left.player.as_ref().filter(|_| !shows && video > 0.004);
+        if let Some(player) = app.player.as_ref().filter(|_| shows).or(closed.map(|(player, _)| player)) {
+            let ready = shows && video > 0.8;
             p.live = ready;
-            if !player.on_screen {
+            if !player.on_screen || !shows {
                 // It failed before there was a picture: the message comes in
-                // as the page goes.
+                // as the page goes. Closed, it goes as the page comes.
                 p.gfx.alpha = video;
             }
             player_ui::draw(p, player, view, ready);
