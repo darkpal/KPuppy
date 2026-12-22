@@ -1420,22 +1420,25 @@ mod test_build {
     }
 
     /// navigation.log: focus moves and their causes for the navigation test
-    /// (positions only, no titles), kept across runs up to 4 MB.
-    fn open_navigation_log(dir: &std::path::Path) -> Option<std::fs::File> {
+    /// (positions only, no titles), kept across runs up to 4 MB. Written on a
+    /// thread: the flash may take half a second, which is not the frame's.
+    fn open_navigation_log(dir: &std::path::Path) -> Option<Sender<String>> {
         use std::io::Write;
         let path = dir.join(crate::app::NAVIGATION_FILE);
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > 4 << 20) {
             let _ = std::fs::rename(&path, dir.join("navigation.prev.log"));
         }
         let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).ok()?;
-        let _ = writeln!(
-            file,
-            "=== start {} build {} at unix {}",
-            version_label(),
-            PACKAGE_VERSION,
-            crate::probe::unix_now()
-        );
-        Some(file)
+        let (log, lines) = std::sync::mpsc::channel::<String>();
+        let start =
+            format!("=== start {} build {} at unix {}\n", version_label(), PACKAGE_VERSION, crate::probe::unix_now());
+        let writer = std::thread::Builder::new().name("navigation".into()).spawn(move || {
+            crate::images::lower_thread_priority();
+            for text in std::iter::once(start).chain(lines) {
+                let _ = file.write_all(text.as_bytes());
+            }
+        });
+        writer.is_ok().then_some(log)
     }
 
     /// Ends the player research before the app exits: the stream stops

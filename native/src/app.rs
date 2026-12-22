@@ -193,7 +193,7 @@ pub struct App {
     /// Spent on answers from the network, for the journal's slow frames.
     pub answers_time: std::time::Duration,
     /// Test builds: focus moves go to navigation.log.
-    pub navigation_log: Option<std::fs::File>,
+    pub navigation_log: Option<std::sync::mpsc::Sender<String>>,
     /// A remote key was pressed: the main loop hides the pointer.
     pub hide_pointer: bool,
     /// Cards on the stack, bottom first.
@@ -800,13 +800,8 @@ impl App {
             return;
         }
         let events = std::mem::take(&mut self.browse.focus_events);
-        if let Some(file) = &mut self.navigation_log {
-            use std::io::Write;
-            let mut text = String::new();
-            for e in events {
-                text.push_str(&format!("{:>9.3} {e}\n", now));
-            }
-            let _ = file.write_all(text.as_bytes());
+        if let Some(log) = &self.navigation_log {
+            let _ = log.send(events.iter().map(|e| format!("{now:>9.3} {e}\n")).collect());
         }
     }
 
