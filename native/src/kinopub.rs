@@ -93,19 +93,10 @@ pub struct Item {
     pub genres: String,
     /// "США, Франция".
     pub countries: String,
-    /// Who directed it and who plays in it, the first of them.
-    pub directors: String,
-    pub cast: String,
     /// Which of these the list did not say, a bit for each: they came from
     /// the title's details, and newer details replace them.
     #[serde(skip)]
     pub filled: u16,
-}
-
-/// The first of the people in a line of KinoPub's: "A, B, C".
-fn first_names(v: &Value, most: usize) -> String {
-    let line = text(v);
-    line.split(',').map(str::trim).filter(|n| !n.is_empty()).take(most).collect::<Vec<_>>().join(", ")
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -151,8 +142,6 @@ impl Item {
             },
             genres: names(&v["genres"]),
             countries: names(&v["countries"]),
-            directors: first_names(&v["director"], 3),
-            cast: first_names(&v["cast"], 6),
             filled: 0,
         }
     }

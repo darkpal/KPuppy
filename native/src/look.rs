@@ -781,29 +781,6 @@ pub fn shade(p: &mut Painter, rect: [f32; 4], color: Color, stops: &[(f32, f32)]
     }
 }
 
-/// A dark in the lower left corner of the screen: from `top` down and from
-/// the left edge to `right`, softly.
-pub fn shade_corner(p: &mut Painter, view: (f32, f32), top: f32, right: f32, color: Color, a: f32) {
-    const NX: usize = 16;
-    const NY: usize = 12;
-    let s = p.s;
-    let soft = |t: f32| t * t * (3.0 - 2.0 * t);
-    let at = |i: usize, j: usize| {
-        let across = 1.0 - soft(((i as f32 / NX as f32 - 0.5) / 0.5).max(0.0));
-        let down = soft(((j as f32 / NY as f32) * 1.6).min(1.0));
-        color.with_alpha((0.88 * across * down * a * 255.0).round() as u8)
-    };
-    let (w, h) = (right / NX as f32, (view.1 - top) / NY as f32);
-    for j in 0..NY {
-        for i in 0..NX {
-            let (x0, x1) = (((i as f32 * w) * s).round(), (((i + 1) as f32 * w) * s).round());
-            let (y0, y1) = (((top + j as f32 * h) * s).round(), ((top + (j + 1) as f32 * h) * s).round());
-            let c = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
-            p.gfx.gradient_4(x0, y0, x1 - x0, y1 - y0, c);
-        }
-    }
-}
-
 /// Text over a picture: a soft dark edge keeps it readable.
 #[allow(clippy::too_many_arguments)]
 pub fn text_over(

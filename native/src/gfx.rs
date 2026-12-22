@@ -567,17 +567,6 @@ impl Gfx {
         self.quad(x, y, w, h, [u, v, u, v], [left, right, right, left], Look::Noise(NOISE));
     }
 
-    /// A rectangle with a colour at each corner, clockwise from the upper
-    /// left one.
-    pub fn gradient_4(&mut self, x: f32, y: f32, w: f32, h: f32, colors: [Color; 4]) {
-        if w <= 0.0 || h <= 0.0 {
-            return;
-        }
-        self.bind(self.atlas);
-        let (u, v) = self.white_uv;
-        self.quad(x, y, w, h, [u, v, u, v], colors, Look::Noise(NOISE));
-    }
-
     /// Filled rectangle with rounded corners of radius `r`.
     pub fn round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
         self.shape(x, y, w, h, r, 0.0, color);

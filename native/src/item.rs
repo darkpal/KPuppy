@@ -802,7 +802,6 @@ impl ItemPage {
             },
             Button::Red => self.open_qualities(),
             Button::Yellow => self.open_folders(),
-            Button::Blue => crate::item_ui::next_layout(),
             _ => {}
         }
         Outcome::None
