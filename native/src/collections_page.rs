@@ -6,14 +6,17 @@
 use std::cell::Cell;
 
 use crate::api::{Answer, Call, Data, Ticket};
+use crate::browse::MenuId;
 use crate::browse_ui::Painter;
 use crate::cardgrid::{self, CardGrid, Key};
-use crate::covers::{self, Covers, Step, Tile};
+use crate::covers::{self, Covers, Seen, Step, Tile, Unfold};
 use crate::i18n::{self, tr};
 use crate::images::Images;
 use crate::input::Button;
 use crate::lists::{Collection, Sort, sorted};
-use crate::pages::{PageOut, UNDER_TITLE, empty_note, heading, hint_line, retry_note, sort_hints, spinner};
+use crate::pages::{
+    PageOut, UNDER_TITLE, empty_note, heading, hint_line, inside, layer, outside, retry_note, sort_hints, spinner,
+};
 
 /// What to do with the whole list once every page has come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +37,8 @@ pub struct CollectionsPage {
     then: Option<Then>,
     /// The open collection and its titles.
     pub open: Option<Collection>,
+    /// The one closed last, while it goes back into its tile.
+    closed: Option<Collection>,
     pub grid: CardGrid,
     sort: Sort,
     pub wanted: Vec<(Call, Ticket)>,
@@ -89,6 +94,7 @@ impl CollectionsPage {
                         self.covers.set(*id, items);
                         if mine {
                             self.grid.set(items.clone(), vec![]);
+                            self.grid.loading_more = false;
                         }
                     }
                     _ => {
@@ -182,6 +188,7 @@ impl CollectionsPage {
             Button::Ok => {
                 let c = self.items[index].clone();
                 self.grid.clear();
+                self.grid.preview(self.covers.fan(c.id));
                 self.sort = Sort::Default;
                 self.wanted.push((Call::CollectionItems(c.id), Ticket::CollectionItems { id: c.id }));
                 self.open = Some(c);
@@ -215,15 +222,14 @@ impl CollectionsPage {
         let rows = (view_h / style.height()).round().max(1.0) as usize;
         match b {
             Button::Back => {
-                self.open = None;
-                self.grid.clear();
+                self.closed = self.open.take();
                 return PageOut::None;
             }
             Button::Yellow | Button::Blue => {
                 let to = if b == Button::Yellow { Sort::Year } else { Sort::Rating };
                 self.sort = self.sort.toggle(to);
                 let order = sorted(&self.grid.items, self.sort);
-                self.grid.reorder(order, now);
+                self.grid.reorder(order);
                 self.grid.scroll.snap(0.0);
                 return PageOut::None;
             }
@@ -242,11 +248,11 @@ impl CollectionsPage {
         self.covers.moving(now) || self.grid.scroll.moving(now)
     }
 
-    pub fn pointer(&mut self, x: f32, y: f32, now: f64) -> bool {
+    pub fn pointer(&mut self, x: f32, y: f32) -> bool {
         if self.open.is_some() {
             return match self.grid.hit(x, y) {
                 Some(pos) => {
-                    self.grid.focus(pos, now);
+                    self.grid.focus(pos);
                     true
                 }
                 None => false,
@@ -270,22 +276,44 @@ impl CollectionsPage {
     }
 
     pub fn draw(&self, p: &mut Painter, view: (f32, f32), has_focus: bool) {
-        let lang = p.lang;
-        let now = p.now;
-        if let Some(c) = &self.open {
-            let hints = if self.grid.is_empty() { &[][..] } else { &sort_hints(lang, self.sort)[..] };
-            let n = if self.grid.is_empty() { c.count as u64 } else { self.grid.len() as u64 };
-            let note = if n > 0 { i18n::counted(n, i18n::Counted::Films, lang) } else { String::new() };
-            let top = heading(p, view.0, &c.title, &note, hints);
-            self.top.set(top);
-            if !self.grid.loading && self.grid.is_empty() {
-                empty_note(p, tr(lang, "errorNoItems"));
-            } else {
-                self.grid.draw(p, view.0, top, view.1, self.grid.scroll.value(now).round(), has_focus, None, now);
-            }
-            return;
+        let open = self.open.is_some();
+        let v = inside(p, MenuId::Collections, open);
+        let shown = self.open.as_ref().or(self.closed.as_ref().filter(|_| v > 0.002));
+        // The collection's posters fly between its tile and the grid.
+        let flies = |c: &&Collection| v != 1.0 && self.grid.begins_with(self.covers.fan(c.id), p.now);
+        let away = shown.filter(flies).map(|c| c.id);
+        if !open {
+            self.top.set(UNDER_TITLE);
         }
-        self.top.set(UNDER_TITLE);
+        if !open || outside(v) > 0.0 {
+            layer(p, outside(v), !open, |p| self.draw_tiles(p, view, has_focus && !open, away));
+        }
+        if let Some(c) = shown {
+            let unfold = Unfold { v, seen: away.map_or(Seen::Nothing, |_| Seen::Tile(self.covers.body())) };
+            layer(p, 1.0, open, |p| self.draw_inside(p, c, view, has_focus && open, unfold));
+        }
+    }
+
+    fn draw_inside(&self, p: &mut Painter, c: &Collection, view: (f32, f32), has_focus: bool, unfold: Unfold) {
+        let (lang, now) = (p.lang, p.now);
+        let hints = if self.grid.is_empty() { &[][..] } else { &sort_hints(lang, self.sort)[..] };
+        let n = if self.grid.is_empty() || self.grid.loading_more { c.count as u64 } else { self.grid.len() as u64 };
+        let note = if n > 0 { i18n::counted(n, i18n::Counted::Films, lang) } else { String::new() };
+        let mut top = UNDER_TITLE;
+        layer(p, (unfold.v - 0.3) / 0.7, true, |p| top = heading(p, view.0, &c.title, &note, hints));
+        if self.open.is_some() {
+            self.top.set(top);
+        }
+        if !self.grid.loading && self.grid.is_empty() {
+            layer(p, unfold.v, true, |p| empty_note(p, tr(lang, "errorNoItems")));
+        } else {
+            self.grid.unfold.set(Some(unfold).filter(|u| u.v != 1.0));
+            self.grid.draw(p, view.0, top, view.1, self.grid.scroll.value(now).round(), has_focus, None, now);
+        }
+    }
+
+    fn draw_tiles(&self, p: &mut Painter, view: (f32, f32), has_focus: bool, away: Option<u64>) {
+        let lang = p.lang;
         if self.failed {
             retry_note(p, has_focus);
             return;
@@ -312,7 +340,7 @@ impl CollectionsPage {
             .iter()
             .map(|c| Tile { id: c.id, title: &c.title, count: (c.count > 0).then_some(c.count), plus: false })
             .collect();
-        self.covers.draw(p, view, top, &tiles, has_focus);
+        self.covers.draw(p, view, top, &tiles, has_focus, away);
     }
 
     #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]

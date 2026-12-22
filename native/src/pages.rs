@@ -11,6 +11,7 @@ use crate::i18n::tr;
 use crate::input::Button;
 use crate::kinopub::Item;
 use crate::look;
+use crate::motion::{Key, LAYER};
 use crate::text::REGULAR;
 use crate::theme;
 
@@ -51,6 +52,33 @@ pub const UNDER_TITLE: f32 = 150.0;
 pub const UNDER_TABS: f32 = 222.0;
 /// Middle of the line of hints below the tabs.
 const HINTS_MID: f32 = 164.0;
+
+/// How far open the thing a page opens from one of its tiles is: 0 the
+/// tiles, 1 what is inside, a little over on its way.
+pub fn inside(p: &mut Painter, page: MenuId, open: bool) -> f32 {
+    let to = if open { 1.0 } else { 0.0 };
+    let v = p.motion.to(Key("inside", page.index() as u64, 0), to, LAYER);
+    if v != to {
+        p.motion.ring_goes(LAYER);
+    }
+    v
+}
+
+/// How visible the tiles of a page are while something is `inside`: they
+/// are gone before what is in it has come.
+pub fn outside(inside: f32) -> f32 {
+    (1.0 - inside * 2.2).clamp(0.0, 1.0)
+}
+
+/// Draws a part of a page `a` visible; `live`: it is the one in use, not
+/// one on its way out.
+pub fn layer(p: &mut Painter, a: f32, live: bool, draw: impl FnOnce(&mut Painter)) {
+    let (alpha, was) = (p.gfx.alpha, p.live);
+    p.gfx.alpha *= a.clamp(0.0, 1.0);
+    p.live &= live;
+    draw(p);
+    (p.gfx.alpha, p.live) = (alpha, was);
+}
 
 /// A colour key of the remote and what it does: its number of dots, the
 /// text, and whether its choice is on.
@@ -99,7 +127,9 @@ pub fn hints_at_right(p: &mut Painter, view_w: f32, mid: f32, hints: &[Hint]) {
 /// A hint, which a click presses too.
 fn hint_at(p: &mut Painter, x: f32, mid: f32, h: &Hint) -> f32 {
     let w = look::hint(p, x, mid, h.0, h.1, h.2, 1.0);
-    HINTS_AT.with(|c| c.borrow_mut().push((look::hint_box(x, mid, w), h.0)));
+    if p.live {
+        HINTS_AT.with(|c| c.borrow_mut().push((look::hint_box(x, mid, w), h.0)));
+    }
     w
 }
 
@@ -263,9 +293,16 @@ impl Pages {
         Some([Button::Red, Button::Green, Button::Yellow, Button::Blue][dots.clamp(1, 4) - 1])
     }
 
+    /// The page drawn last has a use for the blue key.
+    pub fn has_blue(id: MenuId) -> bool {
+        Pages::handles(id) && HINTS_AT.with(|c| c.borrow().iter().any(|h| h.1 == 4))
+    }
+
     pub fn draw(&self, id: MenuId, p: &mut Painter, view: (f32, f32), has_focus: bool) {
-        RETRY_AT.with(|c| c.set(None));
-        HINTS_AT.with(|c| c.borrow_mut().clear());
+        if p.live {
+            RETRY_AT.with(|c| c.set(None));
+            HINTS_AT.with(|c| c.borrow_mut().clear());
+        }
         match id {
             MenuId::Watching => self.watching.draw(p, view, has_focus),
             MenuId::History => self.history.draw(p, view, has_focus),
@@ -280,19 +317,19 @@ impl Pages {
 
     /// The pointer moved over a page: the card or row under it takes the
     /// focus. Returns whether it is over something that can be chosen.
-    pub fn pointer(&mut self, id: MenuId, x: f32, y: f32, now: f64) -> bool {
+    pub fn pointer(&mut self, id: MenuId, x: f32, y: f32) -> bool {
         // A failed page's «Retry»: the click's OK retries.
         if over_retry(x, y) {
             return true;
         }
         match id {
-            MenuId::Watching => self.watching.pointer(x, y, now),
-            MenuId::History => self.history.pointer(x, y, now),
-            MenuId::Bookmarks => self.bookmarks.pointer(x, y, now),
-            MenuId::Collections => self.collections.pointer(x, y, now),
-            MenuId::Search => self.search.pointer(x, y, now),
-            MenuId::Settings => self.settings.pointer(x, y, now),
-            MenuId::LiveTv => self.livetv.pointer(x, y, now),
+            MenuId::Watching => self.watching.pointer(x, y),
+            MenuId::History => self.history.pointer(x, y),
+            MenuId::Bookmarks => self.bookmarks.pointer(x, y),
+            MenuId::Collections => self.collections.pointer(x, y),
+            MenuId::Search => self.search.pointer(x, y),
+            MenuId::Settings => self.settings.pointer(x, y),
+            MenuId::LiveTv => self.livetv.pointer(x, y),
             _ => false,
         }
     }
@@ -331,7 +368,7 @@ impl Pages {
         self.history.answer(ticket, answer, now);
         out.extend(self.bookmarks.answer(ticket, answer, now));
         self.collections.answer(ticket, answer, now);
-        self.search.answer(ticket, answer, now);
+        self.search.answer(ticket, answer);
         out.extend(self.settings.answer(ticket, answer, now));
         self.livetv.answer(ticket, answer, now);
         out

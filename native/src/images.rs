@@ -326,6 +326,17 @@ impl Images {
         }
     }
 
+    /// A picture that is there already, without asking for it.
+    pub fn there(&mut self, key: ImageKey) -> Option<ImageTexture> {
+        match self.slots.get_mut(&key) {
+            Some(Slot::Ready { texture, used, .. }) => {
+                *used = self.frame;
+                Some(*texture)
+            }
+            _ => None,
+        }
+    }
+
     /// A poster near the screen: decoded ahead, and kept if already loaded.
     pub fn prefetch(&mut self, key: ImageKey, priority: i32, source: impl FnOnce() -> Source) {
         self.get(key, priority, source);

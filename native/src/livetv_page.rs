@@ -128,7 +128,7 @@ impl LiveTvPage {
         self.scroll.scroll_to(to, now, view.1);
     }
 
-    pub fn pointer(&mut self, x: f32, y: f32, _now: f64) -> bool {
+    pub fn pointer(&mut self, x: f32, y: f32) -> bool {
         let hit = self.boxes.borrow().iter().position(|r| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]);
         if let Some(i) = hit {
             self.index = i;

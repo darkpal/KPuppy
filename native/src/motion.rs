@@ -99,6 +99,8 @@ struct Ring {
     white: Spring,
     shown: Spring,
     asked: bool,
+    /// How it goes to a new target in this frame.
+    way: Way,
 }
 
 /// The focus frame as it is to be drawn: box, corner radius, how white it
@@ -141,6 +143,7 @@ impl Motion {
                 white: still(0.0, FADE),
                 shown: still(0.0, FADE),
                 asked: false,
+                way: FOCUS,
             },
         }
     }
@@ -160,6 +163,7 @@ impl Motion {
             r.shown.target = 0.0;
         }
         r.asked = false;
+        r.way = FOCUS;
         for s in r.off.iter_mut().chain([&mut r.radius, &mut r.white, &mut r.shown]) {
             s.step(dt);
         }
@@ -220,6 +224,7 @@ impl Motion {
             for (off, (was, is)) in r.off.iter_mut().zip(r.target.iter().zip(rect)) {
                 off.value += was - is;
                 off.target = 0.0;
+                off.way = r.way;
             }
         }
         r.id = id;
@@ -228,6 +233,12 @@ impl Motion {
         r.white.target = white;
         r.shown.target = 1.0;
         r.asked = true;
+    }
+
+    /// If the focus changes in this frame, the frame goes to its new target
+    /// in this way: together with a layer that opens or closes around it.
+    pub fn ring_goes(&mut self, way: Way) {
+        self.ring.way = way;
     }
 
     /// Nudges the focus frame: a key that leads nowhere is still answered.
@@ -342,5 +353,34 @@ mod tests {
             frame(&mut m, 2, [400.0, 0.0, 200.0, 100.0]);
         }
         assert_eq!(frame(&mut m, 2, [400.0, 0.0, 200.0, 100.0]).unwrap().rect, [400.0, 0.0, 200.0, 100.0]);
+    }
+
+    #[test]
+    fn the_frame_keeps_pace_with_a_layer_that_opens_and_closes() {
+        let (mut m, mut now) = (Motion::new(), 0.0);
+        let (tile, card) = ([600.0, 200.0, 540.0, 270.0], [144.0, 150.0, 254.0, 420.0]);
+        let mut frame = |m: &mut Motion, open: bool| {
+            now += 1.0 / 60.0;
+            m.begin(now);
+            let v = m.to(K, if open { 1.0 } else { 0.0 }, LAYER);
+            m.ring_goes(LAYER);
+            if open {
+                m.focus(2, card, 10.0, Around::Card)
+            } else {
+                m.focus(1, tile, 10.0, Around::Card)
+            }
+            (v, m.ring().map(|r| r.rect))
+        };
+        for i in 0..200 {
+            // Opened, closed halfway, opened again.
+            let (v, r) = frame(&mut m, (30..42).contains(&i) || i > 50);
+            let Some(r) = r else {
+                assert!(i < 2, "the frame is there from the start");
+                continue;
+            };
+            for k in 0..4 {
+                assert!((r[k] - mix(tile[k], card[k], v)).abs() < 1.0, "frame {i}, {v}: {r:?}");
+            }
+        }
     }
 }

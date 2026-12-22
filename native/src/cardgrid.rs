@@ -3,14 +3,18 @@
 //! cards and scrolling, with its own focus and data, so each page can hold
 //! one or more.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 use crate::anim::Tween;
 use crate::browse::{self, CardStyle, EDGE_PUSH, GRID_END, GRID_GAP, GRID_ROW_GAP};
 use crate::browse_ui::Painter;
+use crate::covers::{self, Seen, Unfold};
+use crate::images::{ImageKey, Source};
 use crate::input::Button;
 use crate::kinopub::Item;
 use crate::look::{self, CardDraw};
+use crate::motion::{FADE, Key as Moves, LAYER};
 use crate::theme;
 
 /// What a key did in the grid.
@@ -44,14 +48,33 @@ pub struct CardGrid {
     pub loading_more: bool,
     pub has_more: bool,
     pub failed: bool,
-    focus_since: f64,
+    /// The title in focus as drawn last, and since when.
+    in_focus: Cell<(Option<u64>, f64)>,
     /// Sets its cards apart from another grid's in the motion.
     pub name: u64,
     /// The way the focus just went, for the card's lean.
-    went: std::cell::Cell<(f32, f32)>,
+    went: Cell<(f32, f32)>,
     /// Where the cards were drawn last: (box, position).
     pub hits: RefCell<Vec<([f32; 4], usize)>>,
+    /// The grid opens from a tile, or closes into it: how far, for the next
+    /// drawing.
+    pub unfold: Cell<Option<Unfold>>,
+    /// Its first posters are a tile's: the tile's pictures stand in for
+    /// them until theirs are ready.
+    pub of_tile: bool,
+    /// Where each title's card was drawn last.
+    drawn: RefCell<HashMap<u64, (f32, f32)>>,
+    /// The cards stand in a new order, or without one of them: from where
+    /// each goes to its new place, for the next drawing.
+    moved: RefCell<HashMap<u64, (f32, f32)>>,
+    /// The one taken out, while it fades.
+    gone: Option<(Item, (f32, f32))>,
+    /// When the cards set off.
+    set_off: Cell<f64>,
 }
+
+/// Seconds the cards may be on their way to their new places.
+const ON_THE_WAY: f64 = 1.2;
 
 impl Default for CardGrid {
     fn default() -> Self {
@@ -67,10 +90,16 @@ impl Default for CardGrid {
             loading_more: false,
             has_more: false,
             failed: false,
-            focus_since: 0.0,
+            in_focus: Cell::default(),
             name: 0,
-            went: std::cell::Cell::default(),
+            went: Cell::default(),
             hits: RefCell::new(Vec::new()),
+            unfold: Cell::default(),
+            of_tile: false,
+            drawn: RefCell::default(),
+            moved: RefCell::default(),
+            gone: None,
+            set_off: Cell::new(f64::NEG_INFINITY),
         }
     }
 }
@@ -119,6 +148,26 @@ impl CardGrid {
         self.loading_more = false;
     }
 
+    /// The first titles of a tile that is being opened, until all come.
+    pub fn preview(&mut self, items: &[Item]) {
+        self.set(items.to_vec(), vec![]);
+        self.loading_more = !items.is_empty();
+        self.loading = items.is_empty();
+        self.of_tile = true;
+    }
+
+    /// It stands at its start with these titles first: they can go back to
+    /// where they came from.
+    pub fn begins_with(&self, items: &[Item], now: f64) -> bool {
+        let first = self.order.iter().filter_map(|&i| self.items.get(i)).map(|i| i.id);
+        self.scroll.value(now) < 4.0 && !items.is_empty() && items.iter().map(|i| i.id).eq(first.take(items.len()))
+    }
+
+    /// Its first `n` titles, as they stand.
+    pub fn first(&self, n: usize) -> Vec<Item> {
+        self.order.iter().take(n).filter_map(|&i| self.items.get(i)).cloned().collect()
+    }
+
     pub fn clear(&mut self) {
         self.items.clear();
         self.badges.clear();
@@ -134,7 +183,9 @@ impl CardGrid {
     /// Removes the focused title (or `id`), keeping the focus near.
     pub fn remove(&mut self, id: u64) {
         let Some(at) = self.items.iter().position(|i| i.id == id) else { return };
-        self.items.remove(at);
+        self.set_out();
+        let item = self.items.remove(at);
+        self.gone = self.drawn.borrow().get(&id).map(|&place| (item, place));
         if at < self.badges.len() {
             self.badges.remove(at);
         }
@@ -167,23 +218,36 @@ impl CardGrid {
 
     /// Shows the items in this order (indices into `items`); the focus goes
     /// to the first card.
-    pub fn reorder(&mut self, order: Vec<usize>, now: f64) {
+    pub fn reorder(&mut self, order: Vec<usize>) {
+        self.set_out();
         self.order = order;
-        self.focus(0, now);
+        self.focus(0);
     }
 
-    pub fn focus(&mut self, index: usize, now: f64) {
-        let index = index.min(self.order.len().saturating_sub(1));
-        if index != self.index {
-            self.index = index;
-            self.focus_since = now;
+    /// The cards are about to stand differently: they go from where they
+    /// are now.
+    fn set_out(&mut self) {
+        self.gone = None;
+        *self.moved.borrow_mut() = self.drawn.borrow().clone();
+    }
+
+    /// How far a card is from its place at `x`, `y`, and how visible.
+    /// `in_sight`: its place is on the screen.
+    fn on_its_way(&self, p: &mut Painter, id: u64, x: f32, y: f32, in_sight: bool) -> (f32, f32, f32) {
+        let key = |n: u64| Moves("cell", id, self.name << 2 | n);
+        if let Some(from) = self.moved.borrow().get(&id) {
+            p.motion.put(key(0), from.0 - x, LAYER);
+            p.motion.put(key(1), from.1 - y, LAYER);
+        } else if in_sight && !self.moved.borrow().is_empty() {
+            // It comes from out of sight.
+            p.motion.put(key(2), 0.0, FADE);
         }
+        let mut now = |n: u64, rest: f32, way| p.motion.peek(key(n)).map_or(rest, |_| p.motion.to(key(n), rest, way));
+        (now(0, 0.0, LAYER), now(1, 0.0, LAYER), now(2, 1.0, FADE))
     }
 
-    /// Keeps the focus where it is but counts the moment it arrived (the
-    /// card grows in again when the grid takes the focus).
-    pub fn touch(&mut self, now: f64) {
-        self.focus_since = now;
+    pub fn focus(&mut self, index: usize) {
+        self.index = index.min(self.order.len().saturating_sub(1));
     }
 
     /// Arrows, CH+ and CH− (a screen of rows) and OK.
@@ -216,7 +280,7 @@ impl CardGrid {
             Button::Ok => return Key::Open(self.order[index]),
             _ => return Key::None,
         };
-        self.focus(next, now);
+        self.focus(next);
         self.went.set(match b {
             Button::Left => (-1.0, 0.0),
             Button::Right => (1.0, 0.0),
@@ -307,46 +371,106 @@ impl CardGrid {
                 badge.map(|b| crate::i18n::note(b, lang))
             })
             .collect();
+        let title = self.focused().filter(|_| has_focus).map(|i| i.id);
+        if self.in_focus.get().0 != title {
+            self.in_focus.set((title, now));
+        }
+        let since = self.in_focus.get().1;
         let mut cards = Vec::new();
+        if !self.moved.borrow().is_empty() {
+            self.set_off.set(now);
+        }
+        let on_the_way = now - self.set_off.get() < ON_THE_WAY;
+        if let Some((item, (x, y))) = self.gone.as_ref().filter(|_| on_the_way) {
+            let key = Moves("cell", item.id, self.name << 2 | 3);
+            let left = p.motion.from(key, 1.0, 0.0, FADE);
+            cards.push(CardDraw {
+                x: *x,
+                y: *y,
+                id: look::name_of("gone", self.name, item.id),
+                item: Some(item),
+                style,
+                focused: false,
+                poster: p.poster(item, &style, 0),
+                alpha: left.clamp(0.0, 1.0),
+                focus_age: 0.0,
+                note: None,
+                note_new: false,
+                below: 1.0,
+            });
+        }
+        let mut drawn = self.drawn.borrow_mut();
+        drawn.clear();
+        let mut flying = Vec::new();
+        let unfold = self.unfold.take();
+        let tile = unfold.and_then(|u| if let Seen::Tile(t) = u.seen { Some((t, u.v)) } else { None });
         let focus_row = self.index / columns;
         for pos in 0..shown {
             let row = pos / columns;
             let (x, y) = (theme::LEFT + (pos % columns) as f32 * pitch_x, top + row as f32 * pitch_y - scroll);
             let item = self.order.get(pos).filter(|_| pos < count).and_then(|&i| self.items.get(i));
             let priority = (row as i32 - focus_row as i32).abs() * 20 + (pos as i32 - self.index as i32).abs();
-            if y + style.height() < top - browse::EDGE.0 || y > bottom {
+            let in_sight = |y: f32| y + style.height() >= top - browse::EDGE.0 && y <= bottom;
+            let (dx, dy, came) = match item.filter(|_| on_the_way) {
+                Some(item) => self.on_its_way(p, item.id, x, y, in_sight(y)),
+                None => (0.0, 0.0, 1.0),
+            };
+            if !in_sight(y + dy) {
                 if let Some(item) = item {
                     p.prefetch(item, &style, 10_000 + priority);
                 }
                 continue;
             }
+            if !p.live && unfold.is_some_and(|u| matches!(u.seen, Seen::Cards(n, _) if pos < n)) {
+                continue;
+            }
             let focused = has_focus && pos == self.index && item.is_some();
-            let poster = item.and_then(|item| p.poster(item, &style, priority));
-            if item.is_some() {
+            let mut poster = item.and_then(|item| p.poster(item, &style, priority));
+            if self.of_tile
+                && pos < covers::POSTERS
+                && poster.is_none_or(|(_, age)| age < look::FADE_IN)
+                && let Some(item) = item
+            {
+                let (width, height) = covers::fan_size(p);
+                let key = ImageKey { id: item.id, width, height };
+                poster = p.images.get(key, 0, || Source::Url(item.poster.clone())).or(poster);
+            }
+            if let Some(item) = item {
                 hits.push(([x, y, style.poster_w, style.height()], pos));
+                drawn.insert(item.id, (x + dx, y + dy));
             }
             let id = look::name_of("grid", self.name, item.map_or(pos as u64, |i| i.id));
             if focused {
                 let (dx, dy) = self.went.take();
                 look::lean(p, id, dx, dy);
             }
-            cards.push(CardDraw {
-                x,
-                y,
+            let flies = tile.is_some() && item.is_some() && pos < covers::POSTERS;
+            let card = CardDraw {
+                x: x + dx,
+                y: y + dy + unfold.map_or(0.0, |u| u.lower(pos)),
                 id,
                 item,
                 style,
                 focused,
                 poster,
-                alpha: 1.0,
-                focus_age: now - self.focus_since,
+                alpha: came * unfold.map_or(1.0, |u| u.shown(pos)),
+                focus_age: now - since,
                 note: notes.get(pos).and_then(|n| n.as_deref()),
                 note_new: self.badges_new,
-            });
+                below: 1.0,
+            };
+            if flies { flying.push((pos, card)) } else { cards.push(card) }
         }
         drop(hits);
+        self.moved.borrow_mut().clear();
         p.under(top);
         look::draw_cards(p, &cards);
+        // Each poster lies on the one to its right, as in the tile.
+        if let Some((tile, v)) = tile {
+            for (j, card) in flying.into_iter().rev() {
+                covers::fly(p, tile, v, j, card);
+            }
+        }
         p.whole();
     }
 
@@ -411,12 +535,28 @@ mod tests {
         g.press(Button::ChannelUp, 4, 2, 0.0);
         assert_eq!(g.index, 1);
         // A sort changes what OK opens.
-        g.reorder(vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0], 0.0);
+        g.reorder(vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
         assert_eq!(g.press(Button::Ok, 4, 2, 0.0), Key::Open(9));
         g.remove(10);
         assert_eq!(g.len(), 9);
         assert_eq!(g.focused().map(|i| i.id), Some(9));
         g.append(items(12), vec![]);
         assert_eq!(g.len(), 12, "only the ones not shown");
+    }
+
+    #[test]
+    fn cards_can_go_back_only_from_where_they_came() {
+        let mut g = CardGrid::default();
+        g.preview(&items(3));
+        assert!(g.loading_more && !g.loading, "three posters and empty places");
+        g.set(items(10), vec![]);
+        let tile = items(3);
+        assert!(g.begins_with(&tile, 0.0));
+        g.reorder(vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
+        assert!(!g.begins_with(&tile, 0.0), "sorted: other posters come first");
+        g.reorder((0..10).collect());
+        g.scroll.snap(300.0);
+        assert!(!g.begins_with(&tile, 0.0), "scrolled: they are out of sight");
+        assert!(!g.begins_with(&[], 0.0));
     }
 }

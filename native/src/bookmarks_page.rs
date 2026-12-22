@@ -6,9 +6,10 @@
 use std::cell::Cell;
 
 use crate::api::{Answer, Call, Data, Ticket};
+use crate::browse::MenuId;
 use crate::browse_ui::{Painter, WHITE};
 use crate::cardgrid::{self, CardGrid, Key};
-use crate::covers::{self, Covers, Step, Tile};
+use crate::covers::{self, Covers, Seen, Step, Tile, Unfold};
 use crate::details::Folder;
 use crate::gfx::Color;
 use crate::i18n::{self, tr};
@@ -17,7 +18,7 @@ use crate::input::Button;
 use crate::keyboard::{KeyOut, Keyboard};
 use crate::look::{self, Label, alpha};
 use crate::motion::{FADE, Key as MotionKey};
-use crate::pages::{PageOut, empty_note, heading, hint_line, retry_note, spinner};
+use crate::pages::{PageOut, UNDER_TITLE, empty_note, heading, hint_line, inside, layer, outside, retry_note, spinner};
 use crate::text::REGULAR;
 use crate::theme;
 
@@ -39,6 +40,8 @@ pub struct BookmarksPage {
     pub failed: bool,
     /// The open folder and its titles.
     pub open: Option<Folder>,
+    /// The one closed last, while it goes back into its tile.
+    closed: Option<Folder>,
     pub grid: CardGrid,
     page: u32,
     pub dialog: Option<Dialog>,
@@ -104,6 +107,7 @@ impl BookmarksPage {
                     if *page <= 1 {
                         self.covers.set(*folder, &p.items);
                         self.grid.set(p.items.clone(), vec![]);
+                        self.grid.loading_more = false;
                     } else {
                         self.grid.append(p.items.clone(), vec![]);
                     }
@@ -141,7 +145,7 @@ impl BookmarksPage {
                 if answer.is_ok() {
                     self.grid.remove(*item);
                     self.covers.set(*folder, &self.grid.items);
-                    if let Some(f) = self.folders.iter_mut().find(|f| f.id == *folder) {
+                    for f in self.folders.iter_mut().chain(&mut self.open).filter(|f| f.id == *folder) {
                         f.count = f.count.saturating_sub(1);
                     }
                 }
@@ -167,6 +171,7 @@ impl BookmarksPage {
 
     fn open_folder(&mut self, folder: Folder) {
         self.grid.clear();
+        self.grid.preview(self.covers.fan(folder.id));
         let id = folder.id;
         self.open = Some(folder);
         self.page = 1;
@@ -275,8 +280,7 @@ impl BookmarksPage {
         let rows = (view_h / style.height()).round().max(1.0) as usize;
         match b {
             Button::Back => {
-                self.open = None;
-                self.grid.clear();
+                self.closed = self.open.take();
                 return PageOut::None;
             }
             Button::Red => {
@@ -314,14 +318,14 @@ impl BookmarksPage {
         self.covers.moving(now) || self.grid.scroll.moving(now)
     }
 
-    pub fn pointer(&mut self, x: f32, y: f32, now: f64) -> bool {
+    pub fn pointer(&mut self, x: f32, y: f32) -> bool {
         if self.dialog.is_some() {
             return false;
         }
         if self.open.is_some() {
             return match self.grid.hit(x, y) {
                 Some(pos) => {
-                    self.grid.focus(pos, now);
+                    self.grid.focus(pos);
                     true
                 }
                 None => false,
@@ -345,24 +349,48 @@ impl BookmarksPage {
     }
 
     pub fn draw(&self, p: &mut Painter, view: (f32, f32), has_focus: bool) {
-        let lang = p.lang;
         let now = p.now;
         let has_focus = has_focus && self.dialog.is_none();
-        if let Some(f) = &self.open {
-            let hints = [(1, tr(lang, "takeOutOfFolder"), false)];
-            let hints = if self.grid.is_empty() { &[][..] } else { &hints[..] };
-            let note =
-                if f.count > 0 { i18n::counted(f.count as u64, i18n::Counted::Films, lang) } else { String::new() };
-            let top = heading(p, view.0, &f.title, &note, hints);
+        let open = self.open.is_some();
+        let v = inside(p, MenuId::Bookmarks, open);
+        let shown = self.open.as_ref().or(self.closed.as_ref().filter(|_| v > 0.002));
+        // The folder's posters fly between its tile and the grid.
+        let away = shown.filter(|f| v != 1.0 && self.grid.begins_with(self.covers.fan(f.id), now)).map(|f| f.id);
+        if !open || outside(v) > 0.0 {
+            layer(p, outside(v), !open, |p| self.draw_tiles(p, view, has_focus && !open, away));
+        }
+        if let Some(f) = shown {
+            let unfold = Unfold { v, seen: away.map_or(Seen::Nothing, |_| Seen::Tile(self.covers.body())) };
+            layer(p, 1.0, open, |p| self.draw_inside(p, f, view, has_focus && open, unfold));
+        }
+        if let Some(d) = &self.dialog {
+            self.draw_dialog(p, view, d);
+        }
+    }
+
+    fn draw_inside(&self, p: &mut Painter, f: &Folder, view: (f32, f32), has_focus: bool, unfold: Unfold) {
+        let (lang, now) = (p.lang, p.now);
+        let hints = [(1, tr(lang, "takeOutOfFolder"), false)];
+        let hints = if self.grid.is_empty() { &[][..] } else { &hints[..] };
+        let note = if f.count > 0 { i18n::counted(f.count as u64, i18n::Counted::Films, lang) } else { String::new() };
+        let mut top = UNDER_TITLE;
+        layer(p, (unfold.v - 0.3) / 0.7, true, |p| top = heading(p, view.0, &f.title, &note, hints));
+        if self.open.is_some() {
             self.top.set(top);
-            if self.grid.failed {
-                empty_note(p, tr(lang, "errorLoading"));
-            } else if !self.grid.loading && self.grid.is_empty() {
-                empty_note(p, tr(lang, "errorNoItems"));
-            } else {
-                self.grid.draw(p, view.0, top, view.1, self.grid.scroll.value(now).round(), has_focus, None, now);
-            }
-        } else if self.loading {
+        }
+        if self.grid.failed {
+            layer(p, unfold.v, true, |p| empty_note(p, tr(lang, "errorLoading")));
+        } else if !self.grid.loading && self.grid.is_empty() {
+            layer(p, unfold.v, true, |p| empty_note(p, tr(lang, "errorNoItems")));
+        } else {
+            self.grid.unfold.set(Some(unfold).filter(|u| u.v != 1.0));
+            self.grid.draw(p, view.0, top, view.1, self.grid.scroll.value(now).round(), has_focus, None, now);
+        }
+    }
+
+    fn draw_tiles(&self, p: &mut Painter, view: (f32, f32), has_focus: bool, away: Option<u64>) {
+        let lang = p.lang;
+        if self.loading {
             spinner(p);
         } else if self.failed {
             retry_note(p, has_focus);
@@ -376,10 +404,7 @@ impl BookmarksPage {
                 .map(|f| Tile { id: f.id, title: &f.title, count: Some(f.count), plus: false })
                 .collect();
             tiles.push(Tile { id: u64::MAX, title: tr(lang, "createFolder"), count: None, plus: true });
-            self.covers.draw(p, view, top, &tiles, has_focus);
-        }
-        if let Some(d) = &self.dialog {
-            self.draw_dialog(p, view, d);
+            self.covers.draw(p, view, top, &tiles, has_focus, away);
         }
     }
 

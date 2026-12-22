@@ -1757,7 +1757,7 @@ impl Browse {
         let target = self.hit(x, y, now);
         let page = self.menu.selected;
         let beside = target.is_none() && x >= self.menu_width() && !self.menu_open();
-        if beside && Pages::handles(page) && self.pages.pointer(page, x, y, now) {
+        if beside && Pages::handles(page) && self.pages.pointer(page, x, y) {
             self.menu.hover = None;
             self.tab_hover = None;
             self.area = Area::Content;
@@ -1848,7 +1848,7 @@ impl Browse {
                 // A colour key's hint: the click presses the key.
                 let out = self.pages.press(page, key, self.view, self.lang, now);
                 self.page_outcome(out, now)
-            } else if self.pages.pointer(page, x, y, now) {
+            } else if self.pages.pointer(page, x, y) {
                 self.area = Area::Content;
                 self.on_tabs = false;
                 let out = self.pages.press(page, Button::Ok, self.view, self.lang, now);

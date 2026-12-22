@@ -6,15 +6,15 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use crate::anim::Tween;
-use crate::browse::{self, EDGE_PUSH, GRID_TOP};
+use crate::browse::{self, CardStyle, EDGE_PUSH, GRID_TOP};
 use crate::browse_ui::Painter;
 use crate::gfx::Color;
 use crate::icons::Icon;
 use crate::images::{ImageKey, Images, Source};
 use crate::input::Button;
 use crate::kinopub::Item;
-use crate::look::{self, alpha};
-use crate::motion::{Key, LAYER};
+use crate::look::{self, CardDraw, alpha};
+use crate::motion::{Key, LAYER, mix};
 use crate::text::{MEDIUM, REGULAR};
 use crate::theme;
 
@@ -24,6 +24,10 @@ const RADIUS: f32 = 12.0;
 const ROW_GAP: f32 = 88.0;
 /// Tiles whose posters are asked for at a time.
 const AT_ONCE: usize = 2;
+/// Posters on a tile.
+pub const POSTERS: usize = 3;
+/// On a tile 540 units wide: from one poster to the next, a poster's size.
+const FAN: (f32, f32, f32) = (171.0, 200.0, 300.0);
 
 /// A tile to be drawn.
 pub struct Tile<'a> {
@@ -45,6 +49,102 @@ pub struct Covers {
     missing: RefCell<Vec<(usize, u64)>>,
     hits: RefCell<Vec<(usize, [f32; 4])>>,
     went: Cell<(f32, f32)>,
+    /// The tile in focus as it was drawn last.
+    body: Cell<[f32; 4]>,
+}
+
+/// Something opening into the grid of its titles, or closing: how far open
+/// it is, 0 to 1 and a little over, and what of the grid was seen before.
+#[derive(Clone, Copy, Debug)]
+pub struct Unfold {
+    pub v: f32,
+    pub seen: Seen,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Seen {
+    /// Nothing: the two give way to each other in place.
+    Nothing,
+    /// The first three posters, on this tile.
+    Tile([f32; 4]),
+    /// The first cards, so much lower; what they stood on draws them while
+    /// it is the one in use.
+    Cards(usize, f32),
+}
+
+impl Unfold {
+    /// Card `pos` of the grid was seen before.
+    pub fn knows(&self, pos: usize) -> bool {
+        match self.seen {
+            Seen::Nothing => false,
+            Seen::Tile(_) => pos < POSTERS,
+            Seen::Cards(n, _) => pos < n,
+        }
+    }
+
+    /// How much lower the grid's cards still are.
+    pub fn lower(&self, pos: usize) -> f32 {
+        match self.seen {
+            Seen::Cards(_, dy) => dy * (1.0 - self.v),
+            _ if self.knows(pos) => 0.0,
+            _ => 40.0 * (1.0 - self.v),
+        }
+    }
+
+    /// How visible card `pos` is.
+    pub fn shown(&self, pos: usize) -> f32 {
+        if self.knows(pos) { 1.0 } else { ((self.v - 0.25) / 0.75).clamp(0.0, 1.0) }
+    }
+}
+
+/// Poster `j` of a tile: the whole of it, and the part of it the tile shows.
+fn fan_poster(tile: [f32; 4], j: usize) -> ([f32; 4], [f32; 4]) {
+    let [x, y, w, h] = tile;
+    let k = w / 540.0;
+    let (share, from) = fan_part(tile);
+    let (x, whole_h) = (x + j as f32 * FAN.0 * k, h / share);
+    let shown = (FAN.1 * k).min(tile[0] + w - x);
+    ([x, y - from * whole_h, FAN.1 * k, whole_h], [x, y, shown, h])
+}
+
+/// Which part of a poster's height a tile shows, a little above its middle:
+/// its size and where it begins.
+fn fan_part(tile: [f32; 4]) -> (f32, f32) {
+    let share = (tile[3] / tile[2] * 540.0 / FAN.2).min(1.0);
+    (share, (1.0 - share) * 0.2)
+}
+
+/// A card of the grid on its way from its poster's place on the tile: the
+/// same card, drawn smaller and cut as the tile cuts it.
+pub fn fly(p: &mut Painter, tile: [f32; 4], v: f32, j: usize, mut card: CardDraw) {
+    let (from, shown) = fan_poster(tile, j);
+    let (style, in_way) = (card.style, v.clamp(0.0, 1.0));
+    let (x, y, w) = (mix(from[0], card.x, v), mix(from[1], card.y, v), mix(from[2], style.poster_w, v));
+    // What the tile cuts off comes in on the way.
+    let room = 70.0;
+    let whole = [card.x - room, card.y - room, style.poster_w + 2.0 * room, style.height() + 2.0 * room];
+    let cut: [f32; 4] = std::array::from_fn(|i| {
+        let end = |r: [f32; 4]| if i < 2 { r[i] } else { r[i - 2] + r[i] };
+        mix(end(shown), end(whole), in_way)
+    });
+    p.clip(cut[0], cut[1], cut[2] - cut[0], cut[3] - cut[1]);
+    let (live, s) = (std::mem::replace(&mut p.live, false), p.s);
+    let shift = (p.gfx.shift_x, p.gfx.shift_y);
+    p.gfx.shift_x += (x - card.x) * s;
+    p.gfx.shift_y += (y - card.y) * s;
+    let corner = (card.x * s + p.gfx.shift_x, card.y * s + p.gfx.shift_y);
+    p.gfx.zoom(Some((w / style.poster_w, corner.0, corner.1)));
+    card.below = ((v - 0.6) / 0.4).clamp(0.0, 1.0);
+    let (id, focused) = (card.id, card.focused);
+    let place = [card.x, card.y, style.poster_w, style.body()];
+    look::draw_cards(p, &[card]);
+    p.gfx.zoom(None);
+    (p.gfx.shift_x, p.gfx.shift_y) = shift;
+    p.unclip();
+    p.live = live;
+    if focused {
+        look::focus_card(p, id, place, theme::POSTER_RADIUS);
+    }
 }
 
 /// Columns and the size of a tile for a content width.
@@ -68,13 +168,23 @@ impl Covers {
     /// The posters of a tile arrived (its first titles).
     pub fn set(&mut self, id: u64, items: &[Item]) {
         self.waiting.remove(&id);
-        self.posters.insert(id, items.iter().filter(|i| !i.poster.is_empty()).take(3).cloned().collect());
+        self.posters.insert(id, items.iter().filter(|i| !i.poster.is_empty()).take(POSTERS).cloned().collect());
     }
 
     /// They could not be loaded: the tile stays plain.
     pub fn failed(&mut self, id: u64) {
         self.waiting.remove(&id);
         self.posters.entry(id).or_default();
+    }
+
+    /// The titles whose posters are on a tile, if they fill it.
+    pub fn fan(&self, id: u64) -> &[Item] {
+        self.posters.get(&id).filter(|i| i.len() == POSTERS).map_or(&[], Vec::as_slice)
+    }
+
+    /// The tile in focus as it was drawn last.
+    pub fn body(&self) -> [f32; 4] {
+        self.body.get()
     }
 
     /// The tiles whose posters should be asked for now.
@@ -156,8 +266,18 @@ impl Covers {
     }
 
     /// Draws the tiles from `top` to the bottom of the screen.
-    pub fn draw(&self, p: &mut Painter, view: (f32, f32), top: f32, tiles: &[Tile], has_focus: bool) {
+    /// `away`: the tile whose posters are on their way to or from the grid.
+    pub fn draw(
+        &self,
+        p: &mut Painter,
+        view: (f32, f32),
+        top: f32,
+        tiles: &[Tile],
+        has_focus: bool,
+        away: Option<u64>,
+    ) {
         let (columns, w, h) = layout(view.0);
+        let style = crate::cardgrid::layout(view.0, false).1;
         let scroll = self.scroll.value(p.now).round();
         let mut hits = self.hits.borrow_mut();
         let mut missing = self.missing.borrow_mut();
@@ -183,13 +303,15 @@ impl Covers {
             }
             hits.push((i, [x, y, w, h + 60.0]));
             let focused = has_focus && i == self.index;
-            self.draw_tile(p, tile, [x, y, w, h], focused, 1.0);
+            self.draw_tile(p, tile, [x, y, w, h], &style, focused, away == Some(tile.id));
         }
         p.whole();
         missing.sort_unstable();
     }
 
-    fn draw_tile(&self, p: &mut Painter, tile: &Tile, rect: [f32; 4], focused: bool, a: f32) {
+    /// `style`: the cards of the grid it opens into.
+    fn draw_tile(&self, p: &mut Painter, tile: &Tile, rect: [f32; 4], style: &CardStyle, focused: bool, away: bool) {
+        let a = 1.0;
         let id = look::name_of("tile", tile.id, u64::from(tile.plus));
         if focused {
             let (dx, dy) = self.went.take();
@@ -204,8 +326,14 @@ impl Covers {
         let s = p.s;
         let px = body.map(|v| v * s);
         let r = RADIUS * s;
+        if focused {
+            self.body.set(body);
+        }
         let posters = self.posters.get(&tile.id);
-        if tile.plus {
+        if away {
+            // Only its name stays; its pictures are made ready.
+            fan_covers(p, posters.map_or(&[], Vec::as_slice), 1.0);
+        } else if tile.plus {
             p.gfx.round_rect(px[0], px[1], px[2], px[3], r, alpha(theme::CHIP, a));
             let side = 64.0;
             let mid = (body[0] + body[2] / 2.0, body[1] + body[3] / 2.0);
@@ -222,7 +350,7 @@ impl Covers {
                 let ground = Color([tone[0], tone[1], tone[2], (255.0 * a) as u8]);
                 p.gfx.round_rect(px[0], px[1], px[2], px[3], r, ground);
             }
-            poster_fan(p, items, body, a);
+            poster_fan(p, items, body, style, a);
         } else {
             let wave = if posters.is_some() { 0.5 } else { (p.now * 2.4 - x as f64 / 420.0).sin() as f32 * 0.5 + 0.5 };
             let c = Color([255, 255, 255, ((18.0 + 14.0 * wave) * a) as u8]);
@@ -243,50 +371,88 @@ impl Covers {
     }
 }
 
-/// The pictures of the posters in a fan have all come in, opaque.
+/// The pictures of the posters in a fan have all come in, opaque; those
+/// that have not are asked for.
 fn fan_covers(p: &mut Painter, items: &[Item], a: f32) -> bool {
     let size = fan_size(p);
-    a >= 1.0
-        && items.len() >= 3
-        && items[..3].iter().all(|item| {
-            let key = ImageKey { id: item.id, width: size.0, height: size.1 };
-            let picture = p.images.get(key, 20, || Source::Url(item.poster.clone()));
-            picture.is_some_and(|(_, age)| age >= look::FADE_IN)
-        })
+    let came = |item: &Item| {
+        let key = ImageKey { id: item.id, width: size.0, height: size.1 };
+        let picture = p.images.get(key, 20, || Source::Url(item.poster.clone()));
+        picture.is_some_and(|(_, age)| age >= look::FADE_IN)
+    };
+    items.iter().take(POSTERS).map(came).filter(|&c| c).count() == POSTERS && a >= 1.0
 }
 
 /// A poster's picture in a fan, pixels.
-fn fan_size(p: &Painter) -> (u32, u32) {
-    (p.px(200.0) as u32, p.px(300.0) as u32)
+pub fn fan_size(p: &Painter) -> (u32, u32) {
+    (p.px(FAN.1) as u32, p.px(FAN.2) as u32)
 }
 
 /// Up to three posters side by side, each lying on the one to its right.
-fn poster_fan(p: &mut Painter, items: &[Item], body: [f32; 4], a: f32) {
+/// `style`: a grid's cards, whose pictures stand in for those not ready.
+fn poster_fan(p: &mut Painter, items: &[Item], body: [f32; 4], style: &CardStyle, a: f32) {
     let s = p.s;
     let k = body[2] / 540.0;
-    let (step, width) = (171.0 * k, 200.0 * k);
+    let (step, width) = (FAN.0 * k, FAN.1 * k);
     let size = fan_size(p);
-    let n = items.len().min(3);
+    let (share, from) = fan_part(body);
+    let n = items.len().min(POSTERS);
     for (j, item) in items.iter().enumerate().take(n).rev() {
         let x = body[0] + j as f32 * step;
         let w = width.min(body[0] + body[2] - x);
         let key = ImageKey { id: item.id, width: size.0, height: size.1 };
         let url = item.poster.clone();
-        let Some((t, age)) = p.images.get(key, 20 + j as i32, || Source::Url(url)) else { continue };
-        let shown = ((age / look::FADE_IN).min(1.0) * a * 255.0) as u8;
-        // The part of the poster a little above its middle.
-        let share = (body[3] / body[2] * 540.0 / 300.0).min(1.0);
-        let from = (1.0 - share) * 0.2;
+        let own = p.images.get(key, 20 + j as i32, || Source::Url(url));
+        let came = own.map_or(0.0, |(_, age)| (age / look::FADE_IN).min(1.0));
+        let stand_in = p.images.there(p.poster_key(item, style)).filter(|_| came < 1.0);
         let uv = [0.0, from, w / width, from + share];
         // Its right corners are round; the left ones only on the first.
         let whole = if j == 0 { [x, body[1], w, body[3]] } else { [x - 40.0, body[1], w + 40.0, body[3]] };
         let whole = whole.map(|v| v * s);
-        p.gfx.image_within(&t, x * s, body[1] * s, w * s, body[3] * s, uv, whole, RADIUS * s, shown);
+        for (t, shown) in stand_in.map(|t| (t, a)).into_iter().chain(own.map(|(t, _)| (t, came * a))) {
+            let shown = (shown * 255.0) as u8;
+            p.gfx.image_within(&t, x * s, body[1] * s, w * s, body[3] * s, uv, whole, RADIUS * s, shown);
+        }
     }
     // The shadow each throws on its neighbour.
     for j in 0..n.saturating_sub(1) {
         let x = body[0] + j as f32 * step + width;
         let dark = |v: f32| Color([0, 0, 0, (v * a) as u8]);
         p.gfx.gradient_x(x * s, (body[1] + 6.0) * s, 20.0 * k * s, (body[3] - 12.0) * s, dark(120.0), dark(0.0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grid_opens_from_what_was_seen_before() {
+        for seen in [Seen::Nothing, Seen::Tile([100.0, 200.0, 540.0, 268.0]), Seen::Cards(8, 72.0)] {
+            let (start, end) = (Unfold { v: 0.0, seen }, Unfold { v: 1.0, seen });
+            for pos in 0..12 {
+                assert_eq!((end.lower(pos), end.shown(pos)), (0.0, 1.0), "all in place at the end");
+                assert_eq!(start.shown(pos), if start.knows(pos) { 1.0 } else { 0.0 });
+            }
+        }
+        let rows = Unfold { v: 0.0, seen: Seen::Cards(8, 72.0) };
+        assert!(rows.knows(7) && !rows.knows(8));
+        assert_eq!(rows.lower(9), 72.0, "the rows below come with them");
+    }
+
+    #[test]
+    fn a_tile_shows_its_posters_in_its_own_box() {
+        let tile = [144.0, 222.0, 556.0, 276.0];
+        let mut right = 0.0;
+        for j in 0..POSTERS {
+            let (whole, shown) = fan_poster(tile, j);
+            assert!(shown[0] >= tile[0] && shown[0] + shown[2] <= tile[0] + tile[2] + 0.01);
+            assert_eq!((shown[1], shown[3]), (tile[1], tile[3]));
+            // The poster itself is whole, the tile cuts its top and bottom.
+            assert!((whole[3] / whole[2] - 1.5).abs() < 0.01, "{whole:?}");
+            assert!(whole[1] <= tile[1] && whole[1] + whole[3] >= tile[1] + tile[3] - 0.01);
+            right = shown[0] + shown[2];
+        }
+        assert!((right - tile[0] - tile[2]).abs() < 0.6, "no gap at the right: {right}");
     }
 }

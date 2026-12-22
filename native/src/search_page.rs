@@ -251,7 +251,7 @@ impl SearchPage {
         }
     }
 
-    pub fn answer(&mut self, ticket: &Ticket, answer: &Answer, now: f64) {
+    pub fn answer(&mut self, ticket: &Ticket, answer: &Answer) {
         match ticket {
             Ticket::Types => {
                 if let Ok(Data::Types(t)) = answer.as_deref() {
@@ -270,7 +270,7 @@ impl SearchPage {
                         self.grid.set(items, Vec::new());
                         let order = sorted(&self.grid.items, self.sort);
                         self.grid.order = order;
-                        self.grid.focus(keep.min(self.grid.len().saturating_sub(1)), now);
+                        self.grid.focus(keep.min(self.grid.len().saturating_sub(1)));
                         self.searched = true;
                         if self.area == Area::Retry {
                             let back = if self.wide { Area::Again } else { Area::Query };
@@ -290,13 +290,13 @@ impl SearchPage {
         out
     }
 
-    fn set_sort(&mut self, to: Sort, now: f64) {
+    fn set_sort(&mut self, to: Sort) {
         if self.grid.is_empty() {
             return;
         }
         self.sort = self.sort.toggle(to);
         let order = sorted(&self.grid.items, self.sort);
-        self.grid.reorder(order, now);
+        self.grid.reorder(order);
         self.grid.scroll.snap(0.0);
     }
 
@@ -305,11 +305,10 @@ impl SearchPage {
     }
 
     /// The focus goes to the results, which take the page.
-    fn enter_results(&mut self, now: f64) {
+    fn enter_results(&mut self) {
         self.area = Area::Results;
         self.wide = true;
-        self.grid.focus(0, now);
-        self.grid.touch(now);
+        self.grid.focus(0);
         self.grid.scroll.snap(0.0);
         if !self.over_card && !self.grid.is_empty() {
             self.recent.borrow_mut().add(&self.query);
@@ -337,7 +336,7 @@ impl SearchPage {
 
     pub fn press(&mut self, b: Button, view: (f32, f32), now: f64) -> PageOut {
         if matches!(b, Button::Yellow | Button::Blue) && self.dropdown.is_none() && self.area != Area::Retry {
-            self.set_sort(if b == Button::Yellow { Sort::Year } else { Sort::Rating }, now);
+            self.set_sort(if b == Button::Yellow { Sort::Year } else { Sort::Rating });
             return PageOut::None;
         }
         if let Some(focus) = self.dropdown {
@@ -379,7 +378,7 @@ impl SearchPage {
                         if self.failed {
                             self.area = Area::Retry;
                         } else if !self.grid.is_empty() {
-                            self.enter_results(now);
+                            self.enter_results();
                         }
                     }
                     KeyOut::Up => self.area = Area::Type,
@@ -401,7 +400,7 @@ impl SearchPage {
                     Button::Up if i == 0 => self.area = Area::Field,
                     Button::Up => self.area = Area::Recent(i - 1),
                     Button::Down if i < count => self.area = Area::Recent(i + 1),
-                    Button::Down if !self.grid.is_empty() => self.enter_results(now),
+                    Button::Down if !self.grid.is_empty() => self.enter_results(),
                     Button::Ok if i < count => {
                         let words = self.recent.borrow().words[i].clone();
                         self.repeat(words, now);
@@ -440,7 +439,7 @@ impl SearchPage {
             Area::Retry => match b {
                 Button::Back | Button::Up if self.wide => self.area = Area::Type,
                 Button::Back | Button::Up => self.area = Area::Query,
-                Button::Down if !self.grid.is_empty() => self.enter_results(now),
+                Button::Down if !self.grid.is_empty() => self.enter_results(),
                 Button::Ok => self.search(),
                 _ => {}
             },
@@ -484,7 +483,7 @@ impl SearchPage {
         }
     }
 
-    pub fn pointer(&mut self, x: f32, y: f32, now: f64) -> bool {
+    pub fn pointer(&mut self, x: f32, y: f32) -> bool {
         let inside = |r: &[f32; 4]| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
         if self.dropdown.is_some() {
             // An option of the open list takes the highlight; a click
@@ -524,7 +523,7 @@ impl SearchPage {
             && let Some(pos) = self.grid.hit(x, y)
         {
             self.area = Area::Results;
-            self.grid.focus(pos, now);
+            self.grid.focus(pos);
             return true;
         }
         // A click on them below the keyboard brings them up.
@@ -810,9 +809,9 @@ mod tests {
         let (_, latest) = s.wanted.pop().unwrap();
         let items: Vec<crate::kinopub::Item> =
             (1..=5).map(|id| crate::kinopub::Item { id, year: 2000 + id as u16, ..Default::default() }).collect();
-        s.answer(&ticket, &Ok(Arc::new(Data::Items(items.clone()))), 2.4);
+        s.answer(&ticket, &Ok(Arc::new(Data::Items(items.clone()))));
         assert!(s.grid.is_empty());
-        s.answer(&latest, &Ok(Arc::new(Data::Items(items))), 2.5);
+        s.answer(&latest, &Ok(Arc::new(Data::Items(items))));
         assert_eq!(s.grid.len(), 5);
         // Down past the keyboard to the results; yellow sorts by year.
         for _ in 0..5 {

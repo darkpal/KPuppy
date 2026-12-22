@@ -184,8 +184,7 @@ impl Painter<'_> {
         self.gfx.dissolve(None, None);
     }
 
-    pub(crate) fn poster_key(&self, item: &Item, style: &CardStyle, scale: f32) -> ImageKey {
-        let _ = scale;
+    pub(crate) fn poster_key(&self, item: &Item, style: &CardStyle) -> ImageKey {
         ImageKey { id: item.id, width: self.px(style.poster_w) as u32, height: self.px(style.poster_h) as u32 }
     }
 
@@ -194,13 +193,13 @@ impl Painter<'_> {
         if item.poster.is_empty() {
             return None;
         }
-        let key = self.poster_key(item, style, 1.0);
+        let key = self.poster_key(item, style);
         self.images.get(key, priority, || Source::Url(item.poster.clone()))
     }
 
     pub(crate) fn prefetch(&mut self, item: &Item, style: &CardStyle, priority: i32) {
         if !item.poster.is_empty() {
-            let key = self.poster_key(item, style, 1.0);
+            let key = self.poster_key(item, style);
             self.images.prefetch(key, priority, || Source::Url(item.poster.clone()));
         }
     }
@@ -469,6 +468,7 @@ fn draw_home(p: &mut Painter, b: &Browse, cover: f32) {
                     focus_age: now - b.focus_since,
                     note: None,
                     note_new: false,
+                    below: 1.0,
                 });
             } else if let Some(item) = item {
                 p.prefetch(item, &ROW_CARD, 10_000 + priority);
@@ -591,11 +591,22 @@ pub(crate) fn draw_spinner(p: &mut Painter, cx: f32, cy: f32, radius: f32) {
 fn draw_tabs(p: &mut Painter, b: &Browse) {
     let page = b.menu.selected;
     let group = page.group();
-    // Inside a collection or a folder its name stands there.
-    if !group.tabbed() || b.pages.inside(page) {
+    if !group.tabbed() {
         b.drawn.borrow_mut().tabs.clear();
         return;
     }
+    // Inside a collection or a folder its name stands there.
+    let inside = b.pages.inside(page);
+    let shown = crate::pages::outside(crate::pages::inside(p, page, inside));
+    crate::pages::layer(p, shown, !inside, |p| draw_tab_names(p, b));
+    if inside {
+        b.drawn.borrow_mut().tabs.clear();
+    }
+}
+
+fn draw_tab_names(p: &mut Painter, b: &Browse) {
+    let page = b.menu.selected;
+    let group = page.group();
     let lang = p.lang;
     let widths: Vec<f32> = group.pages().iter().map(|m| p.measure(MEDIUM, 36.0, m.label(lang))).collect();
     let room = b.view.0 - theme::LEFT - theme::RIGHT;
@@ -699,6 +710,7 @@ fn draw_grid(p: &mut Painter, b: &Browse) {
                 focus_age: now - b.focus_since,
                 note: None,
                 note_new: false,
+                below: 1.0,
             });
         } else if let Some(item) = item {
             p.prefetch(item, &style, 10_000 + priority);

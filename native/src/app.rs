@@ -596,7 +596,7 @@ impl App {
         let remembered = |store: &Store, id: u64| store.quality(id).map(str::to_owned).or(default_quality.clone());
         // Cards left for a person's search take their answers too.
         for entry in &mut self.nav {
-            entry.search.answer(ticket, answer, now);
+            entry.search.answer(ticket, answer);
             for page in &mut entry.items {
                 page.answer(ticket, answer, remembered(&self.store, page.id).as_deref());
             }
@@ -1495,8 +1495,9 @@ impl App {
                     return;
                 }
                 // Test builds: the blue button marks a moment of being lost
-                // in the navigation test.
-                if b == Button::Blue && self.navigation_log.is_some() {
+                // in the navigation test, where the page has no use for it.
+                let page = self.browse.menu.selected;
+                if b == Button::Blue && self.navigation_log.is_some() && !crate::pages::Pages::has_blue(page) {
                     if !repeat {
                         self.browse.focus_events.push(format!("LOST (blue button) at {}", self.browse.focus_text()));
                         self.journal.log(ms(now), "info", "navigation test: lost marker");

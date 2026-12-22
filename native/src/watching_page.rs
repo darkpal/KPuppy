@@ -100,10 +100,10 @@ impl WatchingPage {
         PageOut::None
     }
 
-    pub fn pointer(&mut self, x: f32, y: f32, now: f64) -> bool {
+    pub fn pointer(&mut self, x: f32, y: f32) -> bool {
         match self.grid.hit(x, y) {
             Some(pos) => {
-                self.grid.focus(pos, now);
+                self.grid.focus(pos);
                 true
             }
             None => false,

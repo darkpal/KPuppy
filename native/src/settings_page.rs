@@ -370,7 +370,7 @@ impl SettingsPage {
         self.row = self.row.min(columns[self.col].len() - 1);
     }
 
-    pub fn pointer(&mut self, x: f32, y: f32, _now: f64) -> bool {
+    pub fn pointer(&mut self, x: f32, y: f32) -> bool {
         let inside = |r: &[f32; 4]| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
         if let Some((row, _)) = self.dropdown {
             let Some(r) = self.options.get().filter(|r| inside(r)) else { return false };

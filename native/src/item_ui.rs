@@ -778,6 +778,7 @@ fn draw_similar(p: &mut Painter, page: &ItemPage, y: f32, more: f32, live: bool,
             focus_age: 0.0,
             note: None,
             note_new: false,
+            below: 1.0,
         });
         if live {
             add_hit(p, page, [x, card_y, ROW_CARD.poster_w, ROW_CARD.height()], Hit::Similar(i));

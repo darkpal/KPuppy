@@ -180,6 +180,8 @@ pub struct CardDraw<'a> {
     pub note: Option<&'a str>,
     /// The note tells what is new: amber.
     pub note_new: bool,
+    /// How visible what stands under the poster is.
+    pub below: f32,
 }
 
 /// Where a card's parts are in this frame.
@@ -226,7 +228,7 @@ fn hold(p: &mut Painter, item: &Item, style: &CardStyle, l: &Laid) {
     let shift = p.shift();
     let [x, y, w, _] = l.body;
     let rect = [x + shift.0, y + shift.1, w, l.poster_h];
-    let key = p.poster_key(item, style, 1.0);
+    let key = p.poster_key(item, style);
     match &mut p.stage.held {
         Some(h) if h.key == key => h.rect = rect,
         held => *held = Some(Poster { id: item.id, key, url: item.poster.clone(), rect }),
@@ -258,7 +260,7 @@ fn pass(p: &mut Painter, cards: &[CardDraw], laid: &[Laid], which: &[usize]) {
         }
         if let Some(item) = c.item.filter(|_| c.poster.is_some() && !c.style.wide) {
             let t = p.images.tone(item.id).unwrap_or(STRIP_UNKNOWN);
-            let a = (c.poster.map_or(0.0, |(_, age)| (age / FADE_IN).min(1.0)) * c.alpha * 255.0) as u8;
+            let a = (c.poster.map_or(0.0, |(_, age)| (age / FADE_IN).min(1.0)) * c.alpha * c.below * 255.0) as u8;
             let y = whole[1] + l.poster_h * s;
             // One pixel under the poster, so no gap shows while it grows.
             let color = Color([t[0], t[1], t[2], a]);
@@ -317,7 +319,7 @@ fn progress(p: &mut Painter, c: &CardDraw, l: &Laid, item: &Item) {
 
 /// What was watched and the ratings, under the picture.
 fn strip(p: &mut Painter, c: &CardDraw, l: &Laid, item: &Item) {
-    let shown = c.poster.map_or(0.0, |(_, age)| (age / FADE_IN).min(1.0)).max(0.35) * c.alpha;
+    let shown = c.poster.map_or(0.0, |(_, age)| (age / FADE_IN).min(1.0)).max(0.35) * c.alpha * c.below;
     let [x, y, w, h] = l.body;
     let top = y + l.poster_h;
     if let Some(share) = watched(item) {
@@ -429,7 +431,8 @@ fn caption(p: &mut Painter, c: &CardDraw, l: &Laid, item: &Item) {
     let (font, small) = if st.wide { (MEDIUM, (REGULAR, 24.0, 32.0)) } else { (NARROW, (NARROW, 22.0, 28.0)) };
     let title = i18n::card_title(&item.title, p.lang);
     let w = st.poster_w;
-    let color = alpha(TEXT, c.alpha);
+    let shown = c.alpha * c.below;
+    let color = alpha(TEXT, shown);
     let full = p.measure(font, st.title_px, title);
     if full > w + CAPTION_SPILL && c.focused && c.focus_age > MARQUEE_DELAY {
         let (along, a) = running(c.focus_age - MARQUEE_DELAY, full - w);
@@ -449,16 +452,16 @@ fn caption(p: &mut Painter, c: &CardDraw, l: &Laid, item: &Item) {
     let y = y + st.title_line;
     if let Some(note) = c.note {
         let color = if c.note_new { theme::ATTENTION } else { TEXT_2 };
-        p.text_box(small.0, small.1, small.2, c.x, y, note, alpha(color, c.alpha), w + 1.0);
+        p.text_box(small.0, small.1, small.2, c.x, y, note, alpha(color, shown), w + 1.0);
         return;
     }
     let year = (item.year > 0).then(|| item.year.to_string());
     let line = [year.as_deref(), quality(item.quality)].into_iter().flatten().collect::<Vec<_>>().join(", ");
-    let at = p.text_box(small.0, small.1, small.2, c.x, y, &line, alpha(TEXT_2, c.alpha), w + 1.0);
+    let at = p.text_box(small.0, small.1, small.2, c.x, y, &line, alpha(TEXT_2, shown), w + 1.0);
     if let Some(e) = item.episodes.filter(|e| e.new > 0) {
         let x = c.x + at + if line.is_empty() { 0.0 } else { 12.0 };
         let new = format!("+{}", e.new);
-        p.text_box(NARROW_BOLD, 22.0, 28.0, x, y, &new, alpha(theme::ATTENTION, c.alpha), 100.0);
+        p.text_box(NARROW_BOLD, 22.0, 28.0, x, y, &new, alpha(theme::ATTENTION, shown), 100.0);
     }
 }
 
