@@ -1,7 +1,16 @@
-//! Shelf packer for the glyph atlas.
+//! Shelf packer for the glyph atlas: letters of about one height stand on a
+//! shelf, and the shelves in columns, so that one that is not full wastes
+//! the rest of a column only, not of the whole width.
+
+/// The width of a column.
+const COLUMN: i32 = 512;
+/// A shelf takes letters down to this share of its height: a low one on a
+/// tall shelf wastes the room above it.
+const LOWEST: f32 = 1.0 / 1.5;
 
 #[derive(Debug)]
 struct Shelf {
+    column: usize,
     y: i32,
     height: i32,
     next_x: i32,
@@ -9,7 +18,9 @@ struct Shelf {
 
 #[derive(Debug)]
 pub struct ShelfPacker {
+    /// The width of each column, and how far down it is taken.
     width: i32,
+    taken: Vec<i32>,
     height: i32,
     padding: i32,
     shelves: Vec<Shelf>,
@@ -17,7 +28,8 @@ pub struct ShelfPacker {
 
 impl ShelfPacker {
     pub fn new(width: i32, height: i32, padding: i32) -> ShelfPacker {
-        ShelfPacker { width, height, padding, shelves: Vec::new() }
+        let columns = (width / COLUMN).max(1);
+        ShelfPacker { width: width / columns, taken: vec![0; columns as usize], height, padding, shelves: Vec::new() }
     }
 
     /// Returns the top-left corner of a free `w`×`h` area, or `None` when
@@ -31,36 +43,38 @@ impl ShelfPacker {
         if pw > self.width || ph > self.height {
             return None;
         }
-        // Best fit: the lowest shelf that is tall enough and has room.
-        let mut best: Option<usize> = None;
-        for (i, shelf) in self.shelves.iter().enumerate() {
-            if shelf.height >= ph && shelf.next_x + pw <= self.width {
-                let better = match best {
-                    Some(b) => shelf.height < self.shelves[b].height,
-                    None => true,
-                };
-                // Avoid wasting a tall shelf on a tiny glyph.
-                if better && shelf.height <= ph * 2 {
-                    best = Some(i);
-                }
-            }
-        }
-        if let Some(i) = best {
-            let shelf = &mut self.shelves[i];
-            let pos = (shelf.next_x, shelf.y);
-            shelf.next_x += pw;
-            return Some(pos);
-        }
-        let y = self.shelves.last().map_or(0, |s| s.y + s.height);
-        if y + ph > self.height {
-            return None;
-        }
-        self.shelves.push(Shelf { y, height: ph, next_x: pw });
-        Some((0, y))
+        let width = self.width;
+        let fits = |s: &Shelf| s.height >= ph && s.next_x + pw <= width;
+        // A shelf may be a little taller than the letter, or two pixels.
+        let near = |s: &Shelf| fits(s) && (ph as f32 >= s.height as f32 * LOWEST || ph >= s.height - 2);
+        // With no room for another shelf, any that is tall enough.
+        let i = self.lowest_shelf(near).or_else(|| self.new_shelf(ph)).or_else(|| self.lowest_shelf(fits))?;
+        let shelf = &mut self.shelves[i];
+        let at = (shelf.column as i32 * width + shelf.next_x, shelf.y);
+        shelf.next_x += pw;
+        Some(at)
     }
 
+    /// The lowest of the shelves that fit.
+    fn lowest_shelf(&self, fits: impl Fn(&Shelf) -> bool) -> Option<usize> {
+        let shelves = self.shelves.iter().enumerate().filter(|(_, s)| fits(s));
+        shelves.min_by_key(|(_, s)| s.height).map(|(i, _)| i)
+    }
+
+    /// Another shelf in the column that is least taken.
+    fn new_shelf(&mut self, height: i32) -> Option<usize> {
+        let (column, y) = self.taken.iter().copied().enumerate().min_by_key(|c| c.1)?;
+        if y + height > self.height {
+            return None;
+        }
+        self.taken[column] += height;
+        self.shelves.push(Shelf { column, y, height, next_x: 0 });
+        Some(self.shelves.len() - 1)
+    }
+
+    /// How far down the atlas is taken, on average.
     pub fn used_height(&self) -> i32 {
-        self.shelves.last().map_or(0, |s| s.y + s.height)
+        self.taken.iter().sum::<i32>() / self.taken.len() as i32
     }
 }
 

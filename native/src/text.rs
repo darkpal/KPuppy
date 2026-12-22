@@ -694,6 +694,31 @@ mod tests {
     }
 
     #[test]
+    fn the_browsing_screens_leave_room_in_the_atlas() {
+        let t = text();
+        for lang in crate::i18n::Lang::ALL {
+            let mut packer = Text::empty_atlas();
+            let mut seen = std::collections::HashSet::new();
+            for item in Warmup::browsing(1.0, lang).queue {
+                let (w, h) = match item {
+                    Warm::Glyph(style, ch) => {
+                        let key = t.key(style, ch);
+                        if !seen.insert(key) {
+                            continue;
+                        }
+                        let m = t.fonts[key.font].metrics_indexed(key.index, key.size as f32 / 4.0);
+                        (m.width as i32, m.height as i32)
+                    }
+                    Warm::Icon(_, px) => (px as i32, px as i32),
+                };
+                assert!(packer.alloc(w, h).is_some());
+            }
+            // The cards, the player and rare letters need the rest.
+            assert!(packer.used_height() < crate::gfx::ATLAS_H * 2 / 3, "{lang:?}: {} rows", packer.used_height());
+        }
+    }
+
+    #[test]
     fn characters_the_fonts_lack_have_a_stand_in() {
         let mut t = text();
         let s = Style { font: MEDIUM, px: 100.0 };
