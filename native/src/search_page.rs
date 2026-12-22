@@ -22,7 +22,7 @@ use crate::keyboard::{KeyOut, Keyboard};
 use crate::lists::{ContentType, Sort, sorted};
 use crate::look::{self, alpha};
 use crate::motion::{Key as MotionKey, LAYER, mix};
-use crate::pages::{PageOut, UNDER_TABS, heading, hints_at_right, sort_hints};
+use crate::pages::{PageOut, UNDER_TABS, heading, hints_at_right, layer, sort_hints};
 use crate::text::{MEDIUM, REGULAR};
 use crate::theme;
 
@@ -570,7 +570,7 @@ impl SearchPage {
                 _ => found.clone(),
             };
             heading(p, view.0, self.query.trim(), &note, &[]);
-            if self.wide {
+            layer(p, 1.0, self.wide, |p| {
                 let mut x = theme::LEFT;
                 let again = tr(lang, "newSearch");
                 let chips = [
@@ -580,14 +580,17 @@ impl SearchPage {
                 ];
                 for (i, (icon, text, on, area)) in chips.into_iter().enumerate() {
                     let id = look::name_of("search-chip", i as u64, 0);
-                    let w = chip(p, id, x, FILTERS_TOP, icon, text, on, has_focus && self.area == area);
-                    buttons[i] = [x, FILTERS_TOP, w, crate::browse::CHIP_H];
+                    let focused = has_focus && self.wide && self.area == area;
+                    let w = chip(p, id, x, FILTERS_TOP, icon, text, on, focused);
+                    if self.wide {
+                        buttons[i] = [x, FILTERS_TOP, w, crate::browse::CHIP_H];
+                    }
                     x += w + crate::browse::CHIP_GAP;
                 }
                 if !self.grid.is_empty() {
                     hints_at_right(p, view.0, FILTERS_TOP + crate::browse::CHIP_H / 2.0, &sort_hints(lang, self.sort));
                 }
-            }
+            });
         }
         if v < 0.99 {
             p.gfx.alpha = base * (1.0 - v * 2.0).clamp(0.0, 1.0);
@@ -657,21 +660,21 @@ impl SearchPage {
             let a = (p.now * 5.2).sin() as f32 * 0.4 + 0.6;
             p.rect(caret, y + 19.0, 4.0, 46.0, alpha(theme::ACCENT, a));
         }
-        if !self.wide {
-            let mut cx = x + w + 32.0;
-            let sets = [self.kind.is_some(), self.field.is_some()];
-            // Under one another where a line is too short for both.
-            let line: f32 = names.iter().zip(sets).map(|(n, on)| chip_width(p, Some(Icon::ChevronDown), n, on)).sum();
-            let stacked = cx + line + 14.0 > view.0 - 40.0;
-            for (i, area) in [Area::Type, Area::Field].into_iter().enumerate() {
-                let cy = if stacked { 44.0 + i as f32 * 64.0 } else { 70.0 };
-                let id = look::name_of("search-chip", i as u64, 0);
-                let on = has_focus && self.area == area;
-                let cw = chip(p, id, cx, cy, Some(Icon::ChevronDown), &names[i], sets[i], on);
+        let mut cx = x + w + 32.0;
+        let sets = [self.kind.is_some(), self.field.is_some()];
+        // Under one another where a line is too short for both.
+        let line: f32 = names.iter().zip(sets).map(|(n, on)| chip_width(p, Some(Icon::ChevronDown), n, on)).sum();
+        let stacked = cx + line + 14.0 > view.0 - 40.0;
+        for (i, area) in [Area::Type, Area::Field].into_iter().enumerate() {
+            let cy = if stacked { 44.0 + i as f32 * 64.0 } else { 70.0 };
+            let id = look::name_of("search-chip", i as u64, 1);
+            let on = has_focus && self.area == area;
+            let cw = chip(p, id, cx, cy, Some(Icon::ChevronDown), &names[i], sets[i], on);
+            if !self.wide {
                 buttons[i] = [cx, cy, cw, crate::browse::CHIP_H];
-                if !stacked {
-                    cx += cw + crate::browse::CHIP_GAP;
-                }
+            }
+            if !stacked {
+                cx += cw + crate::browse::CHIP_GAP;
             }
         }
         self.keyboard.draw(p, x, KEYBOARD_TOP, has_focus && self.area == Area::Query, lang);

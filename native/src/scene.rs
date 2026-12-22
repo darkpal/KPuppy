@@ -74,9 +74,7 @@ pub fn draw(p: &mut Painter, app: &App, view: (f32, f32)) {
     }
     p.live = true;
     look::draw_ring(p);
-    if app.back.is_armed(p.now) {
-        browse_ui::draw_exit_banner(p);
-    }
+    browse_ui::draw_exit_banner(p, app.back.is_armed(p.now));
 }
 
 /// The browsing page and the cards over it.

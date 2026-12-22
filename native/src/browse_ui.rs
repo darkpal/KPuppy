@@ -675,7 +675,32 @@ fn draw_grid(p: &mut Painter, b: &Browse) {
         }
         return;
     }
+    // The cards of other filters give way to the new ones.
+    let mut parting = b.parting.borrow_mut();
+    let mut left = 0.0;
+    if !parting.is_empty() {
+        left = p.motion.from(Key("parting", section.index() as u64, data.version), 1.0, 0.0, FADE).clamp(0.0, 1.0);
+        if left < 0.004 {
+            parting.clear();
+        }
+    }
     let mut cards = Vec::new();
+    for (item, (x, y)) in parting.iter() {
+        cards.push(CardDraw {
+            x: *x,
+            y: *y,
+            id: look::name_of("parting", section.index() as u64, item.id),
+            item: Some(item),
+            style,
+            focused: false,
+            poster: p.poster(item, &style, 0),
+            alpha: left,
+            focus_age: 0.0,
+            note: None,
+            note_new: false,
+            below: 1.0,
+        });
+    }
     let first_row = ((scroll - style.height()) / pitch_y).floor().max(0.0) as usize;
     let last_row = ((scroll + view_h - grid_top) / pitch_y).ceil().max(0.0) as usize;
     let focus_row = view.index / columns;
@@ -706,7 +731,7 @@ fn draw_grid(p: &mut Painter, b: &Browse) {
                 style,
                 focused: focused && view.dropdown.is_none(),
                 poster,
-                alpha: 1.0,
+                alpha: 1.0 - left,
                 focus_age: now - b.focus_since,
                 note: None,
                 note_new: false,
@@ -1125,6 +1150,9 @@ pub(crate) fn draw_toast(p: &mut Painter, b: &Browse) {
 /// A short message at the bottom.
 fn message(p: &mut Painter, what: &'static str, text: &str, target: f32) {
     let v = p.motion.from(Key(what, 0, 0), 0.0, target, FADE).clamp(0.0, 1.0);
+    if v < 0.004 {
+        return;
+    }
     let tw = p.measure(REGULAR, 28.0, text);
     let (w, h) = (tw + 64.0, 72.0);
     let view = (p.gfx.size().0 / p.s, p.gfx.size().1 / p.s);
@@ -1134,9 +1162,9 @@ fn message(p: &mut Painter, what: &'static str, text: &str, target: f32) {
 }
 
 /// The "press Back again" message over the browsing screens.
-pub fn draw_exit_banner(p: &mut Painter) {
+pub fn draw_exit_banner(p: &mut Painter, on: bool) {
     let text = tr(p.lang, "exitAgain");
-    message(p, "exit", text, 1.0);
+    message(p, "exit", text, if on { 1.0 } else { 0.0 });
 }
 
 // ---------- Sign-in ----------

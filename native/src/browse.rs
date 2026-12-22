@@ -620,6 +620,9 @@ pub struct Browse {
     pub leaving: std::cell::Cell<Option<MenuId>>,
     /// The tab under the pointer.
     pub tab_hover: Option<MenuId>,
+    /// The cards of a grid that give way to those of its new filters, and
+    /// their places; the drawing drops them when they are gone.
+    pub parting: RefCell<Vec<(Item, (f32, f32))>>,
 }
 
 impl Browse {
@@ -671,6 +674,7 @@ impl Browse {
             went: std::cell::Cell::default(),
             stuck: std::cell::Cell::default(),
             leaving: std::cell::Cell::default(),
+            parting: RefCell::default(),
             tab_hover: None,
         }
     }
@@ -1169,17 +1173,26 @@ impl Browse {
     /// New filters for the open grid: it reloads from its first card, the
     /// focus on the cards (CategoryScreen's loadItems).
     fn apply_filters(&mut self, section: Section, filters: Filters, now: f64) {
-        let view = &mut self.grids[section.index()];
-        view.dropdown = None;
+        self.grids[section.index()].dropdown = None;
         if filters == self.feed.grids[section.index()].filters {
             return;
         }
+        *self.parting.borrow_mut() = self.cards_in_sight(section, now);
+        let view = &mut self.grids[section.index()];
         view.index = 0;
         view.scroll_y.snap(0.0);
         view.area = GridArea::Cards;
         self.feed.grids[section.index()].set_filters(filters);
         self.feed.want_grid(section);
         self.note_focus(now);
+    }
+
+    fn cards_in_sight(&self, section: Section, now: f64) -> Vec<(Item, (f32, f32))> {
+        let (view, pitch) = (&self.grids[section.index()], self.grid_pitch().1);
+        let items = self.feed.grids[section.index()].items.iter().enumerate();
+        let placed = items.map(|(i, item)| (item, self.grid_cell(view, i, now)));
+        let seen = placed.filter(|(_, (_, y))| y + pitch > self.grid_top() && *y < self.view.1);
+        seen.map(|(item, place)| (item.clone(), place)).collect()
     }
 
     /// Visible options of the open list.

@@ -3,7 +3,7 @@
 //! deletes a folder (after asking) or takes a title out of the folder; a
 //! new folder's name is typed on the on-screen keyboard.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use crate::api::{Answer, Call, Data, Ticket};
 use crate::browse::MenuId;
@@ -17,7 +17,7 @@ use crate::images::Images;
 use crate::input::Button;
 use crate::keyboard::{KeyOut, Keyboard};
 use crate::look::{self, Label, alpha};
-use crate::motion::{FADE, Key as MotionKey};
+use crate::motion::{FADE, Key as MotionKey, LAYER};
 use crate::pages::{PageOut, UNDER_TITLE, empty_note, heading, hint_line, inside, layer, outside, retry_note, spinner};
 use crate::text::REGULAR;
 use crate::theme;
@@ -45,6 +45,8 @@ pub struct BookmarksPage {
     pub grid: CardGrid,
     page: u32,
     pub dialog: Option<Dialog>,
+    /// The dialog as drawn last, with its text: it fades when closed.
+    dialog_was: RefCell<Option<(Dialog, String)>>,
     busy: bool,
     /// The app's language: the new folder's name and the keyboard.
     pub lang: crate::i18n::Lang,
@@ -363,8 +365,20 @@ impl BookmarksPage {
             let unfold = Unfold { v, seen: away.map_or(Seen::Nothing, |_| Seen::Tile(self.covers.body())) };
             layer(p, 1.0, open, |p| self.draw_inside(p, f, view, has_focus && open, unfold));
         }
+        let asks = if self.dialog.is_some() { 1.0 } else { 0.0 };
+        let v = p.motion.to(MotionKey("dialog", 0, 0), asks, FADE).clamp(0.0, 1.0);
         if let Some(d) = &self.dialog {
-            self.draw_dialog(p, view, d);
+            let text = match d {
+                Dialog::Create { .. } => String::new(),
+                Dialog::Delete { .. } => {
+                    let name = self.folders.get(self.covers.index).map_or("", |f| f.title.as_str());
+                    format!("{} {name}", tr(p.lang, "confirmDelete"))
+                }
+            };
+            *self.dialog_was.borrow_mut() = Some((d.clone(), text));
+        }
+        if let Some((d, text)) = self.dialog_was.borrow().as_ref().filter(|_| v > 0.004) {
+            layer(p, 1.0, self.dialog.is_some(), |p| self.draw_dialog(p, view, d, text, v));
         }
     }
 
@@ -408,27 +422,22 @@ impl BookmarksPage {
         }
     }
 
-    fn draw_dialog(&self, p: &mut Painter, view: (f32, f32), d: &Dialog) {
+    fn draw_dialog(&self, p: &mut Painter, view: (f32, f32), d: &Dialog, text: &str, v: f32) {
         let lang = p.lang;
-        let v = p.motion.from(MotionKey("dialog", 0, 0), 0.0, 1.0, FADE).clamp(0.0, 1.0);
         p.rect(-600.0, 0.0, view.0 + 700.0, view.1, Color([6, 7, 11, (170.0 * v) as u8]));
         let rise = 24.0 * (1.0 - v);
         let pad = 48.0;
         let (kw, kh) = Keyboard::size();
-        let (title, text, yes, focus, w) = match d {
-            Dialog::Create { focus, .. } => {
-                (tr(lang, "createFolder"), String::new(), "OK", focus.checked_sub(1), kw + 2.0 * pad)
-            }
-            Dialog::Delete { focus } => {
-                let name = self.folders.get(self.covers.index).map_or("", |f| f.title.as_str());
-                let text = format!("{} {name}", tr(lang, "confirmDelete"));
-                (tr(lang, "deleteFolder"), text, tr(lang, "deleteFolder"), Some(*focus), 860.0)
-            }
+        let (title, yes, focus, w) = match d {
+            Dialog::Create { focus, .. } => (tr(lang, "createFolder"), "OK", focus.checked_sub(1), kw + 2.0 * pad),
+            Dialog::Delete { focus } => (tr(lang, "deleteFolder"), tr(lang, "deleteFolder"), Some(*focus), 860.0),
         };
-        let lines = p.lines(REGULAR, 28.0, &text, w - 2.0 * pad, 3);
+        let lines = p.lines(REGULAR, 28.0, text, w - 2.0 * pad, 3);
+        // The box grows for the keyboard, which comes in when there is room.
+        let typing = matches!(d, Dialog::Create { keyboard: Some(_), .. });
+        let room = p.motion.to(MotionKey("dialog", 1, 0), if typing { 1.0 } else { 0.0 }, LAYER);
         let middle = match d {
-            Dialog::Create { keyboard: Some(_), .. } => 84.0 + 22.0 + kh,
-            Dialog::Create { .. } => 84.0,
+            Dialog::Create { .. } => 84.0 + (22.0 + kh) * room,
             Dialog::Delete { .. } => lines.len() as f32 * 42.0,
         };
         let h = pad + 53.0 + 26.0 + middle + 36.0 + 76.0 + pad;
@@ -454,9 +463,9 @@ impl BookmarksPage {
                 }
                 at += 84.0;
                 if let Some(k) = keyboard {
-                    k.draw(p, x + pad, at + 22.0, true, lang);
-                    at += 22.0 + kh;
+                    layer(p, v * (room * 2.0 - 1.0), true, |p| k.draw(p, x + pad, at + 22.0, true, lang));
                 }
+                at += (22.0 + kh) * room;
             }
             Dialog::Delete { .. } => {
                 for line in &lines {
@@ -466,7 +475,6 @@ impl BookmarksPage {
             }
         }
         at += 36.0;
-        let typing = matches!(d, Dialog::Create { keyboard: Some(_), .. });
         let mut right = x + w - pad;
         for (i, text) in [(1, yes), (0, tr(lang, "cancel"))] {
             let label = Label::new(text).size(28.0);

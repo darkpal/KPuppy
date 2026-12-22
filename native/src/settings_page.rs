@@ -19,7 +19,7 @@ use crate::i18n::{Lang, tr};
 use crate::icons::Icon;
 use crate::input::Button;
 use crate::look::{self, alpha};
-use crate::motion::{FOCUS, Key, LAYER, mix};
+use crate::motion::{FOCUS, Key, LAYER, LIGHT, mix};
 use crate::pages::{PageOut, UNDER_TITLE, heading, spinner};
 use crate::settings::{Local, QUALITIES};
 use crate::text::{MEDIUM, REGULAR};
@@ -104,6 +104,8 @@ pub struct SettingsPage {
     loaded: bool,
     /// Saves on their way to the server.
     pub saving: u32,
+    /// The recommended settings are among them.
+    applying: bool,
     /// «Recommended settings applied».
     pub status: Option<&'static str>,
     pub col: usize,
@@ -264,6 +266,7 @@ impl SettingsPage {
         match row {
             Row::Recommended => {
                 self.saving += 1;
+                self.applying = true;
                 self.status = None;
                 self.wanted.push((Call::Device, Ticket::SettingsRecommend));
             }
@@ -361,6 +364,7 @@ impl SettingsPage {
             }
             _ => {}
         }
+        self.applying &= self.saving > 0;
         Vec::new()
     }
 
@@ -414,7 +418,10 @@ impl SettingsPage {
 
     pub fn draw(&self, p: &mut Painter, view: (f32, f32), has_focus: bool) {
         let lang = p.lang;
-        let note = if self.saving > 0 { tr(lang, "saving") } else { self.status.map_or("", |k| tr(lang, k)) };
+        // Only a save that takes its time is told of.
+        let slow = p.motion.to(Key("saving", 0, 0), if self.saving > 0 { 1.0 } else { 0.0 }, LIGHT) > 0.7;
+        let done = self.status.filter(|_| self.saving == 0).map_or("", |k| tr(lang, k));
+        let note = if slow { tr(lang, "saving") } else { done };
         let top = heading(p, view.0, tr(lang, "settings"), note, &[]);
         if self.loading {
             spinner(p);
@@ -490,7 +497,7 @@ impl SettingsPage {
             let vw = p.measure(REGULAR, 28.0, &value).min(w * 0.5);
             p.text_box(REGULAR, 28.0, h, right - vw, y, &value, alpha(theme::TEXT_2, a), vw + 2.0);
             right -= vw + 24.0;
-        } else if row == Row::Recommended && self.saving > 0 {
+        } else if row == Row::Recommended && self.applying {
             look::waiting(p, right - 18.0, y + h / 2.0, 14.0, alpha(WHITE, a));
             right -= 60.0;
         }
