@@ -16,10 +16,7 @@ use crate::input::Button;
 use crate::kinopub::Item;
 use crate::lists::{HistoryEntry, is_series_type};
 use crate::look;
-use crate::motion::mix;
-use crate::pages::{
-    PageOut, UNDER_TABS, UNDER_TITLE, empty_note, heading, hint_line, inside, layer, outside, retry_note, spinner,
-};
+use crate::pages::{PageOut, UNDER_TITLE, empty_note, heading, inside, layer, outside, retry_note, spinner};
 use crate::text::MEDIUM;
 use crate::theme;
 
@@ -509,14 +506,14 @@ impl HistoryPage {
             let n = hub.len().min(Self::columns(view, *series) * PREVIEW_ROWS);
             let part = self.hub_layout(view)[if *series { 1 } else { 3 }].0;
             if g.begins_with(&hub.first(n), now) {
-                away = Some((*series, n, UNDER_TABS + part - self.scroll.value(now).round() - UNDER_TITLE));
+                away = Some((*series, n, part - self.scroll.value(now).round()));
             }
         }
-        self.top.set(if open { UNDER_TITLE } else { UNDER_TABS });
+        self.top.set(UNDER_TITLE);
         if !open || outside(v) > 0.0 {
             layer(p, outside(v), !open, |p| self.draw_hub(p, view, has_focus && !open, away.map(|a| a.0)));
         }
-        let top = mix(UNDER_TABS, UNDER_TITLE, v);
+        let top = UNDER_TITLE;
         if let Some((series, n, dy)) = away.filter(|_| !open) {
             let hub = if series { &self.series.grid } else { &self.movies.grid };
             let y = UNDER_TITLE + dy * (1.0 - v);
@@ -549,9 +546,8 @@ impl HistoryPage {
             layer(p, unfold.v, true, |p| empty_note(p, tr(lang, "errorNoItems")));
         } else {
             g.unfold.set(Some(unfold).filter(|u| u.v != 1.0));
-            let top = mix(UNDER_TABS, UNDER_TITLE, unfold.v.clamp(0.0, 1.0));
-            let scroll = g.scroll.value(now).round() + top - UNDER_TITLE;
-            g.draw(p, view.0, top, cardgrid::bottom(view.1), scroll, has_focus, None, now);
+            let scroll = g.scroll.value(now).round();
+            g.draw(p, view.0, UNDER_TITLE, cardgrid::bottom(view.1), scroll, has_focus, None, now);
         }
     }
 
@@ -561,6 +557,8 @@ impl HistoryPage {
         let (lang, now) = (p.lang, p.now);
         let hints = [(1, tr(lang, "removeFromHistory"), false)];
         let bottom = cardgrid::bottom(view.1);
+        let some = !self.loading && !self.failed && self.focused_grid().is_some_and(|g| !g.is_empty());
+        let top = heading(p, view.0, tr(lang, "menuHistory"), "", if some { &hints } else { &[] });
         if self.loading {
             spinner(p);
             return;
@@ -573,8 +571,6 @@ impl HistoryPage {
             empty_note(p, tr(lang, "errorNoItems"));
             return;
         }
-        let on_card = matches!(self.focus, Focus::Series | Focus::Movies);
-        let top = hint_line(p, if on_card { &hints } else { &[] });
         let parts = self.hub_layout(view);
         let scroll = self.scroll.value(now).round();
         let mut see_all = [None, None];

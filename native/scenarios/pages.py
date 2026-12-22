@@ -178,16 +178,16 @@ class PagesRun(Scenario):
     # ---- Pages ----
 
     def menu(self):
-        """Six sections and the profile; a section's pages as tabs."""
+        """Seven sections and the profile; a section's pages as tabs."""
         self.c.screen("home", pause=0.8)
         self.press("Left", times=2)
         self.check("menu: Left opens it", self.page("menu").get("open") is True)
         seen = [self.page("menu").get("focus")]
-        for _ in range(6):
+        for _ in range(7):
             self.press("Down")
             seen.append(self.page("menu").get("focus"))
-        want = ["home", "search", "catalog", "mine", "live", "settings", "profile"]
-        self.check("menu: six sections and the profile", seen == want, " ".join(map(str, seen)))
+        want = ["home", "search", "history", "catalog", "mine", "live", "settings", "profile"]
+        self.check("menu: seven sections and the profile", seen == want, " ".join(map(str, seen)))
         self.press("Up", times=4)
         self.press("Right")
         e = self.page("menu")
@@ -366,6 +366,7 @@ class PagesRun(Scenario):
         self.snapshot("settings", self.info)
         if self.real:
             return
+        self.to_row("support4k")
         before = list(self.fake().get("device_toggles", []))
         self.press("Ok", pause=0.8)
         after = list(self.fake().get("device_toggles", []))

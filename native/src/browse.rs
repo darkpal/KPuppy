@@ -52,9 +52,9 @@ pub const MENU_W: f32 = theme::RAIL;
 pub const MENU_W_OPEN: f32 = 460.0;
 pub const MENU_ITEM_H: f32 = 84.0;
 /// Middle of a section's sign, folded and open, by its place in the list.
-pub const RAIL_FIRST: f32 = 297.0;
+pub const RAIL_FIRST: f32 = 254.0;
 pub const RAIL_STEP: f32 = 86.0;
-pub const MENU_FIRST: f32 = 278.0;
+pub const MENU_FIRST: f32 = 229.0;
 pub const MENU_STEP: f32 = 98.0;
 /// Middle of the profile's sign, at the bottom.
 pub const PROFILE_MID: f32 = 984.0;
@@ -185,6 +185,7 @@ pub fn grid_layout(view_w: f32) -> (usize, f32) {
 pub enum Group {
     Home,
     Search,
+    History,
     Catalog,
     Mine,
     Live,
@@ -194,13 +195,23 @@ pub enum Group {
 
 impl Group {
     /// In the menu's order; the profile sits at the bottom.
-    pub const ALL: [Group; 7] =
-        [Group::Home, Group::Search, Group::Catalog, Group::Mine, Group::Live, Group::Settings, Group::Profile];
+    pub const ALL: [Group; 8] = [
+        Group::Home,
+        Group::Search,
+        Group::History,
+        Group::Catalog,
+        Group::Mine,
+        Group::Live,
+        Group::Settings,
+        Group::Profile,
+    ];
 
     pub fn pages(self) -> &'static [MenuId] {
         match self {
             Group::Home => &[MenuId::Home],
             Group::Search => &[MenuId::Search],
+            // Not hidden among «Mine» (the owner, 22 Dec 2026).
+            Group::History => &[MenuId::History],
             Group::Catalog => &[
                 MenuId::Movies,
                 MenuId::Series,
@@ -210,7 +221,7 @@ impl Group {
                 MenuId::ThreeD,
                 MenuId::Collections,
             ],
-            Group::Mine => &[MenuId::Watching, MenuId::History, MenuId::Bookmarks],
+            Group::Mine => &[MenuId::Watching, MenuId::Bookmarks],
             Group::Live => &[MenuId::LiveTv],
             Group::Settings => &[MenuId::Settings],
             Group::Profile => &[MenuId::Profile],
@@ -223,6 +234,7 @@ impl Group {
         match self {
             Group::Home => "home",
             Group::Search => "search",
+            Group::History => "history",
             Group::Catalog => "catalog",
             Group::Mine => "mine",
             Group::Live => "live",
@@ -248,6 +260,7 @@ impl Group {
         match self {
             Group::Home => Icon::Home,
             Group::Search => Icon::Search,
+            Group::History => Icon::Clock,
             Group::Catalog => Icon::Catalog,
             Group::Mine => Icon::Bookmark,
             Group::Live => Icon::Live,
@@ -2253,6 +2266,8 @@ pub mod tests {
         assert_eq!(b.area, Area::Menu, "Left from the first card opens the menu");
         assert_eq!(b.menu.focus, Group::Home);
         b.press(Button::Down, 2.0);
+        b.press(Button::Down, 2.0);
+        assert_eq!((b.menu.focus, b.menu.target()), (Group::History, MenuId::History));
         b.press(Button::Down, 2.1);
         assert_eq!((b.menu.focus, b.menu.target()), (Group::Catalog, MenuId::Movies));
         // Right goes into the list of its pages, Left out of it.

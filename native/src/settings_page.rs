@@ -1,10 +1,11 @@
 //! Settings (SettingsScreen.tsx): a list in two parts, with what the line
-//! in focus does beside it. «Playback» holds the
+//! in focus does beside it. «Application» holds this app's own (default
+//! quality, player, «Continue watching» on the home screen, the menu kept
+//! open, the language), kept in `settings.json`; «Playback» below it the
 //! device's settings on the KinoPub server (4K, HEVC, HDR, SSL, mixed
 //! playlists, the server and the stream type, saved at once) and «Apply
-//! recommended settings»; «Application» holds this app's own (default
-//! quality, player, «Continue watching» on the home screen, the menu kept
-//! open, the language), kept in `settings.json`.
+//! recommended settings». The app's own come first: below the others they
+//! were off the screen, and the owner did not find them (22 Dec 2026).
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -20,7 +21,7 @@ use crate::icons::Icon;
 use crate::input::Button;
 use crate::look::{self, alpha};
 use crate::motion::{FOCUS, Key, LAYER, LIGHT, mix};
-use crate::pages::{PageOut, UNDER_TITLE, heading, spinner};
+use crate::pages::{PageOut, UNDER_TITLE, heading};
 use crate::settings::{Local, QUALITIES};
 use crate::text::{MEDIUM, REGULAR};
 use crate::theme;
@@ -130,7 +131,13 @@ impl SettingsPage {
         }
     }
 
+    /// The two parts: the app's own settings and the device's, which come
+    /// from KinoPub.
     fn columns(&self) -> [Vec<Row>; 2] {
+        let own = vec![Row::Quality, Row::Player, Row::Continue, Row::Pin, Row::Language];
+        if self.loading {
+            return [own, Vec::new()];
+        }
         let mut client: Vec<Row> = (0..TOGGLES.len()).map(Row::Toggle).collect();
         if self.device.as_ref().is_some_and(|d| !d.server_location.is_empty()) {
             client.push(Row::Server);
@@ -139,12 +146,12 @@ impl SettingsPage {
             client.push(Row::Streaming);
         }
         client.push(Row::Recommended);
-        [client, vec![Row::Quality, Row::Player, Row::Continue, Row::Pin, Row::Language]]
+        [own, client]
     }
 
     pub fn focused(&self) -> Row {
         let columns = self.columns();
-        let col = &columns[self.col.min(1)];
+        let col = columns.get(self.col).filter(|c| !c.is_empty()).unwrap_or(&columns[0]);
         col[self.row.min(col.len() - 1)]
     }
 
@@ -189,7 +196,7 @@ impl SettingsPage {
     fn follow(&mut self, view: (f32, f32), now: f64) {
         let y = self.line_top(self.col, self.row);
         let room = view.1 - UNDER_TITLE;
-        let last = self.line_top(1, self.columns()[1].len() - 1) + ITEM_STEP + 40.0;
+        let last = self.line_top(1, self.columns()[1].len().saturating_sub(1)) + ITEM_STEP + 40.0;
         let at = self.scroll.target();
         let to = if y - PART_H < at {
             if self.row == 0 && self.col == 0 { 0.0 } else { y - ITEM_STEP - PART_H }
@@ -212,15 +219,12 @@ impl SettingsPage {
             self.first = (self.first as i64 - notches as i64).clamp(0, last as i64) as usize;
             return;
         }
-        let last = self.line_top(1, self.columns()[1].len() - 1) + ITEM_STEP + 40.0;
+        let last = self.line_top(1, self.columns()[1].len().saturating_sub(1)) + ITEM_STEP + 40.0;
         let max = (last - (view.1 - UNDER_TITLE)).max(0.0);
         self.scroll.wheel_to((self.scroll.target() - notches as f32 * 100.0).clamp(0.0, max), now);
     }
 
     pub fn press(&mut self, b: Button, view: (f32, f32), lang: Lang, now: f64) -> PageOut {
-        if self.loading {
-            return crate::pages::leave(b);
-        }
         if let Some((row, index)) = self.dropdown {
             let count = self.options(row, lang).len();
             let to = match b {
@@ -244,7 +248,7 @@ impl SettingsPage {
             Button::Up if self.row > 0 => self.row -= 1,
             Button::Up if self.col > 0 => (self.col, self.row) = (0, columns[0].len() - 1),
             Button::Down if self.row + 1 < len => self.row += 1,
-            Button::Down if self.col == 0 => (self.col, self.row) = (1, 0),
+            Button::Down if self.col == 0 && !columns[1].is_empty() => (self.col, self.row) = (1, 0),
             Button::Up | Button::Down => {
                 self.scroll.bump(if b == Button::Down { 420.0 } else { -420.0 }, now);
                 return PageOut::None;
@@ -371,7 +375,7 @@ impl SettingsPage {
     fn clamp(&mut self) {
         let columns = self.columns();
         self.col = self.col.min(1);
-        self.row = self.row.min(columns[self.col].len() - 1);
+        self.row = self.row.min(columns[self.col].len().saturating_sub(1));
     }
 
     pub fn pointer(&mut self, x: f32, y: f32) -> bool {
@@ -423,18 +427,18 @@ impl SettingsPage {
         let done = self.status.filter(|_| self.saving == 0).map_or("", |k| tr(lang, k));
         let note = if slow { tr(lang, "saving") } else { done };
         let top = heading(p, view.0, tr(lang, "settings"), note, &[]);
-        if self.loading {
-            spinner(p);
-            return;
-        }
         let scroll = self.scroll.value(p.now).round();
         let list_w = if view.0 < 1700.0 { LIST_W.1 } else { LIST_W.0 };
         let mut boxes = Vec::new();
         p.under(top);
         for (c, rows) in self.columns().iter().enumerate() {
             let y = top + self.line_top(c, 0) - PART_H - scroll;
-            let name = tr(lang, if c == 0 { "clientSettings" } else { "localSettings" });
-            p.text_box(MEDIUM, 32.0, 40.0, theme::LEFT, y, name, theme::TEXT_BODY, list_w);
+            let name = tr(lang, if c == 0 { "localSettings" } else { "clientSettings" });
+            let nw = p.text_box(MEDIUM, 32.0, 40.0, theme::LEFT, y, name, theme::TEXT_BODY, list_w);
+            if rows.is_empty() {
+                // On their way from KinoPub.
+                look::waiting(p, theme::LEFT + nw + 36.0, y + 21.0, 14.0, theme::TEXT_2);
+            }
             for (r, row) in rows.iter().enumerate() {
                 let y = top + self.line_top(c, r) - scroll;
                 if y + ITEM_H < top - 40.0 || y > view.1 {
@@ -465,7 +469,7 @@ impl SettingsPage {
                 p.text_box(REGULAR, 28.0, 42.0, x, y, &line, alpha(theme::TEXT_BODY, a), w + 10.0);
                 y += 42.0;
             }
-            if self.col == 0 && row != Row::Recommended {
+            if self.col == 1 && row != Row::Recommended {
                 y += 20.0;
                 for line in p.lines(REGULAR, 28.0, tr(lang, "aboutKeptInKinoPub"), w, 3) {
                     p.text_box(REGULAR, 28.0, 42.0, x, y, &line, alpha(theme::TEXT_2, a), w + 10.0);
@@ -591,6 +595,11 @@ mod tests {
         assert_eq!(s.wanted.drain(..).map(|w| w.1).collect::<Vec<_>>(), [Ticket::SettingsDevice]);
         s.answer(&Ticket::SettingsDevice, &Ok(Arc::new(Data::Device(device()))), 0.0);
         let lang = Lang::Ru;
+        // Below the app's own part.
+        assert_eq!(s.focused(), Row::Quality);
+        for _ in 0..5 {
+            s.press(Button::Down, (1920.0, 1080.0), lang, 0.0);
+        }
         assert_eq!(s.focused(), Row::Toggle(0));
         s.press(Button::Ok, (1920.0, 1080.0), lang, 0.0);
         assert!(s.device.as_ref().unwrap().toggles[0]);
@@ -613,12 +622,12 @@ mod tests {
         assert_eq!(s.dropdown, None);
         assert_eq!(s.wanted.pop().unwrap().0, Call::DeviceSettings(42, r#"{"serverLocation":8}"#.into()));
         assert_eq!(s.value(Row::Server, lang).as_deref(), Some("Нидерланды"));
-        // The app's own part follows below.
-        for _ in 0..6 {
-            s.press(Button::Down, (1920.0, 1080.0), lang, 0.0);
+        assert!(s.scroll.target() > 0.0, "the list follows the focus");
+        // The app's own part stands above.
+        for _ in 0..7 {
+            s.press(Button::Up, (1920.0, 1080.0), lang, 0.0);
         }
         assert_eq!(s.focused(), Row::Pin);
-        assert!(s.scroll.target() > 0.0, "the list follows the focus");
         assert_eq!(s.press(Button::Ok, (1920.0, 1080.0), lang, 0.0), PageOut::Settings);
         assert!(s.local.pin_menu);
         s.press(Button::Down, (1920.0, 1080.0), lang, 0.0);
@@ -639,14 +648,34 @@ mod tests {
         s.press(Button::Down, (1920.0, 1080.0), lang, 0.0);
         s.press(Button::Ok, (1920.0, 1080.0), lang, 0.0);
         assert_eq!(s.local.quality.as_deref(), Some("1080p"));
-        assert_eq!(s.press(Button::Left, (1920.0, 1080.0), lang, 0.0), PageOut::Menu);
+        assert_eq!((s.press(Button::Left, (1920.0, 1080.0), lang, 0.0), s.scroll.target()), (PageOut::Menu, 0.0));
+    }
+
+    /// The app's own settings do not wait for KinoPub.
+    #[test]
+    fn the_app_s_own_settings_are_there_at_once() {
+        let mut s = SettingsPage::default();
+        let view = (1920.0, 1080.0);
+        s.opened(0.0);
+        assert!(s.loading);
+        for _ in 0..9 {
+            s.press(Button::Down, view, Lang::Ru, 0.0);
+        }
+        assert_eq!(s.focused(), Row::Language);
+        s.press(Button::Up, view, Lang::Ru, 0.0);
+        s.press(Button::Up, view, Lang::Ru, 0.0);
+        assert_eq!(s.press(Button::Ok, view, Lang::Ru, 0.0), PageOut::Settings);
+        assert!(!s.local.show_continue);
+        // KinoPub's come below; the focus stays.
+        s.answer(&Ticket::SettingsDevice, &Ok(Arc::new(Data::Device(device()))), 0.0);
+        assert_eq!(s.focused(), Row::Continue);
     }
 
     #[test]
     fn recommended_saves_then_reads_again() {
         let mut s = SettingsPage::default();
         s.answer(&Ticket::SettingsDevice, &Ok(Arc::new(Data::Device(device()))), 0.0);
-        s.col = 0;
+        s.col = 1;
         s.row = 7;
         assert_eq!(s.focused(), Row::Recommended);
         s.press(Button::Ok, (1920.0, 1080.0), Lang::Ru, 0.0);
