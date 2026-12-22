@@ -1,194 +1,174 @@
-//! History (HistoryScreen.tsx): series and films watched, newest first.
-//! The hub shows two rows of each with «See all»; a full list pages on.
+//! History (HistoryScreen.tsx): what was watched, newest first, by days. The
+//! web app keeps series and films apart; here they stand together, and two
+//! more tabs leave only the ones or the others (the owner, 22 Dec 2026).
 //! Red takes a title out of the history.
 
-use std::cell::Cell;
 use std::collections::HashSet;
 
-use crate::anim::Tween;
 use crate::api::{Answer, Call, Data, Ticket};
-use crate::browse::{self, GRID_END, GRID_ROW_GAP, MenuId};
-use crate::browse_ui::{Painter, WHITE, chip, chip_width};
+use crate::browse::{MenuId, TABS_H, TABS_TOP};
+use crate::browse_ui::Painter;
 use crate::cardgrid::{self, CardGrid, Key};
-use crate::covers::{Seen, Unfold};
 use crate::i18n::tr;
 use crate::input::Button;
-use crate::kinopub::Item;
+use crate::kinopub::{Item, local_day};
 use crate::lists::{HistoryEntry, is_series_type};
-use crate::look;
-use crate::pages::{PageOut, UNDER_TITLE, empty_note, heading, inside, layer, outside, retry_note, spinner};
-use crate::text::MEDIUM;
-use crate::theme;
+use crate::pages::{PageOut, empty_note, hints_at_right, leave, retry_note};
 
-/// Rows of each kind on the hub (PREVIEW_ROWS).
-const PREVIEW_ROWS: usize = 2;
-/// Pages the hub reads at most, and how many of each kind it wants.
-const HUB_MAX_PAGES: u32 = 4;
-const HUB_TARGET: usize = 16;
-const SECTION_HEADER: f32 = 66.0;
+/// Where the feed begins below the tabs.
+const TOP: f32 = 142.0;
+/// Titles a tab begins with, if the history has so many: four rows.
+const ENOUGH: usize = 28;
+/// Pages read one after another for a tab that has fewer. Going down reads
+/// on.
+const AT_ONCE: u32 = 10;
 
+/// What a tab shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Focus {
-    SeriesAll,
+pub enum Part {
     #[default]
+    All,
     Series,
-    MoviesAll,
-    Movies,
+    Films,
 }
 
-#[derive(Default)]
-pub struct Section {
-    pub grid: CardGrid,
+impl Part {
+    /// The tab a page of the menu is.
+    pub fn of(id: MenuId) -> Option<Part> {
+        match id {
+            MenuId::History => Some(Part::All),
+            MenuId::HistorySeries => Some(Part::Series),
+            MenuId::HistoryFilms => Some(Part::Films),
+            _ => None,
+        }
+    }
+
+    #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
+    fn name(self) -> &'static str {
+        match self {
+            Part::All => "all",
+            Part::Series => "series",
+            Part::Films => "films",
+        }
+    }
 }
 
-#[derive(Default)]
 pub struct HistoryPage {
-    pub series: Section,
-    pub movies: Section,
-    /// The full list of one kind (series true), when opened.
-    pub list: Option<(bool, CardGrid)>,
-    /// The one closed last, while it goes back into the hub.
-    closed: Option<(bool, CardGrid)>,
-    pub focus: Focus,
+    /// The titles of each tab, by [`Part`].
+    grids: [CardGrid; 3],
+    /// The tab that is open.
+    part: Part,
     pub wanted: Vec<(Call, Ticket)>,
     pub stale: bool,
     requested: bool,
-    loading: bool,
     failed: bool,
-    hub_entries: Vec<HistoryEntry>,
-    hub_more: bool,
-    /// The last page read for the hub.
-    hub_page: u32,
-    list_page: u32,
-    list_seen: HashSet<u64>,
-    /// The hub's own scroll (both sections).
-    scroll: Tween,
-    top: Cell<f32>,
-    /// «See all» buttons as drawn: series, movies.
-    see_all: Cell<[Option<[f32; 4]>; 2]>,
+    /// A title stands once, where it was watched last.
+    seen: HashSet<u64>,
+    /// Pages read, whether there are more, and whether the next one has been
+    /// asked for.
+    read: u32,
+    more: bool,
+    asked: bool,
+    in_a_row: u32,
 }
 
-/// A history entry as a card: a series shows its episode's frame and
-/// «S2E5».
-fn card(e: &HistoryEntry) -> (Item, Option<String>) {
-    let mut item = e.item.clone();
-    if !e.thumbnail.is_empty() {
-        item.poster = e.thumbnail.clone();
+impl Default for HistoryPage {
+    fn default() -> Self {
+        HistoryPage {
+            grids: [1, 2, 3].map(CardGrid::by_day),
+            part: Part::All,
+            wanted: Vec::new(),
+            stale: false,
+            requested: false,
+            failed: false,
+            seen: HashSet::new(),
+            read: 0,
+            more: true,
+            asked: false,
+            in_a_row: 0,
+        }
     }
-    // History cards show no progress bars.
-    item.watched = 0.0;
-    item.episodes = None;
+}
+
+/// A history entry as a card: a series with the episode it ended on.
+fn card(e: &HistoryEntry) -> (Item, Option<String>) {
+    // History cards show no progress.
+    let item = Item { watched: 0.0, episodes: None, ..e.item.clone() };
     (item, e.episode.map(|(s, ep)| format!("S{s}E{ep}")))
 }
 
-/// splitHistoryItems: by kind, the first entry of each title.
-fn split(entries: &[HistoryEntry], series: bool) -> (Vec<Item>, Vec<Option<String>>) {
-    let mut seen = HashSet::new();
-    entries.iter().filter(|e| is_series_type(&e.item.kind) == series && seen.insert(e.item.id)).map(card).unzip()
-}
-
 impl HistoryPage {
-    pub fn opened(&mut self, _now: f64) {
+    pub fn grid(&self, part: Part) -> &CardGrid {
+        &self.grids[part as usize]
+    }
+
+    pub fn grids(&self) -> &[CardGrid] {
+        &self.grids
+    }
+
+    pub fn opened(&mut self, part: Part) {
+        self.part = part;
+        self.in_a_row = 0;
         if !self.requested || self.stale {
-            self.requested = true;
-            self.stale = false;
-            self.load_hub();
+            self.load();
+        } else {
+            self.fill();
         }
     }
 
-    fn load_hub(&mut self) {
-        self.list = None;
-        self.loading = true;
-        self.failed = false;
-        self.hub_page = 0;
-        self.hub_entries.clear();
-        self.wanted.push((Call::History { page: 1 }, Ticket::History { page: 1 }));
+    /// From its first page.
+    fn load(&mut self) {
+        *self = HistoryPage { part: self.part, requested: true, ..HistoryPage::default() };
+        self.ask();
     }
 
-    fn hub_counts(&self) -> (usize, usize) {
-        let (s, _) = split(&self.hub_entries, true);
-        let (m, _) = split(&self.hub_entries, false);
-        (s.len(), m.len())
+    fn ask(&mut self) {
+        if self.more && !self.asked {
+            self.asked = true;
+            let page = self.read + 1;
+            self.wanted.push((Call::History { page }, Ticket::History { page }));
+        }
+        self.mark();
     }
 
-    fn fill_hub(&mut self) {
-        let (s, sb) = split(&self.hub_entries, true);
-        let (m, mb) = split(&self.hub_entries, false);
-        self.series.grid.landscape = true;
-        self.series.grid.name = 1;
-        self.movies.grid.name = 2;
-        self.series.grid.set(s, sb);
-        self.movies.grid.set(m, mb);
-        if self.series.grid.is_empty() {
-            self.focus = Focus::Movies;
+    /// Reads on while the open tab has too few titles.
+    fn fill(&mut self) {
+        if self.grid(self.part).len() < ENOUGH && self.in_a_row < AT_ONCE {
+            self.in_a_row += 1;
+            self.ask();
+        }
+        self.mark();
+    }
+
+    /// What the grids show at their ends.
+    fn mark(&mut self) {
+        for g in &mut self.grids {
+            g.loading = self.asked && g.is_empty();
+            g.loading_more = self.asked && !g.is_empty();
+            g.has_more = self.more;
         }
     }
 
-    pub fn answer(&mut self, ticket: &Ticket, answer: &Answer, _now: f64) {
+    pub fn answer(&mut self, ticket: &Ticket, answer: &Answer) {
         match ticket {
-            Ticket::History { page } => {
-                let Ok(Data::History(h)) = answer.as_deref() else {
-                    if self.list.is_none() {
-                        self.loading = false;
-                        self.failed = self.hub_entries.is_empty();
-                        self.fill_hub();
-                    } else if let Some((_, g)) = &mut self.list {
-                        g.loading = false;
-                        g.loading_more = false;
-                        g.has_more = false;
-                        g.failed = g.is_empty();
+            // One asked for before the page was opened anew does not count.
+            Ticket::History { page } if self.asked && *page == self.read + 1 => {
+                self.asked = false;
+                if let Ok(Data::History(h)) = answer.as_deref() {
+                    self.read = *page;
+                    self.more = *page < h.total;
+                    for e in &h.entries {
+                        self.take(e);
                     }
-                    return;
-                };
-                let more = *page < h.total;
-                let read = if self.list.is_some() { self.list_page } else { self.hub_page };
-                if *page != read + 1 {
-                    // Asked for before the page was opened anew.
-                    return;
-                }
-                match &mut self.list {
-                    None => {
-                        self.hub_entries.extend(h.entries.iter().cloned());
-                        self.hub_page = *page;
-                        let (s, m) = self.hub_counts();
-                        if more && *page < HUB_MAX_PAGES && (s < HUB_TARGET || m < HUB_TARGET) {
-                            let next = page + 1;
-                            self.wanted.push((Call::History { page: next }, Ticket::History { page: next }));
-                        } else {
-                            self.hub_more = more;
-                            self.loading = false;
-                            self.fill_hub();
-                        }
-                    }
-                    Some((series, g)) => {
-                        let before = g.len();
-                        let mut items = Vec::new();
-                        let mut badges = Vec::new();
-                        for e in h.entries.iter().filter(|e| is_series_type(&e.item.kind) == *series) {
-                            if self.list_seen.insert(e.item.id) {
-                                let (item, badge) = card(e);
-                                items.push(item);
-                                badges.push(badge);
-                            }
-                        }
-                        g.append(items, badges);
-                        g.has_more = more;
-                        self.list_page = *page;
-                        // As openFullList: at least four rows, and a page
-                        // that added nothing asks for the next.
-                        if more && (g.len() < 24 || g.len() == before) {
-                            g.loading_more = true;
-                            let next = page + 1;
-                            self.wanted.push((Call::History { page: next }, Ticket::History { page: next }));
-                        }
-                    }
+                    self.fill();
+                } else {
+                    // The next key down asks again.
+                    self.failed = self.read == 0;
+                    self.mark();
                 }
             }
             Ticket::ClearHistory { id } if answer.is_ok() => {
-                self.hub_entries.retain(|e| e.item.id != *id);
-                self.series.grid.remove(*id);
-                self.movies.grid.remove(*id);
-                if let Some((_, g)) = &mut self.list {
+                for g in &mut self.grids {
                     g.remove(*id);
                 }
             }
@@ -196,431 +176,102 @@ impl HistoryPage {
         }
     }
 
-    fn shows_all(&self, series: bool, view: (f32, f32)) -> bool {
-        let g = if series { &self.series.grid } else { &self.movies.grid };
-        g.len() > Self::columns(view, series) * PREVIEW_ROWS || self.hub_more
-    }
-
-    /// Series stand as wide frames, films as posters.
-    fn columns(view: (f32, f32), series: bool) -> usize {
-        cardgrid::layout(view.0, series).0
-    }
-
-    /// The full list of one kind is open.
-    pub fn inside(&self) -> bool {
-        self.list.is_some()
-    }
-
-    pub fn focused_grid(&self) -> Option<&CardGrid> {
-        match (&self.list, self.focus) {
-            (Some((_, g)), _) => Some(g),
-            (None, Focus::Series) => Some(&self.series.grid),
-            (None, Focus::Movies) => Some(&self.movies.grid),
-            _ => None,
+    fn take(&mut self, e: &HistoryEntry) {
+        if !self.seen.insert(e.item.id) {
+            return;
         }
+        let (item, badge) = card(e);
+        let kind = if is_series_type(&item.kind) { Part::Series } else { Part::Films };
+        // The list goes from new to old: no day comes back in it.
+        let day = if e.seen > 0 { local_day(e.seen) } else { 0 };
+        let last = self.grid(Part::All).last_day();
+        let day = if day > 0 && last > 0 { day.min(last) } else { day };
+        self.grids[kind as usize].push(item.clone(), badge.clone(), day);
+        self.grids[Part::All as usize].push(item, badge, day);
     }
 
-    /// The full list begins with what the hub has read of it and goes on
-    /// from there.
-    fn open_list(&mut self, series: bool) {
-        let mut g = if series { CardGrid::landscape() } else { CardGrid::default() };
-        g.name = if series { self.series.grid.name } else { self.movies.grid.name };
-        let (items, badges) = split(&self.hub_entries, series);
-        self.list_seen = items.iter().map(|i| i.id).collect();
-        self.list_page = self.hub_page;
-        g.set(items, badges);
-        g.has_more = self.hub_more;
-        if g.has_more && g.len() < 24 {
-            g.loading_more = true;
-            let next = self.list_page + 1;
-            self.wanted.push((Call::History { page: next }, Ticket::History { page: next }));
-        }
-        self.list = Some((series, g));
-    }
-
-    fn back_to_hub(&mut self, view: (f32, f32), now: f64) {
-        let Some((series, g)) = self.list.take() else { return };
-        self.focus = if series { Focus::Series } else { Focus::Movies };
-        // On the same title, if the hub shows it.
-        let on = g.focused().map(|i| i.id);
-        let hub = if series { &mut self.series.grid } else { &mut self.movies.grid };
-        let seen = hub.len().min(Self::columns(view, series) * PREVIEW_ROWS);
-        let at = hub.first(seen).iter().position(|i| Some(i.id) == on).unwrap_or(0);
-        hub.focus(at);
-        self.closed = Some((series, g));
-        self.follow_hub(view, now);
-    }
-
-    /// Red: the focused title leaves the history.
-    fn clear_focused(&mut self) {
-        let item = match (&self.list, self.focus) {
-            (Some((_, g)), _) => g.focused(),
-            (None, Focus::Series) => self.series.grid.focused(),
-            (None, Focus::Movies) => self.movies.grid.focused(),
-            _ => None,
-        };
-        if let Some(id) = item.map(|i| i.id) {
-            self.wanted.push((Call::ClearHistory(id), Ticket::ClearHistory { id }));
-        }
-    }
-
-    pub fn press(&mut self, b: Button, view: (f32, f32), now: f64) -> PageOut {
-        if self.loading {
-            return crate::pages::leave(b);
-        }
-        if self.failed {
-            return match b {
-                Button::Ok => {
-                    self.load_hub();
-                    PageOut::None
-                }
-                _ => crate::pages::leave(b),
-            };
-        }
-        let (series_columns, movie_columns) = (Self::columns(view, true), Self::columns(view, false));
-        if b == Button::Red {
-            self.clear_focused();
+    pub fn press(&mut self, part: Part, b: Button, view: (f32, f32), now: f64) -> PageOut {
+        if self.failed && b == Button::Ok {
+            self.load();
             return PageOut::None;
         }
-        if let Some((_, g)) = &mut self.list {
-            let view_h = cardgrid::bottom(view.1) - self.top.get();
-            let rows = (view_h / cardgrid::layout(view.0, g.landscape).1.height()).round().max(1.0) as usize;
-            if b == Button::Back {
-                self.back_to_hub(view, now);
-                return PageOut::None;
-            }
-            let columns = cardgrid::layout(view.0, g.landscape).0;
-            match g.press(b, columns, rows, now) {
-                Key::LeftEdge => {
-                    self.back_to_hub(view, now);
-                    return PageOut::None;
-                }
-                Key::Open(i) => return PageOut::Open(Box::new(g.items[i].clone())),
-                _ => {}
-            }
-            g.follow(view.0, view_h, now);
-            if g.wants_more(columns) {
-                g.loading_more = true;
-                let next = self.list_page + 1;
-                self.wanted.push((Call::History { page: next }, Ticket::History { page: next }));
-            }
+        let view_h = cardgrid::bottom(view.1) - TOP;
+        let g = &mut self.grids[part as usize];
+        let Some(focused) = g.focused().map(|i| i.id) else { return leave(b) };
+        if b == Button::Red {
+            self.wanted.push((Call::ClearHistory(focused), Ticket::ClearHistory { id: focused }));
             return PageOut::None;
         }
         if b == Button::Back {
             return PageOut::Menu;
         }
-        let series_all = self.shows_all(true, view);
-        let movies_all = self.shows_all(false, view);
-        match self.focus {
-            Focus::SeriesAll | Focus::MoviesAll => {
-                let series = self.focus == Focus::SeriesAll;
-                match b {
-                    Button::Left => return PageOut::Menu,
-                    Button::Ok => self.open_list(series),
-                    Button::Down if series => {
-                        if !self.series.grid.is_empty() {
-                            self.focus = Focus::Series;
-                            self.series.grid.focus(0);
-                        } else if movies_all {
-                            self.focus = Focus::MoviesAll;
-                        } else if !self.movies.grid.is_empty() {
-                            self.focus = Focus::Movies;
-                            self.movies.grid.focus(0);
-                        }
-                    }
-                    Button::Down => {
-                        if !self.movies.grid.is_empty() {
-                            self.focus = Focus::Movies;
-                            self.movies.grid.focus(0);
-                        }
-                    }
-                    Button::Up if !series && !self.series.grid.is_empty() => {
-                        let shown = self.series.grid.len().min(series_columns * PREVIEW_ROWS);
-                        self.focus = Focus::Series;
-                        self.series.grid.focus((shown - 1) / series_columns * series_columns);
-                    }
-                    Button::Up => return PageOut::Tabs,
-                    _ => {}
-                }
-            }
-            Focus::Series | Focus::Movies => {
-                let series = self.focus == Focus::Series;
-                let columns = if series { series_columns } else { movie_columns };
-                let grid = if series { &mut self.series.grid } else { &mut self.movies.grid };
-                // Only the preview rows can take the focus.
-                let shown = grid.len().min(columns * PREVIEW_ROWS);
-                let index = grid.index.min(shown.saturating_sub(1));
-                let key = match b {
-                    Button::Down if index + columns >= shown => Key::BottomEdge,
-                    Button::Right if index + 1 >= shown => Key::None,
-                    Button::ChannelUp | Button::ChannelDown => Key::None,
-                    _ => grid.press(b, columns, PREVIEW_ROWS, now),
-                };
-                match key {
-                    Key::LeftEdge => return PageOut::Menu,
-                    Key::Open(i) => return PageOut::Open(Box::new(grid.items[i].clone())),
-                    Key::TopEdge if series => {
-                        if !series_all {
-                            return PageOut::Tabs;
-                        }
-                        self.focus = Focus::SeriesAll;
-                    }
-                    Key::TopEdge => {
-                        if movies_all {
-                            self.focus = Focus::MoviesAll;
-                        } else if !self.series.grid.is_empty() {
-                            let s_shown = self.series.grid.len().min(series_columns * PREVIEW_ROWS);
-                            let last_row = (s_shown - 1) / series_columns * series_columns;
-                            // The one above on the screen.
-                            let col = index % columns * series_columns / columns;
-                            self.focus = Focus::Series;
-                            self.series.grid.focus((last_row + col).min(s_shown - 1));
-                        } else {
-                            return PageOut::Tabs;
-                        }
-                    }
-                    Key::BottomEdge if series => {
-                        let col = index % columns * movie_columns / columns;
-                        if movies_all && self.movies.grid.is_empty() {
-                            self.focus = Focus::MoviesAll;
-                        } else if !self.movies.grid.is_empty() {
-                            self.focus = Focus::Movies;
-                            let m_shown = self.movies.grid.len().min(movie_columns * PREVIEW_ROWS);
-                            self.movies.grid.focus(col.min(m_shown - 1));
-                        }
-                    }
-                    _ => {}
-                }
-            }
+        let (columns, _) = cardgrid::layout(view.0, true);
+        match g.press(b, columns, 2, now) {
+            Key::LeftEdge => return PageOut::Menu,
+            Key::TopEdge => return PageOut::Tabs,
+            Key::Open(i) => return PageOut::Open(Box::new(g.items[i].clone())),
+            _ => {}
         }
-        self.follow_hub(view, now);
+        g.follow(view.0, view_h, now);
+        if g.wants_more(columns) {
+            self.in_a_row = 0;
+            self.ask();
+        }
         PageOut::None
     }
 
-    /// Where each part of the hub starts and how high it is.
-    fn hub_layout(&self, view: (f32, f32)) -> [(f32, f32); 4] {
-        let height = |g: &CardGrid| {
-            let (columns, style) = cardgrid::layout(view.0, g.landscape);
-            let rows = g.len().min(columns * PREVIEW_ROWS).div_ceil(columns);
-            rows as f32 * (style.height() + GRID_ROW_GAP)
-        };
-        let mut y = 0.0;
-        let mut out = [(0.0, 0.0); 4];
-        if !self.series.grid.is_empty() {
-            out[0] = (y, SECTION_HEADER);
-            y += SECTION_HEADER;
-            let h = height(&self.series.grid);
-            out[1] = (y, h);
-            y += h;
-        }
-        if !self.movies.grid.is_empty() {
-            out[2] = (y, SECTION_HEADER);
-            y += SECTION_HEADER;
-            out[3] = (y, height(&self.movies.grid));
-        }
-        out
-    }
-
-    /// The focused row stands below its section's name, or a little below
-    /// the top.
-    fn follow_hub(&mut self, view: (f32, f32), now: f64) {
-        let parts = self.hub_layout(view);
-        let view_h = cardgrid::bottom(view.1) - self.top.get();
-        let target = match self.focus {
-            Focus::SeriesAll => parts[0].0,
-            Focus::MoviesAll => parts[2].0,
-            Focus::Series | Focus::Movies => {
-                let (g, header, (y0, _)) = if self.focus == Focus::Series {
-                    (&self.series.grid, parts[0].0, parts[1])
-                } else {
-                    (&self.movies.grid, parts[2].0, parts[3])
-                };
-                let row = g.index / cardgrid::layout(view.0, g.landscape).0;
-                if row == 0 { header } else { y0 + g.row_top(row, view.0) }
-            }
-        };
-        let whole = parts.iter().map(|p| p.0 + p.1).fold(0.0, f32::max) - GRID_ROW_GAP + GRID_END;
-        self.scroll.scroll_to(browse::scroll_for(target, whole, view_h), now, view_h);
-    }
-
     pub fn moving(&self, now: f64) -> bool {
-        self.scroll.moving(now) || self.list.as_ref().is_some_and(|(_, g)| g.scroll.moving(now))
+        self.grids.iter().any(|g| g.scroll.moving(now))
     }
 
-    pub fn pointer(&mut self, x: f32, y: f32) -> bool {
-        if let Some((_, g)) = &mut self.list {
-            return match g.hit(x, y) {
-                Some(pos) => {
-                    g.focus(pos);
-                    true
-                }
-                None => false,
-            };
-        }
-        let [series_all, movies_all] = self.see_all.get();
-        let inside =
-            |r: Option<[f32; 4]>| r.is_some_and(|r| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]);
-        if inside(series_all) {
-            self.focus = Focus::SeriesAll;
-            return true;
-        }
-        if inside(movies_all) {
-            self.focus = Focus::MoviesAll;
-            return true;
-        }
-        if let Some(pos) = self.series.grid.hit(x, y) {
-            self.focus = Focus::Series;
-            self.series.grid.focus(pos);
-            return true;
-        }
-        if let Some(pos) = self.movies.grid.hit(x, y) {
-            self.focus = Focus::Movies;
-            self.movies.grid.focus(pos);
-            return true;
-        }
-        false
+    pub fn pointer(&mut self, part: Part, x: f32, y: f32) -> bool {
+        let g = &mut self.grids[part as usize];
+        let Some(pos) = g.hit(x, y) else { return false };
+        g.focus(pos);
+        true
     }
 
-    pub fn wheel(&mut self, notches: i32, view: (f32, f32), now: f64) {
-        let view_h = cardgrid::bottom(view.1) - self.top.get();
-        if let Some((_, g)) = &mut self.list {
-            g.wheel(notches, view.0, view_h, now);
-            return;
-        }
-        let parts = self.hub_layout(view);
-        let total = (parts[3].0 + parts[3].1).max(parts[1].0 + parts[1].1);
-        let max = (total + 60.0 - view_h).max(0.0);
-        self.scroll.wheel_to((self.scroll.target() - notches as f32 * 120.0).clamp(0.0, max), now);
-    }
-
-    pub fn draw(&self, p: &mut Painter, view: (f32, f32), has_focus: bool) {
-        let now = p.now;
-        let open = self.list.is_some();
-        let v = inside(p, MenuId::History, open);
-        let shown = self.list.as_ref().or(self.closed.as_ref().filter(|_| v > 0.002));
-        // The cards of the hub's rows go to their places in the list and
-        // back: they are the same.
-        let mut away = None;
-        if let Some((series, g)) = shown.filter(|_| v != 1.0) {
-            let hub = if *series { &self.series.grid } else { &self.movies.grid };
-            let n = hub.len().min(Self::columns(view, *series) * PREVIEW_ROWS);
-            let part = self.hub_layout(view)[if *series { 1 } else { 3 }].0;
-            if g.begins_with(&hub.first(n), now) {
-                away = Some((*series, n, part - self.scroll.value(now).round()));
-            }
-        }
-        self.top.set(UNDER_TITLE);
-        if !open || outside(v) > 0.0 {
-            layer(p, outside(v), !open, |p| self.draw_hub(p, view, has_focus && !open, away.map(|a| a.0)));
-        }
-        let top = UNDER_TITLE;
-        if let Some((series, n, dy)) = away.filter(|_| !open) {
-            let hub = if series { &self.series.grid } else { &self.movies.grid };
-            let y = UNDER_TITLE + dy * (1.0 - v);
-            let focus = has_focus && self.focus == if series { Focus::Series } else { Focus::Movies };
-            let rows = n.div_ceil(Self::columns(view, series));
-            hub.draw(p, view.0, top, cardgrid::bottom(view.1), top - y, focus, Some(rows), now);
-        }
-        if let Some((series, g)) = shown {
-            let seen = away.map_or(Seen::Nothing, |(_, n, dy)| Seen::Cards(n, dy));
-            layer(p, 1.0, open, |p| self.draw_list(p, *series, g, view, has_focus && open, Unfold { v, seen }));
+    pub fn wheel(&mut self, part: Part, notches: i32, view: (f32, f32), now: f64) {
+        let view_h = cardgrid::bottom(view.1) - TOP;
+        let g = &mut self.grids[part as usize];
+        g.wheel(notches, view.0, view_h, now);
+        if g.near_end(view.0, view_h) {
+            self.in_a_row = 0;
+            self.ask();
         }
     }
 
-    fn draw_list(
-        &self,
-        p: &mut Painter,
-        series: bool,
-        g: &CardGrid,
-        view: (f32, f32),
-        has_focus: bool,
-        unfold: Unfold,
-    ) {
+    pub fn draw(&self, part: Part, p: &mut Painter, view: (f32, f32), has_focus: bool) {
         let (lang, now) = (p.lang, p.now);
-        let hints = [(1, tr(lang, "removeFromHistory"), false)];
-        let kind = tr(lang, if series { "categorySeries" } else { "categoryMovies" });
-        layer(p, (unfold.v - 0.3) / 0.7, true, |p| {
-            heading(p, view.0, kind, tr(lang, "menuHistory"), &hints);
-        });
-        if !g.loading && g.is_empty() {
-            layer(p, unfold.v, true, |p| empty_note(p, tr(lang, "errorNoItems")));
-        } else {
-            g.unfold.set(Some(unfold).filter(|u| u.v != 1.0));
-            let scroll = g.scroll.value(now).round();
-            g.draw(p, view.0, UNDER_TITLE, cardgrid::bottom(view.1), scroll, has_focus, None, now);
-        }
-    }
-
-    /// `away`: the section whose cards are drawn on their way to or from
-    /// its list (series true).
-    fn draw_hub(&self, p: &mut Painter, view: (f32, f32), has_focus: bool, away: Option<bool>) {
-        let (lang, now) = (p.lang, p.now);
-        let hints = [(1, tr(lang, "removeFromHistory"), false)];
-        let bottom = cardgrid::bottom(view.1);
-        let some = !self.loading && !self.failed && self.focused_grid().is_some_and(|g| !g.is_empty());
-        let top = heading(p, view.0, tr(lang, "menuHistory"), "", if some { &hints } else { &[] });
-        if self.loading {
-            spinner(p);
-            return;
-        }
         if self.failed {
             retry_note(p, has_focus);
             return;
         }
-        if self.series.grid.is_empty() && self.movies.grid.is_empty() {
+        let g = self.grid(part);
+        if !g.loading && g.is_empty() {
             empty_note(p, tr(lang, "errorNoItems"));
             return;
         }
-        let parts = self.hub_layout(view);
-        let scroll = self.scroll.value(now).round();
-        let mut see_all = [None, None];
-        for (series, header, grid_part) in [(true, parts[0], parts[1]), (false, parts[2], parts[3])] {
-            let grid = if series { &self.series.grid } else { &self.movies.grid };
-            if grid.is_empty() {
-                continue;
-            }
-            let hy = top + header.0 - scroll;
-            p.under(top);
-            if hy > top - 100.0 && hy < view.1 {
-                let name = tr(lang, if series { "categorySeries" } else { "categoryMovies" });
-                p.text_box(MEDIUM, 32.0, 48.0, theme::LEFT, hy, name, WHITE, 900.0);
-                if self.shows_all(series, view) {
-                    let label = tr(lang, "seeAll");
-                    let w = chip_width(p, None, label, false);
-                    let focused = has_focus && self.focus == if series { Focus::SeriesAll } else { Focus::MoviesAll };
-                    let (bx, by) = (view.0 - theme::RIGHT - w, hy - 6.0);
-                    chip(p, look::name_of("see-all", u64::from(series), 0), bx, by, None, label, false, focused);
-                    see_all[usize::from(!series)] = Some([bx, by, w, crate::browse::CHIP_H]);
-                }
-            }
-            p.whole();
-            if away == Some(series) {
-                continue;
-            }
-            let focus = has_focus && self.focus == if series { Focus::Series } else { Focus::Movies };
-            grid.draw(p, view.0, top, bottom, scroll - grid_part.0, focus, Some(PREVIEW_ROWS), now);
+        if !g.is_empty() {
+            hints_at_right(p, view.0, TABS_TOP + TABS_H / 2.0, &[(1, tr(lang, "removeFromHistory"), false)]);
         }
-        self.see_all.set(see_all);
+        g.draw(p, view.0, TOP, cardgrid::bottom(view.1), g.scroll.value(now).round(), has_focus, now);
     }
 
     #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
-    pub fn tree(&self) -> String {
-        let focus = match self.focus {
-            Focus::SeriesAll => "series-all",
-            Focus::Series => "series",
-            Focus::MoviesAll => "movies-all",
-            Focus::Movies => "movies",
-        };
-        let list = match &self.list {
-            None => "null".to_owned(),
-            Some((series, g)) => format!("{{\"series\":{series},\"grid\":{}}}", g.tree()),
-        };
+    pub fn tree(&self, part: Part) -> String {
+        let g = self.grid(part);
         format!(
-            "{{\"role\":\"history\",\"loading\":{},\"failed\":{},\"focus\":\"{focus}\",\"series\":{},\"movies\":{},\"list\":{list}}}",
-            self.loading,
+            "{{\"role\":\"history\",\"part\":\"{}\",\"loading\":{},\"failed\":{},\"pages\":{},\"more\":{},\"days\":{},\"series\":{},\"films\":{},\"grid\":{}}}",
+            part.name(),
+            g.loading,
             self.failed,
-            self.series.grid.tree(),
-            self.movies.grid.tree()
+            self.read,
+            self.more,
+            g.days_shown(),
+            self.grid(Part::Series).len(),
+            self.grid(Part::Films).len(),
+            g.tree()
         )
     }
 }
@@ -630,90 +281,122 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    fn entry(id: u64, kind: &str, ep: Option<(u32, u32)>) -> HistoryEntry {
-        HistoryEntry {
-            item: Item { id, kind: kind.into(), ..Item::default() },
-            episode: ep,
-            thumbnail: if ep.is_some() { format!("https://t/{id}.jpg") } else { String::new() },
-        }
+    const VIEW: (f32, f32) = (1920.0, 1080.0);
+
+    /// `ago`: days before 22 Dec 2026.
+    fn entry(id: u64, kind: &str, ep: Option<(u32, u32)>, ago: i64) -> HistoryEntry {
+        let item = Item { id, kind: kind.into(), ..Item::default() };
+        HistoryEntry { item, episode: ep, seen: 1_797_940_800 - ago * 86_400 }
     }
 
     fn page(entries: Vec<HistoryEntry>, total: u32) -> Answer {
         Ok(Arc::new(Data::History(crate::lists::HistoryPage { entries, total })))
     }
 
-    #[test]
-    fn hub_reads_pages_until_it_has_enough_and_red_clears() {
-        let mut h = HistoryPage::default();
-        h.opened(0.0);
-        assert_eq!(h.wanted.drain(..).count(), 1);
-        let first: Vec<_> = (1..=10).map(|i| entry(i, "serial", Some((1, i as u32)))).collect();
-        h.answer(&Ticket::History { page: 1 }, &page(first, 3), 0.0);
-        let asked: Vec<_> = h.wanted.drain(..).map(|(_, t)| t).collect();
-        assert_eq!(asked, vec![Ticket::History { page: 2 }], "too few of each: the next page");
-        let second: Vec<_> = (11..=30).map(|i| entry(i, if i % 2 == 0 { "movie" } else { "serial" }, None)).collect();
-        h.answer(&Ticket::History { page: 2 }, &page(second, 3), 0.0);
-        // 20 series, 10 films: films still short of 16, so page 3.
-        h.answer(&Ticket::History { page: 3 }, &page(vec![entry(1, "serial", Some((2, 1)))], 3), 0.0);
-        assert!(!h.loading);
-        assert_eq!(h.series.grid.len(), 20, "a title once, its newest episode");
-        assert_eq!(h.series.grid.badges[0].as_deref(), Some("S1E1"));
-        assert_eq!(h.series.grid.items[0].poster, "https://t/1.jpg");
-        assert_eq!(h.movies.grid.len(), 10);
-        // Red on the focused series.
-        let view = (1920.0, 1080.0);
-        h.press(Button::Red, view, 0.0);
-        let (call, ticket) = h.wanted.pop().unwrap();
-        assert_eq!(call, Call::ClearHistory(1));
-        h.answer(&ticket, &Ok(Arc::new(Data::Done)), 0.0);
-        assert_eq!(h.series.grid.len(), 19);
-        // «See all» above the series, then the full list and back.
-        h.press(Button::Up, view, 0.0);
-        assert_eq!(h.focus, Focus::SeriesAll);
-        h.press(Button::Ok, view, 0.0);
-        assert!(h.list.is_some());
-        h.press(Button::Back, view, 0.0);
-        assert!(h.list.is_none());
-        assert_eq!(h.focus, Focus::Series);
+    fn asked(h: &mut HistoryPage) -> Vec<Ticket> {
+        h.wanted.drain(..).map(|(_, t)| t).collect()
+    }
+
+    fn ids(g: &CardGrid) -> Vec<u64> {
+        g.items.iter().map(|i| i.id).collect()
     }
 
     #[test]
-    fn the_full_list_goes_on_from_the_hub() {
+    fn series_and_films_stand_together_and_each_in_its_tab() {
         let mut h = HistoryPage::default();
-        h.opened(0.0);
+        h.opened(Part::All);
+        assert_eq!(asked(&mut h), [Ticket::History { page: 1 }]);
+        assert!(h.grid(Part::All).loading, "empty cards meanwhile");
+        let first = vec![
+            entry(1, "serial", Some((2, 5)), 0),
+            entry(2, "movie", None, 0),
+            entry(1, "serial", Some((2, 4)), 1),
+            entry(3, "docuserial", Some((1, 1)), 1),
+            entry(4, "movie", None, 3),
+        ];
+        h.answer(&Ticket::History { page: 1 }, &page(first, 3));
+        assert_eq!(ids(h.grid(Part::All)), [1, 2, 3, 4], "a title once, where it was watched last");
+        assert_eq!((ids(h.grid(Part::Series)), ids(h.grid(Part::Films))), (vec![1, 3], vec![2, 4]));
+        assert_eq!(h.grid(Part::All).badges[0].as_deref(), Some("S2E5"));
+        assert_eq!(h.grid(Part::All).days_shown(), 3, "today, yesterday and three days ago");
+        // Too few for the page: the next one, until there are none.
+        assert_eq!(asked(&mut h), [Ticket::History { page: 2 }]);
+        h.answer(&Ticket::History { page: 7 }, &page(vec![entry(90, "movie", None, 9)], 9));
+        assert_eq!(h.grid(Part::All).len(), 4, "an answer nobody waits for");
+        h.answer(&Ticket::History { page: 2 }, &page((10..40).map(|i| entry(i, "movie", None, 5)).collect(), 3));
+        assert_eq!((h.grid(Part::All).len(), asked(&mut h)), (34, vec![]), "enough");
+        // The series are still too few.
+        h.opened(Part::Series);
+        assert_eq!(asked(&mut h), [Ticket::History { page: 3 }]);
+        h.answer(&Ticket::History { page: 3 }, &page(vec![entry(50, "tvshow", Some((1, 2)), 30)], 3));
+        assert_eq!((h.grid(Part::Series).len(), asked(&mut h)), (3, vec![]), "that was all");
+        assert!(!h.grid(Part::Series).loading && !h.grid(Part::Series).loading_more);
+    }
+
+    #[test]
+    fn red_takes_a_title_out_and_keys_lead_out_of_the_page() {
+        let mut h = HistoryPage::default();
+        h.opened(Part::All);
+        let entries = vec![entry(1, "serial", Some((1, 1)), 0), entry(2, "movie", None, 1)];
+        h.answer(&Ticket::History { page: 1 }, &page(entries, 1));
         h.wanted.clear();
-        let films = |ids: std::ops::RangeInclusive<u64>| ids.map(|i| entry(i, "movie", None)).collect::<Vec<_>>();
-        let mut first = films(1..=16);
-        first.extend((101..=116).map(|i| entry(i, "serial", Some((1, 1)))));
-        h.answer(&Ticket::History { page: 1 }, &page(first, 9), 0.0);
-        assert!(h.wanted.is_empty() && !h.loading, "one page was enough for the hub");
-        let view = (1920.0, 1080.0);
-        h.focus = Focus::MoviesAll;
-        h.press(Button::Ok, view, 0.0);
-        let g = &h.list.as_ref().unwrap().1;
-        assert_eq!((g.len(), g.loading), (16, false), "at once, what the hub had read");
-        let asked: Vec<_> = h.wanted.drain(..).map(|(_, t)| t).collect();
-        assert_eq!(asked, vec![Ticket::History { page: 2 }], "and the next page: four rows at least");
-        // A page without films: on to the next one.
-        h.answer(&Ticket::History { page: 2 }, &page(vec![entry(120, "serial", None)], 9), 0.0);
-        h.answer(&Ticket::History { page: 7 }, &page(films(90..=95), 9), 0.0);
-        assert_eq!(h.list.as_ref().unwrap().1.len(), 16, "an answer nobody waits for");
-        assert_eq!(h.wanted.drain(..).map(|(_, t)| t).collect::<Vec<_>>(), vec![Ticket::History { page: 3 }]);
-        h.answer(&Ticket::History { page: 3 }, &page(films(10..=30), 9), 0.0);
-        assert_eq!(h.list.as_ref().unwrap().1.len(), 30);
-        // Back: the hub on the title the list was left at, if it shows it.
-        for b in [Button::Right, Button::Right, Button::Back] {
-            h.press(b, view, 0.0);
+        assert!(matches!(h.press(Part::All, Button::Up, VIEW, 0.0), PageOut::Tabs));
+        assert!(matches!(h.press(Part::All, Button::Left, VIEW, 0.0), PageOut::Menu));
+        assert!(matches!(h.press(Part::All, Button::Back, VIEW, 0.0), PageOut::Menu));
+        assert!(matches!(h.press(Part::Films, Button::Ok, VIEW, 0.0), PageOut::Open(i) if i.id == 2));
+        h.press(Part::All, Button::Red, VIEW, 0.0);
+        let (call, ticket) = h.wanted.pop().unwrap();
+        assert_eq!(call, Call::ClearHistory(1));
+        h.answer(&ticket, &Ok(Arc::new(Data::Done)));
+        assert_eq!((ids(h.grid(Part::All)), h.grid(Part::Series).len()), (vec![2], 0), "from every tab");
+        assert_eq!(h.grid(Part::All).days_shown(), 1, "and its day with it");
+    }
+
+    #[test]
+    fn going_down_reads_on_and_a_lost_answer_is_asked_for_again() {
+        let mut h = HistoryPage::default();
+        h.opened(Part::All);
+        let films = |ids: std::ops::Range<u64>| ids.map(|i| entry(i, "movie", None, 2)).collect::<Vec<_>>();
+        h.answer(&Ticket::History { page: 1 }, &page(films(0..35), 9));
+        h.wanted.clear();
+        assert!(!h.asked);
+        for _ in 0..3 {
+            h.press(Part::All, Button::Down, VIEW, 0.0);
         }
-        assert_eq!((h.focus, h.movies.grid.index), (Focus::Movies, 2));
-        // Watched something: the hub anew, also with a list open.
-        h.focus = Focus::MoviesAll;
-        h.press(Button::Ok, view, 0.0);
+        assert_eq!(asked(&mut h), [Ticket::History { page: 2 }]);
+        assert!(h.grid(Part::All).loading_more);
+        h.answer(&Ticket::History { page: 2 }, &Err(crate::api::Failure::Offline("timeout".into())));
+        assert!(!h.failed && !h.grid(Part::All).loading_more);
+        h.press(Part::All, Button::Down, VIEW, 0.0);
+        assert_eq!(asked(&mut h), [Ticket::History { page: 2 }]);
+        // A tab without a title does not read the whole history at a go.
+        h.answer(&Ticket::History { page: 2 }, &page(films(40..60), 99));
+        h.opened(Part::Series);
+        let mut read = 0;
+        while let Some(Ticket::History { page: n }) = asked(&mut h).pop() {
+            read += 1;
+            h.answer(&Ticket::History { page: n }, &page(films(0..3), 99));
+        }
+        assert_eq!(read, AT_ONCE);
+        assert!(!h.grid(Part::Series).loading, "it says that there is nothing");
+        // Watched something: anew, on the same tab.
         h.stale = true;
-        h.wanted.clear();
-        h.opened(0.0);
-        assert!(h.list.is_none() && h.loading);
-        h.answer(&Ticket::History { page: 1 }, &page(films(1..=40), 1), 0.0);
-        assert!(!h.loading, "no waiting for ever");
+        h.opened(Part::Films);
+        assert_eq!(asked(&mut h), [Ticket::History { page: 1 }]);
+        h.answer(&Ticket::History { page: 1 }, &Err(crate::api::Failure::Offline("timeout".into())));
+        assert!(h.failed);
+        h.press(Part::Films, Button::Ok, VIEW, 0.0);
+        assert_eq!(asked(&mut h), [Ticket::History { page: 1 }], "«Retry»");
+    }
+
+    #[test]
+    fn days_do_not_come_back_and_an_unknown_one_has_no_name() {
+        let mut h = HistoryPage::default();
+        h.opened(Part::All);
+        let mut unknown = entry(3, "movie", None, 0);
+        unknown.seen = 0;
+        let entries = vec![entry(1, "movie", None, 4), entry(2, "movie", None, 1), unknown, entry(4, "movie", None, 8)];
+        h.answer(&Ticket::History { page: 1 }, &page(entries, 1));
+        assert_eq!(h.grid(Part::All).days_shown(), 2);
     }
 }

@@ -136,7 +136,7 @@ impl WatchingPage {
         }
         let now = p.now;
         let scroll = self.grid.scroll.value(now).round();
-        self.grid.draw(p, view.0, top, cardgrid::bottom(view.1), scroll, has_focus, None, now);
+        self.grid.draw(p, view.0, top, cardgrid::bottom(view.1), scroll, has_focus, now);
     }
 
     #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]

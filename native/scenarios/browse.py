@@ -192,10 +192,18 @@ def run(args):
         # wherever another scenario has left the focus.
         for _ in range(element(s.settle(), "rows").get("row", 0)):
             control.press("Up", pause=0.3)
+        first = element(s.settle(), "rows")
         control.press("Down", pause=0.3)
         tree = s.settle()
         rows = element(tree, "rows")
         s.check("Down moves to the next row", rows.get("row") == 1 and rows.get("column") == 0, json.dumps(rows)[:200])
+        # What was begun needs no telling of what it is about.
+        begun = first["rows"][0]["key"] == "categoryContinueWatching"
+        s.check(
+            "a story over the rows to choose from, none over «Continue watching»",
+            first.get("story") is not begun and rows.get("story") is True,
+            "{} then {}".format(first.get("story"), rows.get("story")),
+        )
         n = next(r["items"] for i, r in enumerate(rows["rows"]) if i == 1)
         tree = s.phase("row: Right to the last card, 0.15 s apart", ["Right"] * (n - 1), 0.15, slow)
         rows = element(tree, "rows")

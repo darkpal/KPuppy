@@ -599,6 +599,14 @@ impl App {
                     api.invalidate("history");
                     pages_answered.push((ticket, answer));
                 }
+                Ticket::History { page } => {
+                    if let Ok(Data::History(h)) = answer.as_deref() {
+                        let dated = h.entries.iter().filter(|e| e.seen > 0).count();
+                        let line = format!("history: page {page}, {} entries, {dated} with a date", h.entries.len());
+                        self.journal.log(ms(now), "info", &line);
+                    }
+                    pages_answered.push((ticket, answer));
+                }
                 Ticket::CreateFolder | Ticket::RemoveFolder { .. } if answer.is_ok() => {
                     api.invalidate("bookmarks");
                     pages_answered.push((ticket, answer));
@@ -2256,7 +2264,7 @@ mod tests {
         assert_eq!(*app.top(), Screen::Item, "a click opens the card");
         press(&mut app, SC_WEBOS_BACK, 2.5);
         app.handle(&Event::MouseWheel { x: 0, y: -2, flipped: false }, 3.0, &Names);
-        assert_eq!(app.browse.home.scroll_y.target(), 200.0);
+        assert_eq!(app.browse.home.scroll_y.target(), app.browse.rows_scroll_for(1), "a row further");
         // A click on empty space does nothing.
         let mut app = with_data();
         app.browse.pointer_active = true;

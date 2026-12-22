@@ -66,9 +66,6 @@ pub enum Seen {
     Nothing,
     /// The first three posters, on this tile.
     Tile([f32; 4]),
-    /// The first cards, so much lower; what they stood on draws them while
-    /// it is the one in use.
-    Cards(usize, f32),
 }
 
 impl Unfold {
@@ -77,17 +74,12 @@ impl Unfold {
         match self.seen {
             Seen::Nothing => false,
             Seen::Tile(_) => pos < POSTERS,
-            Seen::Cards(n, _) => pos < n,
         }
     }
 
     /// How much lower the grid's cards still are.
     pub fn lower(&self, pos: usize) -> f32 {
-        match self.seen {
-            Seen::Cards(_, dy) => dy * (1.0 - self.v),
-            _ if self.knows(pos) => 0.0,
-            _ => 40.0 * (1.0 - self.v),
-        }
+        if self.knows(pos) { 0.0 } else { 40.0 * (1.0 - self.v) }
     }
 
     /// How visible card `pos` is.
@@ -421,16 +413,13 @@ mod tests {
 
     #[test]
     fn a_grid_opens_from_what_was_seen_before() {
-        for seen in [Seen::Nothing, Seen::Tile([100.0, 200.0, 540.0, 268.0]), Seen::Cards(8, 72.0)] {
+        for seen in [Seen::Nothing, Seen::Tile([100.0, 200.0, 540.0, 268.0])] {
             let (start, end) = (Unfold { v: 0.0, seen }, Unfold { v: 1.0, seen });
             for pos in 0..12 {
                 assert_eq!((end.lower(pos), end.shown(pos)), (0.0, 1.0), "all in place at the end");
                 assert_eq!(start.shown(pos), if start.knows(pos) { 1.0 } else { 0.0 });
             }
         }
-        let rows = Unfold { v: 0.0, seen: Seen::Cards(8, 72.0) };
-        assert!(rows.knows(7) && !rows.knows(8));
-        assert_eq!(rows.lower(9), 72.0, "the rows below come with them");
     }
 
     #[test]

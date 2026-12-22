@@ -40,6 +40,9 @@ const TAKE_BACK: f64 = 0.6;
 /// Refused, it asks again after this long, so many times in a row.
 const TAKE_AGAIN: f64 = 1.0;
 const TAKE_TRIES: u8 = 5;
+/// The server's times are of the old place for so long after a seek, if it
+/// never says that the seek is done.
+const SEEK_WAIT: f64 = 3.0;
 /// Seconds after which a stream that has not started is explained in the
 /// journal.
 const SLOW_START: f64 = 8.0;
@@ -445,6 +448,8 @@ pub struct Player {
     // Time.
     pub position: f64,
     position_at: f64,
+    /// When a seek was asked for that the server has not reported done.
+    sought: Option<f64>,
     pub duration: f64,
     pub buffered: f64,
     pub playing: bool,
@@ -553,6 +558,7 @@ impl Player {
             window: None,
             position: 0.0,
             position_at: now,
+            sought: None,
             duration: 0.0,
             buffered: 0.0,
             playing: false,
@@ -927,6 +933,7 @@ impl Player {
                 s.play();
                 self.stream = Some(s);
                 self.started = false;
+                self.sought = None;
                 self.position = self.playback.start as f64;
                 self.position_at = now;
                 self.log.push("stream asked for".into());
@@ -1138,11 +1145,19 @@ impl Player {
                     self.mark(self.position, store);
                 }
             }
-            Event::SeekDone => self.position_at = now,
+            Event::SeekDone => {
+                self.sought = None;
+                self.position_at = now;
+            }
             Event::Time(ms) => {
-                // A late position right after a seek would jump back.
-                if self.hold.is_none() {
-                    self.position = ms as f64 / 1000.0;
+                // The server goes on telling the old place until it has gone
+                // to the new one: the time would jump back for a moment (to
+                // 0:00 where a film starts from the middle).
+                let t = ms as f64 / 1000.0;
+                let old = self.sought.is_some_and(|at| now - at < SEEK_WAIT) && (t - self.position).abs() > 3.0;
+                if self.hold.is_none() && !old {
+                    self.sought = None;
+                    self.position = t;
                     self.position_at = now;
                 }
             }
@@ -1222,6 +1237,7 @@ impl Player {
         let t = if self.duration > 0.0 { t.clamp(0.0, self.duration) } else { t.max(0.0) };
         if let Some(s) = &mut self.stream {
             s.seek((t * 1000.0) as i64);
+            self.sought = Some(now);
         }
         self.position = t;
         self.position_at = now;
@@ -2660,6 +2676,33 @@ mod tests {
         assert_eq!(q.press(Button::Ok, false, &mut store, &open, 1.0), Outcome::Close);
     }
 
+    #[test]
+    fn times_of_the_old_place_do_not_count_after_a_seek() {
+        let mut store = Store::open(None);
+        let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
+        let file = File { quality: "720p".into(), hls4: "b.m3u8".into(), ..Default::default() };
+        finish_preparing(&mut p, &mut store, details::MediaLinks { files: vec![file], subtitles: vec![] }, None);
+        p.playback.start = 600;
+        let open = opener();
+        p.attach("w", &open, 0.0);
+        p.update(&mut store, &open, 0.0);
+        assert!(p.started);
+        // It starts at its beginning and goes to the place asked for.
+        p.event(Event::Time(40), &mut store, 0.1);
+        assert_eq!(p.time(0.1).round(), 600.0, "no 0:00 for a moment");
+        p.event(Event::SeekDone, &mut store, 0.4);
+        p.event(Event::Time(599_800), &mut store, 0.5);
+        assert_eq!(p.time(0.5).round(), 600.0);
+        p.event(Event::Time(20_000), &mut store, 1.0);
+        assert_eq!(p.time(1.0).round(), 20.0, "then the server is right");
+        // A server that does not say that it is there.
+        p.seek_to(900.0, 2.0);
+        p.event(Event::Time(21_000), &mut store, 2.5);
+        assert_eq!(p.position, 900.0);
+        p.event(Event::Time(22_000), &mut store, 5.5);
+        assert_eq!(p.position, 22.0);
+    }
+
     /// Another app may get the decoder while this one is in the background.
     #[test]
     fn a_film_waits_for_the_app_to_come_back() {
@@ -2727,6 +2770,7 @@ mod tests {
             if time == 2 {
                 p.update(&mut store, &open, now + 0.1);
                 assert!(p.playing && p.playback.start == 600, "it plays on");
+                p.event(Event::SeekDone, &mut store, now + 0.2);
                 p.event(Event::Time(610_000), &mut store, now + 0.2);
             }
             p.event(refused(), &mut store, now + 0.2);

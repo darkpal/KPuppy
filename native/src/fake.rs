@@ -724,10 +724,18 @@ impl Fake {
                 json_response(self.page(items, &q))
             }
             "/v1/history" => {
+                // Noon of so many days ago.
+                const AGO: [i64; 24] =
+                    [0, 0, 1, 1, 1, 2, 2, 2, 2, 5, 5, 6, 9, 12, 12, 17, 23, 23, 45, 45, 60, 88, 120, 200];
+                let now = crate::probe::unix_now() as i64;
+                let offset = crate::kinopub::local_time(now).map_or(0, |t| t.5);
+                let noon = crate::kinopub::local_day(now) * 86_400 - offset + 43_200;
+                let seen = |i: usize| noon - (AGO[i.min(AGO.len() - 1)] + i as i64 / 24 * 40) * 86_400;
                 let items: Vec<Value> = s
                     .history
                     .iter()
-                    .filter_map(|&(id, season, episode)| {
+                    .enumerate()
+                    .filter_map(|(i, &(id, season, episode))| {
                         let t = self.title(id)?;
                         let own =
                             &t.info["seasons"][season.saturating_sub(1) as usize][episode.saturating_sub(1) as usize];
@@ -740,7 +748,7 @@ impl Fake {
                             let frame = self.titles.iter().rev().nth(t.id as usize % 5).map(|o| o.poster.clone());
                             json!({"snumber": 0, "number": 1, "title": "", "thumbnail": frame})
                         };
-                        Some(json!({"item": self.card(t), "media": media, "last_seen": 1_766_000_000}))
+                        Some(json!({"item": self.card(t), "media": media, "last_seen": seen(i)}))
                     })
                     .collect();
                 json_response(self.page(items, &q))

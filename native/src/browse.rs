@@ -64,18 +64,21 @@ pub const SUB_STEP: f32 = 72.0;
 pub const SUB_H: f32 = 64.0;
 pub const SUB_W: f32 = 420.0;
 
-// Home: the focused title's picture and story above, rows below it. On the
-// first row the story takes its room; further down it is a line at the top,
-// and two rows are seen (the owner, 22 Dec 2026: too few of them were).
+// Home. «Continue watching» begins at the top of the screen, and a whole
+// row to choose from is seen below it: its titles are known already, what
+// matters of them is how much is left. The rows to discover something in
+// have the picture and the story of the focused title above them (the
+// owner, 22 Dec 2026).
 pub const ROW_LEFT: f32 = theme::LEFT;
-pub const ROWS_TOP: f32 = 352.0;
-/// Where the focused row stands further down.
-pub const ROWS_TOP_DOWN: f32 = 120.0;
-/// How far the story goes away on the way from the first row to the next.
-const STORY_GOES: f32 = ROWS_TOP - ROWS_TOP_DOWN;
+/// Where the row in focus stands: by itself, and below a story.
+pub const PLAIN_TOP: f32 = 28.0;
+pub const STORY_TOP: f32 = 340.0;
+/// The wheel goes by whole rows, no more than one in this many seconds: a
+/// flick of it is a few notches.
+const WHEEL_PAUSE: f64 = 0.11;
 pub const ROW_TITLE_H: f32 = 36.0;
 pub const ROW_CARDS_Y: f32 = ROW_TITLE_H + 18.0;
-pub const ROW_PITCH: f32 = 522.0;
+pub const ROW_PITCH: f32 = 528.0;
 pub const CARD_STEP: f32 = 254.0;
 /// The focus runs over the first cards; from this one on the row moves.
 pub const SLOT_COL: usize = 3;
@@ -136,16 +139,9 @@ pub struct CardStyle {
     pub title_px: f32,
     pub title_line: f32,
     pub rating_px: f32,
-    /// A 16:9 frame without the strip of ratings (the history).
-    pub wide: bool,
 }
 
 impl CardStyle {
-    pub fn wide(width: f32) -> CardStyle {
-        let poster_h = (width * 9.0 / 16.0).round();
-        CardStyle { poster_w: width, poster_h, title_px: 28.0, title_line: 36.0, rating_px: 0.0, wide: true }
-    }
-
     /// The poster, the strip under it, the title and the line below.
     pub fn height(&self) -> f32 {
         self.body() + 14.0 + self.title_line + 28.0
@@ -153,23 +149,16 @@ impl CardStyle {
 
     /// The poster with its strip: what the frame goes around.
     pub fn body(&self) -> f32 {
-        self.poster_h + if self.wide { 0.0 } else { crate::look::SEAM + crate::look::STRIP }
+        self.poster_h + crate::look::SEAM + crate::look::STRIP
     }
 }
 
 pub const ROW_CARD: CardStyle =
-    CardStyle { poster_w: 224.0, poster_h: 336.0, title_px: 24.0, title_line: 30.0, rating_px: 21.5, wide: false };
+    CardStyle { poster_w: 224.0, poster_h: 336.0, title_px: 24.0, title_line: 30.0, rating_px: 21.5 };
 
 /// A grid card for a given width (the grid divides its width into columns).
 pub fn grid_card(width: f32) -> CardStyle {
-    CardStyle {
-        poster_w: width,
-        poster_h: (width * 1.5).round(),
-        title_px: 26.0,
-        title_line: 32.0,
-        rating_px: 24.0,
-        wide: false,
-    }
+    CardStyle { poster_w: width, poster_h: (width * 1.5).round(), title_px: 26.0, title_line: 32.0, rating_px: 24.0 }
 }
 
 /// How far a page is scrolled for its part at `at` (from the content's top)
@@ -217,7 +206,7 @@ impl Group {
             Group::Home => &[MenuId::Home],
             Group::Search => &[MenuId::Search],
             // Not hidden among «Mine» (the owner, 22 Dec 2026).
-            Group::History => &[MenuId::History],
+            Group::History => &[MenuId::History, MenuId::HistorySeries, MenuId::HistoryFilms],
             Group::Catalog => &[
                 MenuId::Movies,
                 MenuId::Series,
@@ -258,6 +247,7 @@ impl Group {
         match self {
             Group::Catalog => "menuCatalog",
             Group::Mine => "menuMine",
+            Group::History => "menuHistory",
             one => one.pages()[0].label_key(),
         }
     }
@@ -300,7 +290,10 @@ impl Group {
 pub enum MenuId {
     Home,
     Search,
+    /// Everything watched, and the two tabs of it.
     History,
+    HistorySeries,
+    HistoryFilms,
     Movies,
     Series,
     Concerts,
@@ -318,10 +311,12 @@ pub enum MenuId {
 impl MenuId {
     /// Menu order (src/components/SideMenu.tsx); the profile sits at the
     /// bottom.
-    pub const ALL: [MenuId; 15] = [
+    pub const ALL: [MenuId; 17] = [
         MenuId::Home,
         MenuId::Search,
         MenuId::History,
+        MenuId::HistorySeries,
+        MenuId::HistoryFilms,
         MenuId::Movies,
         MenuId::Series,
         MenuId::Concerts,
@@ -340,9 +335,9 @@ impl MenuId {
         match self {
             MenuId::Home => "menuHome",
             MenuId::Search => "menuSearch",
-            MenuId::History => "menuHistory",
-            MenuId::Movies => "menuMovies",
-            MenuId::Series => "menuSeries",
+            MenuId::History => "historyAll",
+            MenuId::Movies | MenuId::HistoryFilms => "menuMovies",
+            MenuId::Series | MenuId::HistorySeries => "menuSeries",
             MenuId::Concerts => "menuConcerts",
             MenuId::ThreeD => "menu3D",
             MenuId::Docs => "menuDocs",
@@ -388,6 +383,8 @@ impl MenuId {
             MenuId::Home => "home",
             MenuId::Search => "search",
             MenuId::History => "history",
+            MenuId::HistorySeries => "history-series",
+            MenuId::HistoryFilms => "history-films",
             MenuId::Movies => "movies",
             MenuId::Series => "series",
             MenuId::Concerts => "concerts",
@@ -488,6 +485,8 @@ pub struct Home {
     pub memory: Vec<usize>,
     pub scroll_y: Tween,
     pub scroll_x: Vec<Tween>,
+    /// When the wheel moved the rows last.
+    wheeled_at: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -685,6 +684,7 @@ impl Browse {
                 memory: vec![0; n],
                 scroll_y: Tween::new(0.0),
                 scroll_x: vec![Tween::new(0.0); n],
+                wheeled_at: f64::NEG_INFINITY,
             },
             grids: Section::ALL.iter().map(|_| GridView::new()).collect(),
             feed,
@@ -875,8 +875,14 @@ impl Browse {
         let last = self.row_len(self.home.row).saturating_sub(1);
         self.home.col = self.home.col.min(last);
         if shown != self.last_shown {
+            // The row in focus glides from where it stood to its place.
+            let row = self.home.row;
+            if let Some(y) = self.top_in(&self.last_shown, row) {
+                let moved = self.top_in(&shown, row).unwrap_or(y) - y;
+                self.home.scroll_y.snap(self.home.scroll_y.value(now) + moved);
+            }
             self.last_shown = shown;
-            let y = self.rows_scroll_for(self.home.row);
+            let y = self.rows_scroll_for(row);
             let view = self.view.1;
             self.home.scroll_y.scroll_to(y, now, view);
         }
@@ -990,27 +996,43 @@ impl Browse {
         ((col as f32 - SLOT_COL as f32) * CARD_STEP).clamp(0.0, self.row_max_scroll(row))
     }
 
-    /// The last row ends with the screen: the one before it stays in sight.
-    pub fn rows_max_scroll(&self) -> f32 {
-        (ROWS_TOP + self.shown_rows().len() as f32 * ROW_PITCH - self.view.1).max(0.0)
+    /// The titles of a row have their story told above it: of all rows but
+    /// «Continue watching».
+    pub fn tells(&self, row: usize) -> bool {
+        self.feed.rows.get(row).is_some_and(|r| r.source != crate::feed::Source::Watching)
     }
 
-    /// The first row stands below the story, the others below the line it
-    /// becomes.
+    fn top_of(&self, row: usize) -> f32 {
+        if self.tells(row) { STORY_TOP } else { PLAIN_TOP }
+    }
+
+    /// Where the first row stands with nothing scrolled.
+    fn rows_start(&self) -> f32 {
+        self.feed.rows.iter().position(|r| r.shown()).map_or(STORY_TOP, |r| self.top_of(r))
+    }
+
+    /// Where a row stands with nothing scrolled, had these rows been shown.
+    fn top_in(&self, shown: &[usize], row: usize) -> Option<f32> {
+        let at = shown.iter().position(|&r| r == row)?;
+        Some(self.top_of(shown[0]) + at as f32 * ROW_PITCH)
+    }
+
+    /// The scroll with `row` in its place.
     pub fn rows_scroll_for(&self, row: usize) -> f32 {
-        let slot = self.row_slot(row) as f32;
-        (slot * ROW_PITCH + STORY_GOES * slot.min(1.0)).min(self.rows_max_scroll())
+        self.rows_start() + self.row_slot(row) as f32 * ROW_PITCH - self.top_of(row)
     }
 
-    /// How far the story has become a line: 0 on the first row, 1 from the
-    /// second on.
-    pub fn story_gone(&self, now: f64) -> f32 {
-        (self.home.scroll_y.value(now) / (ROW_PITCH + STORY_GOES)).clamp(0.0, 1.0)
+    /// The focused title's story is told now. Not while the pointer is on
+    /// the second row and the first still stands above it.
+    pub fn story_on(&self) -> bool {
+        let first_gone =
+            self.rows_start() == STORY_TOP || self.home.scroll_y.target() > (PLAIN_TOP + ROW_PITCH - STORY_TOP) / 2.0;
+        self.tells(self.home.row) && first_gone
     }
 
     /// Where the rows begin to be seen.
-    pub fn rows_edge(&self, now: f64) -> f32 {
-        ROWS_TOP - STORY_GOES * self.story_gone(now) - ROWS_EDGE
+    pub fn rows_edge(&self) -> f32 {
+        if self.story_on() { STORY_TOP - ROWS_EDGE } else { PLAIN_TOP - ROWS_EDGE }
     }
 
     /// Left edge of a card at the current scroll.
@@ -1026,7 +1048,12 @@ impl Browse {
     }
 
     pub fn row_y(&self, row: usize, now: f64) -> f32 {
-        ROWS_TOP + self.row_slot(row) as f32 * ROW_PITCH - self.home.scroll_y.value(now).round()
+        self.rows_start() + self.row_slot(row) as f32 * ROW_PITCH - self.home.scroll_y.value(now).round()
+    }
+
+    /// Top of a row once the rows have stopped.
+    pub fn row_y_target(&self, row: usize) -> f32 {
+        self.rows_start() + self.row_slot(row) as f32 * ROW_PITCH - self.home.scroll_y.target().round()
     }
 
     // ---------- Grid geometry ----------
@@ -1400,8 +1427,10 @@ impl Browse {
     /// home screen and the grids keep their position when left and reopened.
     pub fn select(&mut self, id: MenuId, now: f64) {
         // A page chosen from another section starts afresh, as the web
-        // app's screen mounts again; chosen again, it stays as it is.
-        let fresh = self.menu.selected != id;
+        // app's screen mounts again; chosen again, it stays as it is. The
+        // tabs of the history are one page.
+        let history = |m: MenuId| m.group() == Group::History;
+        let fresh = self.menu.selected != id && !(history(self.menu.selected) && history(id));
         self.chosen = true;
         self.menu.selected = id;
         self.menu.focus = id.group();
@@ -1515,7 +1544,7 @@ impl Browse {
     }
 
     /// The titles one key away from the focused one on the home screen, and
-    /// the one after the next, each with whether it is on the first row:
+    /// the one after the next, each with whether its story is told there:
     /// their pictures are fetched ahead.
     pub fn home_neighbours(&self) -> Vec<(bool, &Item)> {
         let (row, col) = (self.home.row, self.home.col);
@@ -1525,8 +1554,7 @@ impl Browse {
         for r in [shown.get(at + 1), at.checked_sub(1).and_then(|i| shown.get(i))].into_iter().flatten() {
             near.push((*r, Some(self.col_beside(*r))));
         }
-        let first = shown.first().copied();
-        near.into_iter().filter_map(|(r, c)| Some((first == Some(r), self.feed.rows.get(r)?.items.get(c?)?))).collect()
+        near.into_iter().filter_map(|(r, c)| Some((self.tells(r), self.feed.rows.get(r)?.items.get(c?)?))).collect()
     }
 
     /// Up or Down: the card of `row` nearest on screen to the focused one.
@@ -1796,11 +1824,13 @@ impl Browse {
         }
         match self.menu.selected {
             MenuId::Home => {
-                if y < self.rows_edge(now) + ROWS_EDGE {
+                if y < self.rows_edge() + ROWS_EDGE {
                     return None;
                 }
+                // Where the rows come to: those that run by under the
+                // pointer do not take the focus.
                 let row = self.shown_rows().into_iter().find(|&r| {
-                    let top = self.row_y(r, now) + ROW_CARDS_Y;
+                    let top = self.row_y_target(r) + ROW_CARDS_Y;
                     y >= top && y < top + ROW_CARD.height()
                 })?;
                 let sx = self.home.scroll_x[row].value(now).round();
@@ -2072,8 +2102,10 @@ impl Browse {
         }
         match self.menu.selected {
             MenuId::Home => {
-                let to = (self.home.scroll_y.target() + delta).clamp(0.0, self.rows_max_scroll());
-                self.home.scroll_y.wheel_to(to, now);
+                if now - self.home.wheeled_at >= WHEEL_PAUSE {
+                    self.home.wheeled_at = now;
+                    self.wheel_home(notches < 0, now);
+                }
             }
             m if Pages::handles(m) => self.pages.wheel(m, notches, self.view, now),
             m => {
@@ -2098,6 +2130,29 @@ impl Browse {
                 self.feed.want_more_grid(section, last_row, count.div_ceil(columns));
             }
         }
+    }
+
+    /// The home screen goes a row on: every row has its place on it. The
+    /// focus goes with it, to the card under the pointer or nearest to it.
+    fn wheel_home(&mut self, down: bool, now: f64) {
+        let shown = self.shown_rows();
+        // The row that stands in its place; the pointer may have taken the
+        // focus to the one below.
+        let at = self.home.scroll_y.target();
+        let away = |i: &usize| (self.rows_scroll_for(shown[*i]) - at).abs();
+        let Some(here) = (0..shown.len()).min_by(|a, b| away(a).total_cmp(&away(b))) else { return };
+        let next = if down { Some(here + 1) } else { here.checked_sub(1) };
+        let Some(&row) = next.and_then(|i| shown.get(i)) else {
+            self.home.scroll_y.bump(if down { EDGE_PUSH } else { -EDGE_PUSH }, now);
+            return;
+        };
+        let Some((x, _)) = self.pointer_pos.filter(|_| self.pointer_active) else {
+            self.change_row(row, now);
+            return;
+        };
+        let away = |col: usize| (self.card_x_target(row, col) + ROW_CARD.poster_w / 2.0 - x).abs();
+        let col = (0..self.row_len(row)).min_by(|&a, &b| away(a).total_cmp(&away(b))).unwrap_or(0);
+        self.set_home_focus(row, col, None, now);
     }
 
     /// Something is moving on screen (scenario tests wait for it to stop).
@@ -2192,14 +2247,18 @@ pub mod tests {
         // A row: posters 224 wide, 30 apart, seven of them whole.
         assert_eq!((b.card_x(0, 0, 0.0), b.card_x(0, 1, 0.0)), (144.0, 398.0));
         assert!(b.card_x(0, 6, 0.0) + ROW_CARD.poster_w <= 1920.0 - 20.0);
-        // The first row and the top of the next one are on the screen.
+        // «Continue watching» stands at the top, and the next row is on the
+        // screen whole, with the names of its titles.
+        assert_eq!(b.row_y(0, 0.0), PLAIN_TOP);
         let next = b.row_y(1, 0.0) + ROW_CARDS_Y;
-        assert!(next + 100.0 < 1080.0 && next > ROWS_TOP + ROW_CARDS_Y + ROW_CARD.height(), "{next}");
-        // Further down two rows are whole but for the captions of the lower.
+        assert!(next > PLAIN_TOP + ROW_CARDS_Y + ROW_CARD.height(), "{next}");
+        assert!(next + ROW_CARD.height() <= 1080.0, "{next}");
+        // Further down a story is told above the row in focus, and the
+        // posters of the next one are seen.
         let mut b = b;
         b.focus_home(1, 0, 0.0, true);
-        assert_eq!(b.row_y(1, 9.0), ROWS_TOP_DOWN);
-        assert!(b.row_y(2, 9.0) + ROW_CARDS_Y + ROW_CARD.body() <= 1080.0);
+        assert_eq!(b.row_y(1, 9.0), STORY_TOP);
+        assert!(b.row_y(2, 9.0) + ROW_CARDS_Y + 150.0 <= 1080.0);
         // A grid on 1920: six columns from the same edge to the margin.
         let (columns, card) = b.grid_layout();
         assert_eq!((columns, card.poster_w, card.poster_h), (6, 254.0, 381.0));
@@ -2286,20 +2345,12 @@ pub mod tests {
         assert_eq!((b.home.row, b.home.col), (0, 6), "the first row stands where it was left");
         b.press(Button::Down, 5.0);
         assert_eq!((b.home.row, b.home.col), (1, 5));
-        // The first row stands below the story, the others below the line it
-        // becomes, the last one at the bottom of the screen.
-        let last = b.feed.rows.len() - 1;
-        for row in 0..=last {
+        // «Continue watching» stands at the top, every other row below the
+        // story of its title.
+        for row in 0..b.feed.rows.len() {
             b.focus_home(row, 0, 10.0, true);
-            let bottom = 1080.0 - ROW_PITCH;
-            let y = if row == 0 {
-                ROWS_TOP
-            } else if row == last {
-                bottom
-            } else {
-                ROWS_TOP_DOWN
-            };
-            assert_eq!((b.row_y(row, 20.0), b.story_gone(20.0) == 0.0), (y, row == 0));
+            let y = if row == 0 { PLAIN_TOP } else { STORY_TOP };
+            assert_eq!((b.row_y(row, 20.0), b.story_on()), (y, row > 0));
         }
     }
 
@@ -2367,14 +2418,15 @@ pub mod tests {
         // pointer.
         let id = b.feed.rows[1].items[4].id;
         assert_eq!(b.click(x, y, 1.2), Outcome::Open(id));
-        // A real move takes the focus back.
-        b.pointer_moved(x - CARD_STEP, y, 1.3);
-        assert_eq!(b.home.col, 2);
+        // A real move takes the focus back: the row has gone a card on.
+        b.pointer_moved(x - CARD_STEP, y, 1.5);
+        assert_eq!((b.home.row, b.home.col), (1, 3));
     }
 
     #[test]
     fn rows_show_empty_cards_until_they_load_and_empty_rows_vanish() {
         let mut b = Browse::new(1_766_300_000, Lang::Ru);
+        b.reconcile(0.0);
         assert_eq!(b.shown_rows().len(), 9);
         assert_eq!(b.row_len(0), feed::SKELETON_CARDS);
         b.press(Button::Right, 1.0);
@@ -2386,7 +2438,9 @@ pub mod tests {
         b.reconcile(2.0);
         assert_eq!(b.shown_rows().len(), 8);
         assert_eq!(b.home.row, 1);
-        assert_eq!(b.row_y(1, 10.0), ROWS_TOP);
+        // It goes there from where it stood, and its story is told.
+        assert_eq!(b.row_y(1, 2.0), PLAIN_TOP + ROW_PITCH);
+        assert_eq!((b.row_y(1, 10.0), b.story_on()), (STORY_TOP, true));
     }
 
     #[test]
@@ -2642,17 +2696,48 @@ pub mod tests {
     }
 
     #[test]
-    fn wheel_scrolls_the_content_without_moving_the_focus() {
+    fn the_wheel_goes_by_rows_on_the_home_screen_and_scrolls_a_grid() {
         let mut b = browse();
-        b.wheel(800.0, -3, 0.0);
-        assert_eq!(b.home.scroll_y.target(), 300.0);
-        b.wheel(800.0, 10, 1.0);
-        assert_eq!(b.home.scroll_y.target(), 0.0, "clamped at the top");
-        assert_eq!((b.home.row, b.home.col), (0, 0));
-        b.select(MenuId::Docs, 3.0);
-        b.wheel(800.0, -1, 4.0);
+        b.press(Button::Right, 0.0);
+        b.wheel(800.0, -3, 1.0);
+        assert_eq!((b.home.row, b.home.col), (1, 1), "a row on, as the key goes");
+        assert_eq!(b.row_y(1, 9.0), STORY_TOP);
+        b.wheel(800.0, -1, 1.05);
+        assert_eq!(b.home.row, 1, "a flick is a few notches");
+        b.wheel(800.0, -1, 1.2);
+        assert_eq!(b.home.row, 2);
+        b.wheel(800.0, 10, 2.0);
+        b.wheel(800.0, 1, 3.0);
+        b.wheel(800.0, 1, 4.0);
+        assert_eq!((b.home.row, b.home.scroll_y.target()), (0, 0.0), "no further than the first");
+        b.select(MenuId::Docs, 5.0);
+        b.wheel(800.0, -1, 6.0);
         assert_eq!(b.grid().unwrap().scroll_y.target(), 100.0);
-        assert_eq!(b.grid().unwrap().index, 0);
+        assert_eq!(b.grid().unwrap().index, 0, "the focus stays");
+    }
+
+    #[test]
+    fn a_story_is_told_where_there_is_room_for_it() {
+        let mut b = browse();
+        assert!(!b.story_on(), "nothing to tell about what was begun");
+        // The pointer on the second row: the first still stands above it.
+        let (x, y) = (b.card_x(1, 2, 0.0) + 100.0, b.row_y(1, 0.0) + ROW_CARDS_Y + 100.0);
+        b.pointer_moved(x - 200.0, y, 0.0);
+        b.pointer_moved(x, y, 0.1);
+        assert_eq!((b.home.row, b.home.col, b.story_on()), (1, 2, false));
+        // The wheel brings the row to its place; the card under the pointer
+        // there is in focus at once.
+        b.wheel(x, -1, 1.0);
+        assert_eq!((b.home.row, b.home.col, b.story_on()), (1, 2, true));
+        b.hover(x, y, 1.02);
+        assert_eq!((b.home.row, b.home.col), (1, 2));
+        assert_eq!(b.hit(x, STORY_TOP - 40.0, 9.0), None, "the row above is not there");
+        b.wheel(x, 1, 2.0);
+        assert_eq!((b.home.row, b.home.col, b.story_on()), (0, 2, false));
+        // Without «Continue watching» the first row has its story.
+        b.feed.rows[0].hidden = true;
+        b.reconcile(3.0);
+        assert_eq!((b.home.row, b.row_y(1, 9.0), b.story_on()), (1, STORY_TOP, true));
     }
 
     #[test]

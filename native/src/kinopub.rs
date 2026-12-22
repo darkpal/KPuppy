@@ -84,6 +84,8 @@ pub struct Item {
     pub watched: f32,
     /// Where a film was left, seconds.
     pub position: u32,
+    /// The season and episode a series goes on with, from its details.
+    pub next: Option<(u32, u32)>,
     /// The wide frame's address; empty if KinoPub has none.
     pub wide: String,
     pub plot: String,
@@ -133,6 +135,7 @@ impl Item {
             episodes,
             watched: 0.0,
             position: 0,
+            next: None,
             wide: text(&posters["wide"]).trim().to_owned(),
             plot: prose(&v["plot"]).replace('\n', " "),
             minutes: match num(&v["duration"]["average"]) {
@@ -194,6 +197,7 @@ impl Item {
         self.filled = filled;
         self.watched = meta.watched;
         self.position = meta.position;
+        self.next = meta.next;
         *self != before
     }
 
@@ -208,6 +212,7 @@ impl Item {
             year: self.year,
             watched: self.watched,
             position: self.position,
+            next: self.next,
             wide: self.wide.clone(),
             plot: self.plot.clone(),
             minutes: self.minutes,
@@ -240,6 +245,8 @@ pub struct Meta {
     /// Share of a film watched, 0 to 1.
     pub watched: f32,
     pub position: u32,
+    /// The season and episode a series goes on with.
+    pub next: Option<(u32, u32)>,
     pub wide: String,
     pub plot: String,
     pub minutes: u16,
@@ -665,6 +672,25 @@ pub fn local_time(unix: i64) -> Option<(i32, u32, u32, u32, u32, i64)> {
     }
 }
 
+/// The day of a Unix time where the TV is, counted from 1970.
+pub fn local_day(unix: i64) -> i64 {
+    let offset = local_time(unix).map_or(0, |t| t.5);
+    (unix + offset).div_euclid(86_400)
+}
+
+/// Year, month (1–12) and day of a day counted from 1970.
+pub fn date_of(day: i64) -> (i32, u32, u32) {
+    // Years begin in March here: a leap day is the last one of its year.
+    let z = day + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let m = (5 * doy + 2) / 153;
+    let (d, month) = (doy - (153 * m + 2) / 5 + 1, if m < 10 { m + 3 } else { m - 9 });
+    ((yoe + era * 400) as i32 + i32::from(month <= 2), month as u32, d as u32)
+}
+
 /// This year, for the year filter (YEAR_OPTIONS).
 pub fn year_of(unix: i64) -> u16 {
     local_time(unix).map_or(2026, |t| t.0.clamp(1970, 9999) as u16)
@@ -673,6 +699,19 @@ pub fn year_of(unix: i64) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_have_their_dates() {
+        assert_eq!(date_of(0), (1970, 1, 1));
+        assert_eq!(date_of(11_016), (2000, 2, 29));
+        assert_eq!(date_of(11_017), (2000, 3, 1));
+        assert_eq!(date_of(1_766_266_205 / 86_400), (2025, 12, 20));
+        // As the C library has it, wherever the computer is.
+        for unix in [1_766_266_205, 1_782_864_000, 1_798_761_599] {
+            let (y, m, d, ..) = local_time(unix).unwrap();
+            assert_eq!(date_of(local_day(unix)), (y, m, d));
+        }
+    }
 
     #[test]
     fn registers_like_the_web_app_without_the_app_s_name() {

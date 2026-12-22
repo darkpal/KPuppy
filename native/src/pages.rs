@@ -18,7 +18,7 @@ use crate::voice::Listener;
 
 pub use crate::bookmarks_page::BookmarksPage;
 pub use crate::collections_page::CollectionsPage;
-pub use crate::history_page::HistoryPage;
+pub use crate::history_page::{HistoryPage, Part};
 pub use crate::livetv_page::LiveTvPage;
 pub use crate::search_page::SearchPage;
 pub use crate::settings_page::SettingsPage;
@@ -206,6 +206,8 @@ impl Pages {
             id,
             MenuId::Watching
                 | MenuId::History
+                | MenuId::HistorySeries
+                | MenuId::HistoryFilms
                 | MenuId::Bookmarks
                 | MenuId::Collections
                 | MenuId::Search
@@ -223,9 +225,11 @@ impl Pages {
         }
         self.bookmarks.lang = lang;
         self.search.lang = lang;
+        if let Some(part) = Part::of(id) {
+            self.history.opened(part);
+        }
         match id {
             MenuId::Watching => self.watching.opened(now),
-            MenuId::History => self.history.opened(now),
             MenuId::Bookmarks => self.bookmarks.opened(now),
             MenuId::Collections => self.collections.opened(now),
             MenuId::Search => self.search.opened(now),
@@ -238,7 +242,7 @@ impl Pages {
     fn reset(&mut self, id: MenuId) {
         match id {
             MenuId::Watching => self.watching = WatchingPage::default(),
-            MenuId::History => self.history = HistoryPage::default(),
+            MenuId::History | MenuId::HistorySeries | MenuId::HistoryFilms => self.history = HistoryPage::default(),
             MenuId::Bookmarks => {
                 let lang = self.bookmarks.lang;
                 self.bookmarks = BookmarksPage::default();
@@ -265,9 +269,11 @@ impl Pages {
     pub fn press(&mut self, id: MenuId, b: Button, view: (f32, f32), lang: crate::i18n::Lang, now: f64) -> PageOut {
         self.bookmarks.lang = lang;
         self.search.lang = lang;
+        if let Some(part) = Part::of(id) {
+            return self.history.press(part, b, view, now);
+        }
         match id {
             MenuId::Watching => self.watching.press(b, view, now),
-            MenuId::History => self.history.press(b, view, now),
             MenuId::Bookmarks => self.bookmarks.press(b, view, now),
             MenuId::Collections => self.collections.press(b, view, now),
             MenuId::Search => self.search.press(b, view, now),
@@ -283,7 +289,6 @@ impl Pages {
         match id {
             MenuId::Collections => self.collections.open.is_some(),
             MenuId::Bookmarks => self.bookmarks.open.is_some(),
-            MenuId::History => self.history.inside(),
             _ => false,
         }
     }
@@ -316,9 +321,11 @@ impl Pages {
             RETRY_AT.with(|c| c.set(None));
             HINTS_AT.with(|c| c.borrow_mut().clear());
         }
+        if let Some(part) = Part::of(id) {
+            self.history.draw(part, p, view, has_focus);
+        }
         match id {
             MenuId::Watching => self.watching.draw(p, view, has_focus),
-            MenuId::History => self.history.draw(p, view, has_focus),
             MenuId::Bookmarks => self.bookmarks.draw(p, view, has_focus),
             MenuId::Collections => self.collections.draw(p, view, has_focus),
             MenuId::Search => self.search.draw(p, view, has_focus),
@@ -335,9 +342,11 @@ impl Pages {
         if over_retry(x, y) {
             return true;
         }
+        if let Some(part) = Part::of(id) {
+            return self.history.pointer(part, x, y);
+        }
         match id {
             MenuId::Watching => self.watching.pointer(x, y),
-            MenuId::History => self.history.pointer(x, y),
             MenuId::Bookmarks => self.bookmarks.pointer(x, y),
             MenuId::Collections => self.collections.pointer(x, y),
             MenuId::Search => self.search.pointer(x, y),
@@ -348,9 +357,11 @@ impl Pages {
     }
 
     pub fn wheel(&mut self, id: MenuId, notches: i32, view: (f32, f32), now: f64) {
+        if let Some(part) = Part::of(id) {
+            self.history.wheel(part, notches, view, now);
+        }
         match id {
             MenuId::Watching => self.watching.wheel(notches, view, now),
-            MenuId::History => self.history.wheel(notches, view, now),
             MenuId::Bookmarks => self.bookmarks.wheel(notches, view, now),
             MenuId::Collections => self.collections.wheel(notches, view, now),
             MenuId::Search => self.search.wheel(notches, view, now),
@@ -378,7 +389,7 @@ impl Pages {
     pub fn answer(&mut self, ticket: &Ticket, answer: &Answer, now: f64) -> Vec<PageOut> {
         let mut out = Vec::new();
         self.watching.answer(ticket, answer, now);
-        self.history.answer(ticket, answer, now);
+        self.history.answer(ticket, answer);
         out.extend(self.bookmarks.answer(ticket, answer, now));
         self.collections.answer(ticket, answer, now);
         self.search.answer(ticket, answer);
@@ -421,7 +432,7 @@ impl Pages {
     pub fn moving(&self, id: MenuId, now: f64) -> bool {
         match id {
             MenuId::Watching => self.watching.grid.scroll.moving(now),
-            MenuId::History => self.history.moving(now),
+            MenuId::History | MenuId::HistorySeries | MenuId::HistoryFilms => self.history.moving(now),
             MenuId::Bookmarks => self.bookmarks.moving(now),
             MenuId::Collections => self.collections.moving(now),
             MenuId::Search => self.search.moving(now),
@@ -436,7 +447,7 @@ impl Pages {
     pub fn tint(&self, id: MenuId, images: &crate::images::Images) -> Option<([u8; 3], f32)> {
         let grid = match id {
             MenuId::Watching => &self.watching.grid,
-            MenuId::History => self.history.focused_grid()?,
+            MenuId::History | MenuId::HistorySeries | MenuId::HistoryFilms => self.history.grid(Part::of(id)?),
             MenuId::Bookmarks => return self.bookmarks.tint(images),
             MenuId::Collections => return self.collections.tint(images),
             MenuId::Search => &self.search.grid,
@@ -446,24 +457,20 @@ impl Pages {
     }
 
     pub fn find_item(&self, id: u64) -> Option<&Item> {
-        [
-            &self.watching.grid,
-            &self.history.series.grid,
-            &self.history.movies.grid,
-            &self.bookmarks.grid,
-            &self.collections.grid,
-            &self.search.grid,
-        ]
-        .into_iter()
-        .flat_map(|g| g.items.iter())
-        .find(|i| i.id == id)
+        [&self.watching.grid, &self.bookmarks.grid, &self.collections.grid, &self.search.grid]
+            .into_iter()
+            .chain(self.history.grids())
+            .flat_map(|g| g.items.iter())
+            .find(|i| i.id == id)
     }
 
     #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
     pub fn tree(&self, id: MenuId, lang: crate::i18n::Lang) -> String {
+        if let Some(part) = Part::of(id) {
+            return self.history.tree(part);
+        }
         match id {
             MenuId::Watching => self.watching.tree(),
-            MenuId::History => self.history.tree(),
             MenuId::Bookmarks => self.bookmarks.tree(),
             MenuId::Collections => self.collections.tree(),
             MenuId::Search => self.search.tree(),

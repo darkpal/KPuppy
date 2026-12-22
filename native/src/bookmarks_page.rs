@@ -438,7 +438,7 @@ impl BookmarksPage {
             layer(p, unfold.v, true, |p| empty_note(p, tr(lang, "errorNoItems")));
         } else {
             self.grid.unfold.set(Some(unfold).filter(|u| u.v != 1.0));
-            self.grid.draw(p, view.0, top, view.1, self.grid.scroll.value(now).round(), has_focus, None, now);
+            self.grid.draw(p, view.0, top, view.1, self.grid.scroll.value(now).round(), has_focus, now);
         }
     }
 

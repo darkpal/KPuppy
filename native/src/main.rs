@@ -1558,12 +1558,13 @@ mod test_build {
                 let position = shown.iter().position(|&r| r == b.home.row).unwrap_or(0);
                 let card = b.feed.rows.get(b.home.row).and_then(|r| r.items.get(b.home.col));
                 format!(
-                    "{{\"role\":\"rows\",\"row\":{position},\"column\":{},\"card_x\":{:.0},\"card_y\":{:.0},\"loaded_card\":{},\"offline\":{},\"scroll_y\":{:.0},\"moving\":{},\"rows\":{rows}}}",
+                    "{{\"role\":\"rows\",\"row\":{position},\"column\":{},\"card_x\":{:.0},\"card_y\":{:.0},\"loaded_card\":{},\"offline\":{},\"story\":{},\"scroll_y\":{:.0},\"moving\":{},\"rows\":{rows}}}",
                     b.home.col,
                     b.card_x(b.home.row, b.home.col, now),
                     b.row_y(b.home.row, now) + crate::browse::ROW_CARDS_Y,
                     card.is_some(),
                     b.feed.home_failed().is_some(),
+                    b.story_on(),
                     b.home.scroll_y.value(now),
                     b.animating(now)
                 )

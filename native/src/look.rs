@@ -285,7 +285,7 @@ fn pass(p: &mut Painter, cards: &[CardDraw], laid: &[Laid], which: &[usize]) {
             let c = Color([255, 255, 255, ((16.0 + 14.0 * wave) * c.alpha) as u8]);
             p.gfx.round_rect(whole[0], whole[1], whole[2], whole[3], radius, c);
         }
-        if let Some(item) = c.item.filter(|_| c.poster.is_some() && !c.style.wide) {
+        if let Some(item) = c.item.filter(|_| c.poster.is_some()) {
             let t = p.images.tone(item.id).unwrap_or(STRIP_UNKNOWN);
             let a = (c.poster.map_or(0.0, |(_, age)| (age / FADE_IN).min(1.0)) * c.alpha * c.below * 255.0) as u8;
             let y = whole[1] + l.poster_h * s;
@@ -307,11 +307,7 @@ fn pass(p: &mut Painter, cards: &[CardDraw], laid: &[Laid], which: &[usize]) {
         let (c, l) = (&cards[i], &laid[i]);
         match c.item {
             Some(item) => {
-                if c.style.wide {
-                    progress(p, c, l, item)
-                } else {
-                    strip(p, c, l, item)
-                }
+                strip(p, c, l, item);
                 caption(p, c, l, item);
             }
             None => {
@@ -331,17 +327,6 @@ pub fn watched(item: &Item) -> Option<f32> {
         Some(e) => (e.watched > 0).then(|| (e.watched as f32 / e.total as f32).clamp(0.0, 1.0)),
         None => (item.watched > 0.0).then_some(item.watched.min(1.0)),
     }
-}
-
-/// What was watched, along the lower edge of a wide frame.
-fn progress(p: &mut Painter, c: &CardDraw, l: &Laid, item: &Item) {
-    let Some(share) = watched(item) else { return };
-    let s = p.s;
-    let whole = l.body.map(|v| v * s);
-    let [x, y, w, h] = whole;
-    let (top, bar, r) = (y + h - SEAM * s, SEAM * s, theme::POSTER_RADIUS * s);
-    p.gfx.box_within(x, top, w, bar, whole, r, Color([255, 255, 255, (70.0 * c.alpha) as u8]));
-    p.gfx.box_within(x, top, w * share, bar, whole, r, alpha(theme::POSITIVE, c.alpha));
 }
 
 /// What was watched and the ratings, under the picture.
@@ -455,12 +440,11 @@ fn running(t: f64, travel: f32) -> (f32, f32) {
 fn caption(p: &mut Painter, c: &CardDraw, l: &Laid, item: &Item) {
     let st = &c.style;
     let y = c.y + st.body() + CAPTION_GAP + 5.0 * l.held;
-    let (font, small) = if st.wide { (MEDIUM, (REGULAR, 24.0, 32.0)) } else { (NARROW, (NARROW, 22.0, 28.0)) };
     let title = i18n::card_title(&item.title, p.lang);
     let w = st.poster_w;
     let shown = c.alpha * c.below;
     let color = alpha(TEXT, shown);
-    let full = p.measure(font, st.title_px, title);
+    let full = p.measure(NARROW, st.title_px, title);
     if full > w + CAPTION_SPILL && c.focused && c.focus_age > MARQUEE_DELAY {
         let (along, a) = running(c.focus_age - MARQUEE_DELAY, full - w);
         // The ends dissolve where there is more of it, and it moves by
@@ -471,24 +455,27 @@ fn caption(p: &mut Painter, c: &CardDraw, l: &Laid, item: &Item) {
         let s = p.s;
         let whole = (along * s).floor();
         p.gfx.run(Some(Line { from: from * s, to: to * s, edge: soft * s, part: along * s - whole }));
-        p.text_box(font, st.title_px, st.title_line, c.x - whole / s, y, title, alpha(color, a), full + 4.0);
+        p.text_box(NARROW, st.title_px, st.title_line, c.x - whole / s, y, title, alpha(color, a), full + 4.0);
         p.gfx.run(None);
     } else {
-        p.text_box(font, st.title_px, st.title_line, c.x, y, title, color, w + CAPTION_SPILL);
+        p.text_box(NARROW, st.title_px, st.title_line, c.x, y, title, color, w + CAPTION_SPILL);
     }
     let y = y + st.title_line;
-    if let Some(note) = c.note {
-        let color = if c.note_new { theme::ATTENTION } else { TEXT_2 };
-        p.text_box(small.0, small.1, small.2, c.x, y, note, alpha(color, shown), w + 1.0);
-        return;
-    }
-    let year = (item.year > 0).then(|| item.year.to_string());
-    let line = [year.as_deref(), quality(item.quality)].into_iter().flatten().collect::<Vec<_>>().join(", ");
-    let at = p.text_box(small.0, small.1, small.2, c.x, y, &line, alpha(TEXT_2, shown), w + 1.0);
-    if let Some(e) = item.episodes.filter(|e| e.new > 0) {
-        let x = c.x + at + if line.is_empty() { 0.0 } else { 12.0 };
+    let line = match c.note {
+        Some(note) => note.to_owned(),
+        None => {
+            let year = (item.year > 0).then(|| item.year.to_string());
+            [year.as_deref(), quality(item.quality)].into_iter().flatten().collect::<Vec<_>>().join(", ")
+        }
+    };
+    let color = if c.note.is_some() && c.note_new { theme::ATTENTION } else { TEXT_2 };
+    let at = p.text_box(NARROW, 22.0, 28.0, c.x, y, &line, alpha(color, shown), w + 1.0);
+    if let Some(e) = item.episodes.filter(|e| e.new > 0 && !c.note_new) {
+        let from = at + if line.is_empty() { 0.0 } else { 12.0 };
         let new = format!("+{}", e.new);
-        p.text_box(NARROW_BOLD, 22.0, 28.0, x, y, &new, alpha(theme::ATTENTION, shown), 100.0);
+        if from + p.measure(NARROW_BOLD, 22.0, &new) <= w + CAPTION_SPILL {
+            p.text_box(NARROW_BOLD, 22.0, 28.0, c.x + from, y, &new, alpha(theme::ATTENTION, shown), 100.0);
+        }
     }
 }
 

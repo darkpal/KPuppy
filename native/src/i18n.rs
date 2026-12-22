@@ -210,6 +210,92 @@ pub fn episode_place(season: u32, episode: u32, lang: Lang) -> String {
     }
 }
 
+/// A day as people call it: today, yesterday, "20 December", with the year
+/// if it is not this one. Days are counted from 1970.
+pub fn day(day: i64, today: i64, lang: Lang) -> String {
+    const MONTHS: [[&str; 12]; 4] = [
+        [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ],
+        [
+            "января",
+            "февраля",
+            "марта",
+            "апреля",
+            "мая",
+            "июня",
+            "июля",
+            "августа",
+            "сентября",
+            "октября",
+            "ноября",
+            "декабря",
+        ],
+        [
+            "січня",
+            "лютого",
+            "березня",
+            "квітня",
+            "травня",
+            "червня",
+            "липня",
+            "серпня",
+            "вересня",
+            "жовтня",
+            "листопада",
+            "грудня",
+        ],
+        [
+            "Januar",
+            "Februar",
+            "März",
+            "April",
+            "Mai",
+            "Juni",
+            "Juli",
+            "August",
+            "September",
+            "Oktober",
+            "November",
+            "Dezember",
+        ],
+    ];
+    if day >= today {
+        return tr(lang, "today").to_owned();
+    }
+    if day == today - 1 {
+        return tr(lang, "yesterday").to_owned();
+    }
+    let (y, m, d) = crate::kinopub::date_of(day);
+    let which = match lang {
+        Lang::En => 0,
+        Lang::Ru => 1,
+        Lang::Uk => 2,
+        Lang::De => 3,
+    };
+    let month = MONTHS[which][(m as usize).clamp(1, 12) - 1];
+    let other_year = y != crate::kinopub::date_of(today).0;
+    match (lang, other_year) {
+        (Lang::En, false) => format!("{month} {d}"),
+        (Lang::En, true) => format!("{month} {d}, {y}"),
+        (Lang::De, false) => format!("{d}. {month}"),
+        (Lang::De, true) => format!("{d}. {month} {y}"),
+        (_, false) => format!("{d} {month}"),
+        (_, true) => format!("{d} {month} {y}"),
+    }
+}
+
 /// The line under a title of the lists: "3 {new}" is a number of new
 /// episodes, "S2E5" an episode; anything else stays.
 pub fn note(badge: &str, lang: Lang) -> String {
@@ -243,6 +329,19 @@ pub fn card_title(title: &str, lang: Lang) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_are_named_as_people_name_them() {
+        let today = 20_809; // 22 Dec 2026
+        assert_eq!(day(today, today, Lang::Ru), "Сегодня");
+        assert_eq!(day(today + 1, today, Lang::Ru), "Сегодня", "a clock that is behind");
+        assert_eq!(day(today - 1, today, Lang::Ru), "Вчера");
+        assert_eq!(day(today - 2, today, Lang::Ru), "20 декабря");
+        assert_eq!(day(today - 2, today, Lang::En), "December 20");
+        assert_eq!(day(today - 2, today, Lang::De), "20. Dezember");
+        assert_eq!(day(today - 365, today, Lang::Uk), "22 грудня 2025");
+        assert_eq!(day(today - 365, today, Lang::En), "December 22, 2025");
+    }
 
     #[test]
     fn counts_and_notes_read_naturally() {

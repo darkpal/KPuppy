@@ -10,7 +10,8 @@ card, its seasons and the player play KinoPub's streams through the TV's
 media server. Stage 5 adds the side menu's other pages, as the web app has
 them: search (words on an on-screen keyboard or the TV's own keyboard, with
 its voice input; type and field filters; sorting; a search for an actor or
-director from a card, which Back returns from), history, bookmarks (folders
+director from a card, which Back returns from), history (one feed by days,
+with tabs for its series and its films), bookmarks (folders
 made and deleted), collections, «I'm watching», settings (the device's
 settings on KinoPub and the app's own: default quality, player, «Continue
 watching», the menu kept open, language) and live TV.
@@ -462,7 +463,9 @@ and does not fail a phase (`smoke.py` counts the same way):
 
 1. waits for the home screen with its rows loaded, the measured
    presentation rate and the first screen of posters;
-2. walks the second row to its last card and back, one card every 0.15 s,
+2. checks that a story is told above the rows to choose from and not
+   above «Continue watching», then
+   walks the second row to its last card and back, one card every 0.15 s,
    checking that the last card ends at the right margin and the first one
    stands at the row's edge; then the same with a "held" key (0.05 s apart),
    which stops at the fourth place, where the focus stays while a row runs;
@@ -539,7 +542,7 @@ media server's events, without titles or addresses.
 
 `pages.py` (stage 5) goes through the side menu (six sections and the
 profile, a section's pages, the tabs at the top) and its pages: «I'm watching»,
-history (red removes a title, «See all»), bookmarks (a folder opened, made
+history (red removes a title, the tabs), bookmarks (a folder opened, made
 and deleted), collections (opened, sorted, red loads all), search (two
 letters on the on-screen keyboard, a result's card, searches for its
 director and an actor and back, the search remembered), settings (a device setting and the server saved and restored,

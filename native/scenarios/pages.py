@@ -172,8 +172,9 @@ class PagesRun(Scenario):
         self.move("a folder of bookmarks", there_and_back)
         self.move("a dialog", ["Red", "Back"] * 3)
         self.c.screen("history", pause=1.5)
+        self.move("the history", there_and_back)
         self.c.press("Up", pause=0.6)
-        self.move("the full list of the history", ["Ok", "Back", "Up"] * 3)
+        self.move("the tabs of the history", ["Right", "Right", "Left", "Left"] * 2)
 
     # ---- Pages ----
 
@@ -245,36 +246,42 @@ class PagesRun(Scenario):
         self.check("genre: and then to the place of the home screen", now == place, "{} → {}".format(place, now))
 
     def history(self):
+        """One feed by days; the tabs leave the series or the films of it."""
         e = self.open("history", "history", lambda e: not e.get("loading", True))
         self.check("history: loaded without errors", not e.get("failed"), "")
-        series, movies = e.get("series", {}).get("items", 0), e.get("movies", {}).get("items", 0)
-        self.check("history: series and films", series + movies > 0 or self.real, "{} + {}".format(series, movies))
+        total, series, films = e.get("grid", {}).get("items", 0), e.get("series", 0), e.get("films", 0)
+        self.check("history: series and films in one feed", total == series + films and (total > 0 or self.real), "{} = {} + {}".format(total, series, films))
+        if total == 0:
+            return
+        self.check("history: by days", e.get("days", 0) > 0, "{} days".format(e.get("days")))
         if not self.real:
             self.snapshot("history", self.info)
-        if series == 0 and movies == 0:
-            return
-        if not self.real and series > 0:
             before = self.fake().get("history_cleared", 0)
             self.press("Red", pause=0.8)
             after = self.page("history")
+            left = after.get("grid", {}).get("items", 0), after.get("series", 0) + after.get("films", 0)
             self.check(
                 "history: Red removes the title",
-                self.fake().get("history_cleared", 0) == before + 1 and after.get("series", {}).get("items") == series - 1,
-                "{} → {}".format(series, after.get("series", {}).get("items")),
+                self.fake().get("history_cleared", 0) == before + 1 and left == (total - 1, total - 1),
+                "{} → {}".format(total, left[0]),
             )
-        # «See all» above the first section, then its full list.
-        self.press("Up")
+        # Down a row and back: the tabs are above the first one.
+        self.press("Down", pause=0.6)
+        down = self.page("history").get("grid", {}).get("index", 0)
+        self.check("history: Down goes to the next row", down > 0, "title {}".format(down))
+        self.press("Up", times=2)
+        self.press("Right", pause=0.8)
         e = self.page("history")
-        if e.get("focus", "").endswith("-all"):
-            self.press("Ok", pause=1.0)
-            e = self.wait("history", lambda e: e.get("list") and not e["list"]["grid"].get("loading"))
-            self.check("history: «See all» opens the full list", bool(e.get("list")), json.dumps(e.get("list"))[:160])
-            if not self.real:
-                self.snapshot("history-all", self.info)
-            self.press("Back")
-            self.check("history: Back returns to both sections", self.page("history").get("list") is None)
-        else:
-            self.check("history: «See all» is there", self.real, "focus {}".format(e.get("focus")))
+        self.check("history: the second tab has the series", e.get("part") == "series" and e["grid"]["items"] == e.get("series"), str(e.get("part")))
+        self.press("Right", pause=0.8)
+        e = self.page("history")
+        self.check("history: the third one the films", e.get("part") == "films" and e["grid"]["items"] == e.get("films"), str(e.get("part")))
+        if not self.real:
+            self.snapshot("history-films", self.info)
+        self.press("Left", times=2, pause=0.6)
+        self.press("Down")
+        e = self.page("history")
+        self.check("history: and back to all of it", e.get("part") == "all" and e["grid"]["items"] >= e.get("films", 0), str(e.get("part")))
 
     def bookmarks(self):
         e = self.open("bookmarks", "bookmarks", lambda e: not e.get("loading", True))

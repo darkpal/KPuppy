@@ -21,7 +21,7 @@ use crate::images::{ImageKey, Images, Source, url_hash};
 use crate::kinopub::Item;
 use crate::light::Kind;
 use crate::look::{self, CardDraw, Label, alpha};
-use crate::motion::{FADE, Key, LAYER, Motion, mix};
+use crate::motion::{FADE, Key, LAYER, Motion, SCROLL, mix};
 use crate::stage::{self, Place, Stage};
 use crate::stats::FrameStats;
 use crate::text::{MEDIUM, REGULAR, Style, Text, even_digits};
@@ -249,12 +249,17 @@ fn home_item(b: &Browse) -> Option<&Item> {
     b.feed.rows.get(b.home.row)?.items.get(b.home.col)
 }
 
-/// The place of the wide picture on the home screen; it goes up with the
-/// story (`gone`).
-fn home_frame(view_w: f32, gone: f32) -> [f32; 4] {
+/// The place of the wide picture on the home screen.
+fn home_frame(view_w: f32) -> [f32; 4] {
     let [_, y, w, h] = crate::light::HOME_FRAME;
     let k = if view_w < 1700.0 { 0.72 } else { 1.0 };
-    [view_w - w * k, y - 120.0 * gone, w * k, h * k]
+    [view_w - w * k, y, w * k, h * k]
+}
+
+/// How far the story has taken the top of the home screen, 0 to 1: it goes
+/// with the rows.
+fn story_room(p: &mut Painter, b: &Browse) -> f32 {
+    p.motion.to(Key("story", 2, 0), if b.story_on() { 1.0 } else { 0.0 }, SCROLL).clamp(0.0, 1.0)
 }
 
 /// What the open page wants behind it.
@@ -263,33 +268,33 @@ pub fn backdrop(p: &mut Painter, b: &Browse) -> Backdrop {
     match b.menu.selected {
         MenuId::Home => {
             let Some(item) = home_item(b) else { return Backdrop::default() };
-            // The frame belongs to the story of the first row. Further down,
-            // and for a title without one, there is the quiet light of the
-            // poster, which is here already.
-            let lit = |first: bool, item: &Item| match first && !item.wide.is_empty() {
+            // The frame belongs to the story. Without one, and for a title
+            // that has none, there is the quiet light of the poster, which
+            // is here already.
+            let lit = |told: bool, item: &Item| match told && !item.wide.is_empty() {
                 true => stage::light_of(&item.wide, Kind::Home),
                 false => stage::light_of(&item.poster, Kind::Deep),
             };
-            let first = b.row_slot(b.home.row) == 0;
-            let rect = home_frame(b.view.0, b.story_gone(p.now));
+            let told = b.story_on();
+            let rect = home_frame(b.view.0);
             let (w, h) = (p.px(crate::light::HOME_FRAME[2]) as u32, p.px(crate::light::HOME_FRAME[3]) as u32);
             // Once the focus rests, the pictures it may come to next: after
             // the posters in sight.
             if p.now - b.focus_since > 0.1 {
-                for (i, (first, near)) in b.home_neighbours().into_iter().enumerate() {
-                    let frame = stage::wide(&near.wide, w, h).filter(|_| first);
-                    for picture in [lit(first, near), frame].into_iter().flatten() {
+                for (i, (told, near)) in b.home_neighbours().into_iter().enumerate() {
+                    let frame = stage::wide(&near.wide, w, h).filter(|_| told);
+                    for picture in [lit(told, near), frame].into_iter().flatten() {
                         p.images.prefetch(picture.key, 120 + i as i32, || picture.source.clone());
                     }
                 }
             }
             Backdrop {
-                light: lit(first, item),
-                wide: stage::wide(&item.wide, w, h).filter(|_| first),
+                light: lit(told, item),
+                wide: stage::wide(&item.wide, w, h).filter(|_| told),
                 place: Place {
                     rect: Some([rect[0] + shift, rect[1], rect[2], rect[3]]),
                     soft: 1.0,
-                    alpha: if first { 1.0 } else { 0.0 },
+                    alpha: if told { 1.0 } else { 0.0 },
                 },
                 ..Backdrop::default()
             }
@@ -459,9 +464,10 @@ fn draw_home(p: &mut Painter, b: &Browse, cover: f32) {
         draw_offline(p, b, tr(p.lang, "noConnection"), tr(p.lang, "retrying"));
         return;
     }
+    let room = story_room(p, b);
     p.gfx.alpha = base * (1.0 - cover).clamp(0.0, 1.0);
     p.gfx.shift_y = p.px(-24.0 * cover);
-    draw_story(p, b);
+    draw_story(p, b, room);
     p.gfx.shift_y = 0.0;
     p.gfx.alpha = base;
 
@@ -470,24 +476,34 @@ fn draw_home(p: &mut Painter, b: &Browse, cover: f32) {
         return;
     }
     let down = (120.0 * cover).round();
+    // Under the titles begun: how much is left of them.
+    let begun = b.feed.rows.iter().find(|r| r.source == crate::feed::Source::Watching && r.shown());
+    let left_of: Vec<Option<String>> =
+        begun.map_or_else(Vec::new, |r| r.items.iter().map(|i| what_is_left(i, p.lang)).collect());
     let mut cards = Vec::new();
     let (went, stuck) = (b.went.take(), b.stuck.take());
     p.motion.nudge(stuck.0 * 300.0, stuck.1 * 260.0);
     // Rows go out behind the story, cards under the rail.
     let s = p.s;
     let left = ROW_LEFT * s + p.gfx.shift_x;
-    let edge = 120.0 * cover.max(0.0);
-    let top = b.rows_edge(now) + edge;
-    let fade = (top * s, (top + browse::ROWS_EDGE - 2.0) * s);
+    let place = browse::PLAIN_TOP + (browse::STORY_TOP - browse::PLAIN_TOP) * room;
+    let top = place - browse::ROWS_EDGE + 120.0 * cover.max(0.0);
+    // The edge is soft while they run under it.
+    let scroll = &b.home.scroll_y;
+    let run = (scroll.value(now) - scroll.target()).abs() > 30.0;
+    let soft = p.motion.to(Key("story", 3, 0), if run { 90.0 } else { 0.0 }, FADE).max(0.0);
+    let fade = (top * s, (top + browse::ROWS_EDGE - 2.0 + soft) * s);
     p.gfx.dissolve(Some(fade), Some((left - 62.0 * s, left - 16.0 * s)));
     for r in b.shown_rows() {
         let row = &b.feed.rows[r];
-        let y = b.row_y(r, now) + down;
+        let y = b.row_y(r, now);
+        // A row that goes up and away fades on the way.
+        let shown = gone * (1.0 - (place - y - 20.0).max(0.0) / 280.0).max(0.0);
+        let y = y + down;
         if y > view_h + ROW_PITCH || y < -ROW_PITCH {
             continue;
         }
-        let shown = gone;
-        let on_screen = y < view_h && y + ROW_PITCH > top;
+        let on_screen = y < view_h && y + ROW_PITCH > top && shown > 0.0;
         let mine = r == b.home.row;
         if on_screen {
             let bright = p.motion.to(Key("row", r as u64, 0), if mine { 1.0 } else { 0.82 }, FADE);
@@ -524,7 +540,7 @@ fn draw_home(p: &mut Painter, b: &Browse, cover: f32) {
                     poster,
                     alpha: shown,
                     focus_age: now - b.focus_since,
-                    note: None,
+                    note: left_of.get(c).filter(|_| !b.tells(r)).and_then(|n| n.as_deref()),
                     note_new: false,
                     below: 1.0,
                 });
@@ -539,15 +555,17 @@ fn draw_home(p: &mut Painter, b: &Browse, cover: f32) {
 
 /// The focused title's name, facts and plot, beside its picture. The text
 /// waits until the focus has come to rest; while a row runs under a held
-/// key it stays away.
-fn draw_story(p: &mut Painter, b: &Browse) {
+/// key it stays away. `room`: how much of its place is free.
+fn draw_story(p: &mut Painter, b: &Browse, room: f32) {
     const WAIT: f64 = 0.11;
-    let id = home_item(b).map_or(0, |i| i.id);
     let now = p.now;
     let (shown, rise) = (Key("story", 0, 0), Key("story", 1, 0));
     let story = &mut p.stage.story;
-    if story.next != id {
-        (story.next, story.since) = (id, now);
+    if b.story_on() {
+        let id = home_item(b).map_or(0, |i| i.id);
+        if story.next != id {
+            (story.next, story.since) = (id, now);
+        }
     }
     if story.id != story.next && (now - story.since > WAIT || story.id == 0) {
         story.id = story.next;
@@ -557,28 +575,20 @@ fn draw_story(p: &mut Painter, b: &Browse) {
     let (current, still) = (story.id, story.id == story.next);
     let a = p.motion.to(shown, if still { 1.0 } else { 0.0 }, FADE).clamp(0.0, 1.0);
     let rise = p.motion.to(rise, 0.0, LAYER);
+    // The row that stood here goes first.
+    let a = a * ((room - 0.45) / 0.55).max(0.0);
     let Some(item) = b.find_item(current).filter(|_| a > 0.004) else { return };
-    // Whole on the first row, a line further down; on the way one goes
-    // before the other comes.
-    let gone = b.story_gone(now);
-    let (whole, line) = ((1.0 - gone * 2.4).max(0.0), ((gone - 0.55) / 0.45).max(0.0));
-    if whole > 0.0 {
-        draw_whole_story(p, b, item, rise - 90.0 * gone, a * whole);
-    } else {
-        draw_story_line(p, b, item, rise, a * line);
-    }
-}
-
-fn draw_whole_story(p: &mut Painter, b: &Browse, item: &Item, dy: f32, a: f32) {
+    let dy = rise - 24.0 * (1.0 - room);
     let lang = p.lang;
     let left = theme::LEFT;
-    let room = home_frame(b.view.0, 0.0)[0] - left - 24.0;
+    let room = home_frame(b.view.0)[0] - left - 24.0;
     let title = i18n::card_title(&item.title, lang);
     let mut y = 42.0 + dy;
-    let lines = p.lines(REGULAR, 52.0, title, room, 2);
-    for line in &lines {
-        p.text_box(REGULAR, 52.0, 60.0, left, y, line, alpha(WHITE, a), room + 40.0);
-        y += 60.0;
+    // A long name in two smaller lines leaves room for the plot.
+    let (size, line_h) = if p.measure(REGULAR, 52.0, title) > room { (44.0, 50.0) } else { (52.0, 60.0) };
+    for line in p.lines(REGULAR, size, title, room, 2) {
+        p.text_box(REGULAR, size, line_h, left, y, &line, alpha(WHITE, a), room + 40.0);
+        y += line_h;
     }
     y += 12.0;
     look::facts(p, item, left, y + 18.0, 29.0, &story_facts(item, lang), a);
@@ -596,23 +606,11 @@ fn draw_whole_story(p: &mut Painter, b: &Browse, item: &Item, dy: f32, a: f32) {
     }
     y += 12.0;
     // As many lines as there is room for above the rows.
-    let free = ((browse::ROWS_TOP - 8.0 + dy - y) / 38.0).max(0.0) as usize;
+    let free = ((browse::STORY_TOP - 8.0 + dy - y) / 38.0).max(0.0) as usize;
     for line in p.lines(REGULAR, 27.0, item.plot.trim(), room.min(900.0), free) {
         p.text_box(REGULAR, 27.0, 38.0, left, y, &line, alpha(theme::TEXT_BODY, a * 0.92), room);
         y += 38.0;
     }
-}
-
-/// The same in two lines, for the rows further down.
-fn draw_story_line(p: &mut Painter, b: &Browse, item: &Item, dy: f32, a: f32) {
-    let lang = p.lang;
-    let left = theme::LEFT;
-    let room = b.view.0 - left - theme::RIGHT - pin_shift(b);
-    let title = i18n::card_title(&item.title, lang);
-    p.text_box(REGULAR, 38.0, 46.0, left, 22.0 + dy, title, alpha(WHITE, a), room.min(1300.0));
-    let mut facts = story_facts(item, lang);
-    facts.extend(origin(item).map(|text| (text, theme::TEXT_BODY)));
-    look::facts(p, item, left, 88.0 + dy, 26.0, &facts, a);
 }
 
 /// The countries, then the genres: "США, Франция   Ужасы, детектив".
@@ -641,15 +639,27 @@ fn story_facts(item: &Item, lang: Lang) -> Vec<(String, Color)> {
     out
 }
 
+/// The minutes left of a film that was begun.
+fn minutes_left(item: &Item) -> Option<u32> {
+    let whole = item.minutes as u32 * 60;
+    let begun = item.position >= 60 && item.episodes.is_none() && whole > item.position;
+    begun.then(|| (whole - item.position).div_ceil(60))
+}
+
 /// "29 min left, stopped at 46:10".
 fn left_to_watch(item: &Item, lang: Lang) -> Option<String> {
-    let whole = item.minutes as u32 * 60;
-    if item.position < 60 || item.episodes.is_some() || whole <= item.position {
-        return None;
-    }
-    let left = look::duration((whole - item.position).div_ceil(60), lang);
+    let left = look::duration(minutes_left(item)?, lang);
     let at = look::clock_time(item.position);
     Some(tr_with(lang, "leftStoppedAt", &[("time", &left), ("at", &at)]))
+}
+
+/// What matters of a title that was begun: "29 min left" of a film, the
+/// episode a series goes on with.
+fn what_is_left(item: &Item, lang: Lang) -> Option<String> {
+    match item.next {
+        Some((season, episode)) => Some(i18n::episode_place(season, episode, lang)),
+        None => minutes_left(item).map(|m| tr_with(lang, "remaining", &[("time", &look::duration(m, lang))])),
+    }
 }
 
 // ---------- Messages ----------

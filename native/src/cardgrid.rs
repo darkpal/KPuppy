@@ -1,20 +1,22 @@
 //! A grid of title cards for the pages beside the catalog (search, history,
 //! bookmarks, collections, «I'm watching»): the catalog grid's columns,
 //! cards and scrolling, with its own focus and data, so each page can hold
-//! one or more.
+//! one or more. The history's goes by days: their names stand above the
+//! cards.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use crate::anim::Tween;
 use crate::browse::{self, CardStyle, EDGE_PUSH, GRID_END, GRID_GAP, GRID_ROW_GAP};
-use crate::browse_ui::Painter;
+use crate::browse_ui::{Painter, WHITE};
 use crate::covers::{self, Seen, Unfold};
 use crate::images::{ImageKey, Source};
 use crate::input::Button;
 use crate::kinopub::Item;
-use crate::look::{self, CardDraw};
+use crate::look::{self, CardDraw, alpha};
 use crate::motion::{FADE, Key as Moves, LAYER};
+use crate::text::MEDIUM;
 use crate::theme;
 
 /// What a key did in the grid.
@@ -42,8 +44,11 @@ pub struct CardGrid {
     /// Focus: a position in `order`.
     pub index: usize,
     pub scroll: Tween,
-    /// 16:9 cards (the history's series, with the episode's frame).
-    pub landscape: bool,
+    /// The history: smaller cards, the days they were watched on above
+    /// them.
+    pub by_day: bool,
+    /// The day of each title (from 1970; 0 unknown) by item index.
+    days: Vec<i64>,
     pub loading: bool,
     pub loading_more: bool,
     pub has_more: bool,
@@ -76,6 +81,14 @@ pub struct CardGrid {
 /// Seconds the cards may be on their way to their new places.
 const ON_THE_WAY: f64 = 1.2;
 
+/// The names of the days: how high a line of them is, with the room below
+/// it, and the room above it.
+const DAYS_H: f32 = 54.0;
+const DAYS_GAP: f32 = 8.0;
+/// Between two cards of such a grid, and how wide its cards are about.
+const DAY_CARD_GAP: f32 = 28.0;
+const DAY_CARD_STEP: f32 = 245.0;
+
 impl Default for CardGrid {
     fn default() -> Self {
         CardGrid {
@@ -85,7 +98,8 @@ impl Default for CardGrid {
             order: Vec::new(),
             index: 0,
             scroll: Tween::new(0.0),
-            landscape: false,
+            by_day: false,
+            days: Vec::new(),
             loading: true,
             loading_more: false,
             has_more: false,
@@ -104,15 +118,18 @@ impl Default for CardGrid {
     }
 }
 
-/// Columns and card of a grid as wide as the content area.
-pub fn layout(view_w: f32, landscape: bool) -> (usize, CardStyle) {
-    if !landscape {
+/// Columns and card of a grid as wide as the content area. By days the
+/// cards are those of a row of the home screen, so that two rows of them are
+/// on the screen.
+pub fn layout(view_w: f32, by_day: bool) -> (usize, CardStyle) {
+    if !by_day {
         let (columns, width) = crate::browse::grid_layout(view_w);
         return (columns, crate::browse::grid_card(width));
     }
-    let room = view_w - theme::LEFT - theme::RIGHT + GRID_GAP;
-    let columns = ((room / 432.0).round() as usize).max(1);
-    (columns, CardStyle::wide((room / columns as f32).floor() - GRID_GAP))
+    let room = view_w - theme::LEFT - theme::RIGHT + DAY_CARD_GAP;
+    let columns = ((room / DAY_CARD_STEP).round() as usize).max(1);
+    let poster_w = (room / columns as f32).floor() - DAY_CARD_GAP;
+    (columns, CardStyle { poster_w, poster_h: (poster_w * 1.5).round(), ..browse::ROW_CARD })
 }
 
 impl CardGrid {
@@ -121,8 +138,33 @@ impl CardGrid {
         CardGrid { loading: false, ..CardGrid::default() }
     }
 
-    pub fn landscape() -> CardGrid {
-        CardGrid { landscape: true, ..CardGrid::default() }
+    /// The history's; `name` as in [`CardGrid::name`].
+    pub fn by_day(name: u64) -> CardGrid {
+        CardGrid { by_day: true, name, ..CardGrid::default() }
+    }
+
+    /// One more title at its end, watched on `day`.
+    pub fn push(&mut self, item: Item, badge: Option<String>, day: i64) {
+        self.order.push(self.items.len());
+        self.items.push(item);
+        self.badges.push(badge);
+        self.days.push(day);
+    }
+
+    /// The day of the title at a place.
+    fn day_at(&self, pos: usize) -> i64 {
+        self.order.get(pos).and_then(|&i| self.days.get(i)).copied().unwrap_or(0)
+    }
+
+    /// The last day that is known.
+    pub fn last_day(&self) -> i64 {
+        self.days.iter().rev().copied().find(|d| *d > 0).unwrap_or(0)
+    }
+
+    /// How many days have their names above the cards.
+    #[cfg_attr(not(any(test, feature = "test-channel")), allow(dead_code))]
+    pub fn days_shown(&self) -> usize {
+        self.days.iter().filter(|d| **d > 0).collect::<std::collections::HashSet<_>>().len()
     }
 
     /// New contents: the order is the server's, the focus clamped.
@@ -163,14 +205,10 @@ impl CardGrid {
         self.scroll.value(now) < 4.0 && !items.is_empty() && items.iter().map(|i| i.id).eq(first.take(items.len()))
     }
 
-    /// Its first `n` titles, as they stand.
-    pub fn first(&self, n: usize) -> Vec<Item> {
-        self.order.iter().take(n).filter_map(|&i| self.items.get(i)).cloned().collect()
-    }
-
     pub fn clear(&mut self) {
         self.items.clear();
         self.badges.clear();
+        self.days.clear();
         self.order.clear();
         self.index = 0;
         self.scroll.snap(0.0);
@@ -188,6 +226,9 @@ impl CardGrid {
         self.gone = self.drawn.borrow().get(&id).map(|&place| (item, place));
         if at < self.badges.len() {
             self.badges.remove(at);
+        }
+        if at < self.days.len() {
+            self.days.remove(at);
         }
         self.order.retain(|&i| i != at);
         for i in &mut self.order {
@@ -295,12 +336,22 @@ impl CardGrid {
         self.order.len().div_ceil(columns.max(1))
     }
 
+    /// Between a row of cards and what follows it.
+    fn row_gap(&self) -> f32 {
+        if self.by_day { DAYS_GAP } else { GRID_ROW_GAP }
+    }
+
+    /// What stands above the cards of a row: the names of their days.
+    fn head(&self) -> f32 {
+        if self.by_day { DAYS_H } else { 0.0 }
+    }
+
     fn pitch(&self, view_w: f32) -> f32 {
-        layout(view_w, self.landscape).1.height() + GRID_ROW_GAP
+        self.head() + layout(view_w, self.by_day).1.height() + self.row_gap()
     }
 
     /// Top of row `row` from the grid's top, unscrolled.
-    pub fn row_top(&self, row: usize, view_w: f32) -> f32 {
+    fn row_top(&self, row: usize, view_w: f32) -> f32 {
         row as f32 * self.pitch(view_w)
     }
 
@@ -308,25 +359,31 @@ impl CardGrid {
     /// row stands at its top; the last ones, once all are there, at its
     /// bottom.
     fn scroll_for(&self, row: usize, view_w: f32, view_h: f32) -> f32 {
-        let rows = self.rows(layout(view_w, self.landscape).0);
+        let rows = self.rows(layout(view_w, self.by_day).0);
         let more = if self.has_more { self.pitch(view_w) } else { 0.0 };
-        let whole = self.row_top(rows, view_w) - GRID_ROW_GAP + GRID_END + more;
+        let whole = self.row_top(rows, view_w) - self.row_gap() + GRID_END + more;
         browse::scroll_for(self.row_top(row, view_w), whole, view_h)
     }
 
     /// Scrolls to the focused card.
     pub fn follow(&mut self, view_w: f32, view_h: f32, now: f64) {
-        let (columns, _) = layout(view_w, self.landscape);
+        let (columns, _) = layout(view_w, self.by_day);
         let to = self.scroll_for(self.index / columns.max(1), view_w, view_h);
         self.scroll.scroll_to(to, now, view_h);
     }
 
     /// Wheel notches: about a third of a card per notch.
     pub fn wheel(&mut self, notches: i32, view_w: f32, view_h: f32, now: f64) {
-        let (columns, style) = layout(view_w, self.landscape);
+        let (columns, style) = layout(view_w, self.by_day);
         let max = self.scroll_for(self.rows(columns).saturating_sub(1), view_w, view_h);
         let to = (self.scroll.target() - notches as f32 * style.height() / 3.0).clamp(0.0, max);
         self.scroll.wheel_to(to, now);
+    }
+
+    /// Fewer than two rows are left below what the wheel has come to.
+    pub fn near_end(&self, view_w: f32, view_h: f32) -> bool {
+        let rows = self.rows(layout(view_w, self.by_day).0);
+        self.scroll.target() + view_h > self.row_top(rows.saturating_sub(2), view_w)
     }
 
     /// Whether more should be asked for: the focus within two rows of the
@@ -336,29 +393,49 @@ impl CardGrid {
         self.has_more && !self.loading_more && self.index / columns + 2 >= self.rows(columns).saturating_sub(1)
     }
 
+    /// The names of the days above the cards, once in every row, with a line
+    /// to the last card of the day in it. The day of the title in focus is
+    /// brighter.
+    fn draw_days(&self, p: &mut Painter, view_w: f32, top: f32, bottom: f32, scroll: f32, has_focus: bool) {
+        let (columns, style) = layout(view_w, true);
+        let step = style.poster_w + DAY_CARD_GAP;
+        let (count, today) = (self.order.len(), crate::kinopub::local_day(crate::probe::unix_now() as i64));
+        let mine = if has_focus { self.day_at(self.index) } else { 0 };
+        for row in 0..count.div_ceil(columns) {
+            let y = top + self.row_top(row, view_w) - scroll;
+            if y + DAYS_H < top - browse::EDGE.0 || y > bottom {
+                continue;
+            }
+            let end = ((row + 1) * columns).min(count);
+            let mut from = row * columns;
+            while from < end {
+                let day = self.day_at(from);
+                let to = (from + 1..end).find(|&pos| self.day_at(pos) != day).unwrap_or(end);
+                let (at, last) = (from % columns, to - 1 - row * columns);
+                from = to;
+                if day == 0 {
+                    continue;
+                }
+                let key = |n: u64| Moves("day", day as u64, (self.name << 2 | n) << 32 | row as u64);
+                let x = p.motion.to(key(0), theme::LEFT + at as f32 * step, LAYER);
+                let right = p.motion.to(key(1), theme::LEFT + last as f32 * step + style.poster_w, LAYER);
+                let lit = p.motion.to(key(2), if day == mine { 1.0 } else { 0.0 }, FADE).clamp(0.0, 1.0);
+                let name = crate::i18n::day(day, today, p.lang);
+                let w = p.text_box(MEDIUM, 26.0, 34.0, x, y, &name, alpha(WHITE, 0.62 + 0.38 * lit), right - x + 8.0);
+                p.rect(x + w + 16.0, y + 18.0, right - x - w - 16.0, 2.0, alpha(WHITE, 0.14 + 0.10 * lit));
+            }
+        }
+    }
+
     /// Draws the cards between `top` and `bottom` (base units), the first
     /// row at `top` minus `scroll`; `has_focus` when the grid holds the
-    /// page's focus. `max_rows` shows only the first rows (the history's
-    /// previews). Rows that leave at the top dissolve under the header.
+    /// page's focus. Rows that leave at the top dissolve under the header.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(
-        &self,
-        p: &mut Painter,
-        view_w: f32,
-        top: f32,
-        bottom: f32,
-        scroll: f32,
-        has_focus: bool,
-        max_rows: Option<usize>,
-        now: f64,
-    ) {
-        let (columns, style) = layout(view_w, self.landscape);
-        let (pitch_x, pitch_y) = (style.poster_w + GRID_GAP, self.pitch(view_w));
-        let count = match (self.loading && self.order.is_empty(), max_rows) {
-            (true, _) => columns * 2,
-            (false, Some(rows)) => self.order.len().min(rows * columns),
-            (false, None) => self.order.len(),
-        };
+    pub fn draw(&self, p: &mut Painter, view_w: f32, top: f32, bottom: f32, scroll: f32, has_focus: bool, now: f64) {
+        let (columns, style) = layout(view_w, self.by_day);
+        let gap = if self.by_day { DAY_CARD_GAP } else { GRID_GAP };
+        let (pitch_x, pitch_y) = (style.poster_w + gap, self.pitch(view_w));
+        let count = if self.loading && self.order.is_empty() { columns * 2 } else { self.order.len() };
         // Empty places after the last card while the next page loads.
         let shown = count + if self.loading_more { columns - count % columns } else { 0 };
         let mut hits = self.hits.borrow_mut();
@@ -407,7 +484,8 @@ impl CardGrid {
         let focus_row = self.index / columns;
         for pos in 0..shown {
             let row = pos / columns;
-            let (x, y) = (theme::LEFT + (pos % columns) as f32 * pitch_x, top + row as f32 * pitch_y - scroll);
+            let y = top + row as f32 * pitch_y + self.head() - scroll;
+            let x = theme::LEFT + (pos % columns) as f32 * pitch_x;
             let item = self.order.get(pos).filter(|_| pos < count).and_then(|&i| self.items.get(i));
             let priority = (row as i32 - focus_row as i32).abs() * 20 + (pos as i32 - self.index as i32).abs();
             let in_sight = |y: f32| y + style.height() >= top - browse::EDGE.0 && y <= bottom;
@@ -419,9 +497,6 @@ impl CardGrid {
                 if let Some(item) = item {
                     p.prefetch(item, &style, 10_000 + priority);
                 }
-                continue;
-            }
-            if !p.live && unfold.is_some_and(|u| matches!(u.seen, Seen::Cards(n, _) if pos < n)) {
                 continue;
             }
             let focused = has_focus && pos == self.index && item.is_some();
@@ -464,6 +539,9 @@ impl CardGrid {
         drop(hits);
         self.moved.borrow_mut().clear();
         p.under(top);
+        if self.by_day {
+            self.draw_days(p, view_w, top, bottom, scroll, has_focus);
+        }
         look::draw_cards(p, &cards);
         // Each poster lies on the one to its right, as in the tile.
         if let Some((tile, v)) = tile {

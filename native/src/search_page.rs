@@ -698,7 +698,7 @@ impl SearchPage {
                 p.text_box(MEDIUM, 32.0, 40.0, theme::LEFT, found_y, &text, c, 900.0);
             }
             let focus = has_focus && self.area == Area::Results;
-            self.grid.draw(p, view.0, top, view.1, self.grid.scroll.value(now).round(), focus, None, now);
+            self.grid.draw(p, view.0, top, view.1, self.grid.scroll.value(now).round(), focus, now);
         }
         self.draw_list(p, view);
     }
