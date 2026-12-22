@@ -137,6 +137,9 @@ pub struct SearchPage {
     touched: f64,
     /// Opened for an actor or director from a card: Back returns there.
     pub over_card: bool,
+    /// The field is that person's, set by the card and not by the user: other
+    /// words are looked for everywhere again.
+    for_person: bool,
     /// The words are being spoken; why nothing came of it, and when.
     pub hearing: Option<Hearing>,
     unheard: Option<(&'static str, f64)>,
@@ -180,6 +183,7 @@ impl Default for SearchPage {
             seq: 0,
             touched: 0.0,
             over_card: false,
+            for_person: false,
             hearing: None,
             unheard: None,
             spoken: false,
@@ -201,7 +205,7 @@ impl Default for SearchPage {
 impl SearchPage {
     /// A search for a person from a card (pushPersonSearch).
     pub fn person(name: &str, field: &'static str, lang: Lang) -> SearchPage {
-        let mut s = SearchPage { lang, over_card: true, ..SearchPage::default() };
+        let mut s = SearchPage { lang, over_card: true, for_person: true, ..SearchPage::default() };
         s.keyboard = Keyboard::new(lang, name, PER_PAGE_LIMIT);
         s.query = name.to_owned();
         s.field = Some(field);
@@ -273,6 +277,13 @@ impl SearchPage {
         self.seq = 0;
     }
 
+    /// The words are gone, or others have come.
+    fn other_words(&mut self) {
+        if std::mem::take(&mut self.for_person) {
+            self.field = None;
+        }
+    }
+
     /// The red key: the words go, wherever the focus is beside them; from
     /// the results that is a new search.
     fn clear(&mut self, now: f64) {
@@ -284,6 +295,7 @@ impl SearchPage {
         if self.keyboard.press(Button::Red) == KeyOut::Typed {
             self.spoken = false;
             self.query.clear();
+            self.other_words();
             self.changed(now, true);
             if self.area == Area::Retry {
                 self.area = Area::Query;
@@ -369,6 +381,7 @@ impl SearchPage {
     fn repeat(&mut self, words: String, now: f64) {
         self.keyboard.text = words.clone();
         self.query = words.clone();
+        self.other_words();
         self.recent.borrow_mut().add(&words);
         self.grid.set(Vec::new(), Vec::new());
         self.changed(now, false);
@@ -427,6 +440,7 @@ impl SearchPage {
                         self.kind = self.type_options().get(focus).and_then(|o| o.0.clone());
                     } else {
                         self.field = FIELDS[focus.min(FIELDS.len() - 1)].0;
+                        self.for_person = false;
                     }
                     self.dropdown = None;
                     self.changed(now, false);
@@ -447,6 +461,9 @@ impl SearchPage {
                     KeyOut::Typed => {
                         self.spoken = false;
                         self.query = self.keyboard.text.clone();
+                        if self.query.is_empty() {
+                            self.other_words();
+                        }
                         self.changed(now, true);
                     }
                     KeyOut::Done | KeyOut::Down => {
@@ -905,6 +922,7 @@ impl Listener for SearchPage {
                 self.hearing = None;
                 self.keyboard.text = words.chars().take(PER_PAGE_LIMIT).collect();
                 self.query = self.keyboard.text.clone();
+                self.other_words();
                 self.grid.set(Vec::new(), Vec::new());
                 self.spoken = true;
                 self.changed(now, false);
@@ -1071,5 +1089,47 @@ mod tests {
         s.tick(0.0);
         assert!(s.wanted.iter().any(|(c, _)| matches!(c, Call::Search { field: Some("director"), .. })));
         assert_eq!(s.press(Button::Back, view, 0.0), PageOut::Back);
+    }
+
+    #[test]
+    fn a_new_search_after_a_person_s_looks_everywhere() {
+        let view = (1920.0, 1080.0);
+        let person = || {
+            let mut s = SearchPage::person("Анна", "actor", Lang::Ru);
+            // The menu's «Search»: the same results, but no way back to the card.
+            s.over_card = false;
+            s
+        };
+        // «New search», then a film's name.
+        let mut s = person();
+        s.press(Button::Red, view, 1.0);
+        assert_eq!((s.query.as_str(), s.field), ("", None));
+        s.press(Button::Ok, view, 1.1);
+        s.press(Button::Ok, view, 1.2);
+        s.tick(9.0);
+        assert!(matches!(s.wanted.pop(), Some((Call::Search { field: None, .. }, _))));
+        // Spoken words.
+        let mut s = person();
+        s.hearing = Some(Hearing::default());
+        s.heard(Heard::Said("ночной прилив".into()), 1.0);
+        assert_eq!(s.field, None);
+        // A recent search.
+        let mut s = person();
+        s.repeat("дом".into(), 1.0);
+        assert_eq!(s.field, None);
+        // The name taken back letter by letter: only when none is left.
+        let mut s = person();
+        s.enter_query();
+        s.query = "а".into();
+        s.keyboard.text = "а".into();
+        s.press(Button::Ok, view, 1.0);
+        assert_eq!(s.field, Some("actor"), "still about somebody");
+        // Chosen by hand it stays.
+        let mut s = person();
+        s.area = Area::Field;
+        s.press(Button::Ok, view, 1.0);
+        s.press(Button::Ok, view, 1.1);
+        s.press(Button::Red, view, 1.2);
+        assert_eq!(s.field, Some("actor"));
     }
 }
