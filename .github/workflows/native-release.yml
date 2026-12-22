@@ -145,6 +145,12 @@ jobs:
       - name: Test the app with the control channel (test builds)
         run: cargo test --locked --features test-channel
 
+      # As the app does it on the TV: "Report CHECK", environment "test".
+      - name: Send a report to Sentry
+        env:
+          KPUPPY_SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+        run: cargo test --locked --features test-channel -- --ignored the_real_project_takes_a_report
+
       - name: Build the IPK
         env:
           KPUPPY_TMDB_KEY: ${{ secrets.TMDB_KEY }}

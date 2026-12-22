@@ -105,4 +105,4 @@ reportGoing	The report is on its way	Отчёт отправляется	Зві�
 reportSent	The report has been sent	Отчёт отправлен	Звіт надіслано	Der Bericht wurde gesendet
 reportTell	Tell the developer this number and what went wrong.	Сообщите разработчику этот номер и что случилось.	Повідомте розробнику цей номер і що сталося.	Dem Entwickler diese Nummer nennen und was passiert ist.
 reportFailed	The report was not sent	Отчёт не отправился	Звіт не надіслано	Der Bericht wurde nicht gesendet
-reportAgain	There is no connection. Press OK to try again.	Нет связи. Нажмите OK, чтобы попробовать ещё раз.	Немає зв’язку. Натисніть OK, щоб спробувати ще раз.	Keine Verbindung. Mit OK noch einmal versuchen.
+reportAgain	Check the connection to the internet and press OK to try again.	Проверьте интернет и нажмите OK, чтобы попробовать ещё раз.	Перевірте інтернет і натисніть OK, щоб спробувати ще раз.	Internetverbindung prüfen und mit OK noch einmal versuchen.

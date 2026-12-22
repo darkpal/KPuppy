@@ -532,6 +532,29 @@ mod tests {
         dir
     }
 
+    /// With the project's address in `KPUPPY_SENTRY_DSN`: a release goes out
+    /// only if a report gets through (native-release.yml).
+    #[test]
+    #[ignore = "sends a report to the real Sentry"]
+    fn the_real_project_takes_a_report() {
+        let dsn = std::env::var("KPUPPY_SENTRY_DSN").expect("KPUPPY_SENTRY_DSN");
+        let version = env!("CARGO_PKG_VERSION");
+        let about = About { version: version.into(), test: true, ..about() };
+        let mut t = Telling::new(Teller::new(&dsn, about, true, None), None);
+        let run = Run { began: crate::probe::unix_now() as f64 - 62.0, ..run() };
+        let contents = format!("## Summary\nSent while {version} was built, to see that reports arrive.");
+        assert_eq!(t.report("CHECK", &Event::report("CHECK", contents, version, run)), Sending::Going);
+        std::thread::sleep(Duration::from_millis(500));
+        for _ in 0..20 {
+            if let Some((_, how)) = t.update(1.0).pop() {
+                assert_eq!(how, Sending::Sent, "{:?}", t.log);
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        panic!("no answer");
+    }
+
     /// What came back, once it is there.
     fn wait(t: &mut Telling, now: f64) -> Vec<(String, Sending)> {
         for _ in 0..200 {
