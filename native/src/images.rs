@@ -155,6 +155,8 @@ pub struct Timing {
     /// scaling).
     pub source: (u32, u32),
     pub decoded: (u32, u32),
+    /// Looking for the face in a photo of a person; 0 for other pictures.
+    pub face_ms: f32,
 }
 
 struct Decoded {
@@ -204,6 +206,8 @@ pub struct ImageStats {
     /// The same of wide frames; and how long one was waited for from the
     /// moment the focus asked for it.
     pub frame_ms: Average,
+    /// Looking for faces, a photo each.
+    pub face_ms: Average,
     pub frame_wait_ms: Average,
     pub upload_ms: Average,
     /// Waiting in the queue, being decoded, decoded and waiting for upload.
@@ -404,6 +408,9 @@ impl Images {
                     self.stats.decode_ms.add(took);
                     if d.key.width > d.key.height && d.timing.source.0 >= 1000 {
                         self.stats.frame_ms.add(took);
+                    }
+                    if d.timing.face_ms > 0.0 {
+                        self.stats.face_ms.add(d.timing.face_ms);
                     }
                     self.stats.last_timing = d.timing;
                     self.pending.push(d);
@@ -780,6 +787,7 @@ fn decode_face(data: &[u8], side: u32, timing: &mut Timing) -> Result<Vec<u8>, S
     let (rgb, w, h) = decode_rgb(data, 2 * side, 2 * side, timing)?;
     let t1 = Instant::now();
     let (x, y, part) = crate::faces::square(&rgb, w, h);
+    timing.face_ms = ms(t1, Instant::now());
     let rgba = resize(&rgb, w, h, (x, y, part, part), side as usize, side as usize);
     timing.decode_ms = ms(t0, t1);
     timing.scale_ms = ms(t1, Instant::now());
