@@ -18,6 +18,9 @@ use crate::pages::{
     PageOut, UNDER_TITLE, empty_note, heading, hint_line, inside, layer, outside, retry_note, sort_hints, spinner,
 };
 
+/// How long the focus rests on a tile before its titles are asked for.
+const REST: f64 = 0.6;
+
 /// What to do with the whole list once every page has come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Then {
@@ -44,6 +47,12 @@ pub struct CollectionsPage {
     pub wanted: Vec<(Call, Ticket)>,
     requested: bool,
     top: Cell<f32>,
+    /// The tile in focus as drawn last, and when.
+    seen: Cell<Option<(u64, f64)>>,
+    /// The tile the focus rests on, and since when.
+    rest: (u64, f64),
+    /// The one whose titles were asked for ahead.
+    ahead: u64,
     /// A seed for the shuffle, from the clock.
     seed: u64,
 }
@@ -111,9 +120,17 @@ impl CollectionsPage {
         }
     }
 
-    /// The posters of the tiles in sight.
+    /// The posters of the tiles in sight, and the titles of the one the
+    /// focus rests on: a large collection takes KinoPub seconds.
     pub fn want_covers(&mut self) {
         for id in self.covers.ask() {
+            self.wanted.push((Call::CollectionItems(id), Ticket::CollectionItems { id }));
+        }
+        let Some((id, now)) = self.seen.take() else { return };
+        if self.rest.0 != id {
+            self.rest = (id, now);
+        } else if self.ahead != id && now - self.rest.1 >= REST && self.covers.idle() {
+            self.ahead = id;
             self.wanted.push((Call::CollectionItems(id), Ticket::CollectionItems { id }));
         }
     }
@@ -341,6 +358,7 @@ impl CollectionsPage {
             .map(|c| Tile { id: c.id, title: &c.title, count: (c.count > 0).then_some(c.count), plus: false })
             .collect();
         self.covers.draw(p, view, top, &tiles, has_focus, away);
+        self.seen.set(self.items.get(self.covers.index).filter(|_| has_focus).map(|c| (c.id, p.now)));
     }
 
     #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]

@@ -406,6 +406,9 @@ fn images_lines(images: &images::Images) -> Vec<String> {
 #[derive(Clone, Copy, Default)]
 struct FrameParts {
     events: f32,
+    /// Of `events`: answers from the network, and the journal's own writing.
+    answers: f32,
+    writing: f32,
     draw: f32,
     build: f32,
     text: f32,
@@ -840,6 +843,7 @@ fn main() {
         let now = film.as_mut().map_or(now, film::Film::next_frame);
         let (journal_before, layouts_before, glyphs_before) = (app.journal.total, text.layouts_built, text.rasterized);
         let text_time_before = text.text_time;
+        let (answers_before, writing_before) = (app.answers_time, app.journal.writing);
         let mut events = 0u32;
         while let Some(event) = sdl.poll_event() {
             if let Some(layout) = sdl.take_key_layout_switch() {
@@ -1094,6 +1098,8 @@ fn main() {
         let part = |a: Instant, b: Instant| b.duration_since(a).as_secs_f32() * 1000.0;
         let parts = FrameParts {
             events: part(last_frame_end, t_input),
+            answers: (app.answers_time - answers_before).as_secs_f32() * 1000.0,
+            writing: (app.journal.writing - writing_before).as_secs_f32() * 1000.0,
             draw: part(t_input, t_draw),
             build: part(t_begun, t_built),
             text: (text.text_time - text_time_before).as_secs_f32() * 1000.0,
@@ -1120,8 +1126,10 @@ fn main() {
                 // A frame handed over late shows as a long wait in the
                 // frame after it, so the previous frame's work is given too.
                 slow_detail = format!(
-                    "events {:.0} · draw {:.0} (setup {:.0}, build {:.0} with text {:.1}, flush {:.0}, posters {:.0}) · swap {:.0} · wait {:.0} ms; {screen}; {events} events, {} journal lines, {} layouts, {} glyphs, {} uploads, {} draw calls, {} quads{}; the frame before: {}",
+                    "events {:.0} (answers {:.1}, journal {:.1}) · draw {:.0} (setup {:.0}, build {:.0} with text {:.1}, flush {:.0}, posters {:.0}) · swap {:.0} · wait {:.0} ms; {screen}; {events} events, {} journal lines, {} layouts, {} glyphs, {} uploads, {} draw calls, {} quads{}; the frame before: {}",
                     parts.events,
+                    parts.answers,
+                    parts.writing,
                     parts.draw,
                     part(t_begin, t_begun),
                     parts.build,

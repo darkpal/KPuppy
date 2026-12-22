@@ -311,6 +311,25 @@ impl Grid {
 
 // ---------- The feed ----------
 
+/// The home screen as it is saved for the next start.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct SavedHome {
+    version: u32,
+    rows: Vec<SavedRow>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedRow {
+    row: String,
+    items: Vec<Item>,
+}
+
+impl SavedHome {
+    pub fn json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
 #[derive(Debug)]
 pub struct Feed {
     pub rows: Vec<Row>,
@@ -348,34 +367,28 @@ impl Feed {
         }
     }
 
-    /// The home rows as saved in the app's data folder: the first page of
-    /// each row with cards.
-    pub fn save_home(&self) -> String {
-        let rows: Vec<serde_json::Value> = self
-            .rows
-            .iter()
-            .filter(|r| !r.items.is_empty())
-            .map(|r| {
-                let items = &r.items[..r.items.len().min(HOME_PER_PAGE as usize)];
-                serde_json::json!({ "row": r.title_key, "items": items })
-            })
-            .collect();
-        serde_json::json!({ "version": SAVED_VERSION, "rows": rows }).to_string()
+    /// The home rows to save in the app's data folder: the first page of
+    /// each row with cards. A copy, so that a thread can write it down: that
+    /// takes longer than a frame has.
+    pub fn save_home(&self) -> SavedHome {
+        let first_page = |r: &Row| r.items[..r.items.len().min(HOME_PER_PAGE as usize)].to_vec();
+        let rows = self.rows.iter().filter(|r| !r.items.is_empty());
+        SavedHome {
+            version: SAVED_VERSION,
+            rows: rows.map(|r| SavedRow { row: r.title_key.to_owned(), items: first_page(r) }).collect(),
+        }
     }
 
     /// Shows a saved home screen until fresh answers replace it; rows that
     /// were empty then stay loading. Returns the rows filled.
     pub fn load_home(&mut self, saved: &str) -> usize {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(saved) else { return 0 };
-        if v["version"].as_u64() != Some(SAVED_VERSION as u64) {
+        let Ok(saved) = serde_json::from_str::<SavedHome>(saved) else { return 0 };
+        if saved.version != SAVED_VERSION {
             return 0;
         }
         let mut filled = 0;
-        for saved in v["rows"].as_array().map(Vec::as_slice).unwrap_or_default() {
-            let Some(row) = self.rows.iter_mut().find(|r| saved["row"].as_str() == Some(r.title_key)) else {
-                continue;
-            };
-            let Ok(items) = serde_json::from_value::<Vec<Item>>(saved["items"].clone()) else { continue };
+        for SavedRow { row, items } in saved.rows {
+            let Some(row) = self.rows.iter_mut().find(|r| r.title_key == row) else { continue };
             if !items.is_empty() && row.items.is_empty() {
                 for item in &items {
                     self.told.entry(item.id).or_insert_with(|| item.meta());
@@ -483,11 +496,8 @@ impl Feed {
             Ticket::Meta { id } => {
                 if let Ok(Data::Details(details)) = answer.as_deref() {
                     let meta = details.meta();
-                    self.home_changed = true;
-                    for row in &mut self.rows {
-                        for item in row.items.iter_mut().filter(|i| i.id == *id) {
-                            item.fill_meta(&meta);
-                        }
+                    for item in self.rows.iter_mut().flat_map(|r| &mut r.items).filter(|i| i.id == *id) {
+                        self.home_changed |= item.fill_meta(&meta);
                     }
                     self.told.insert(*id, meta);
                     self.missed.remove(id);
@@ -764,7 +774,7 @@ mod tests {
         let bare = |id| Item { id, title: format!("T{id}"), ..Item::default() };
         let mut last = Feed::new(1_766_300_000, true);
         last.answer(&Ticket::Row { row: 0, page: 0 }, &Ok(Arc::new(Data::Items(vec![bare(5), item(6)]))));
-        let saved = last.save_home();
+        let saved = last.save_home().json();
 
         let mut feed = Feed::new(1_766_400_000, true);
         feed.load_home(&saved);
@@ -856,7 +866,7 @@ mod tests {
         feed.answer(&Ticket::Row { row: 1, page: 0 }, &page(0..20, 0, 3));
         feed.answer(&Ticket::Row { row: 0, page: 0 }, &Ok(Arc::new(Data::Items(vec![item(7)]))));
         assert!(feed.home_changed);
-        let saved = feed.save_home();
+        let saved = feed.save_home().json();
         let mut next = Feed::new(1_766_400_000, true);
         assert_eq!(next.load_home(&saved), 2);
         assert!(next.rows[1].stale && !next.rows[1].loading && next.rows[1].items.len() == 20);

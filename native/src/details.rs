@@ -492,10 +492,56 @@ pub fn parse_folders(body: &[u8]) -> Result<Vec<Folder>, String> {
     Ok(list(&v[key], |f, _| folder(f)))
 }
 
-/// Titles of /v1/items/similar.
+/// The titles of a list: /v1/items/similar, a search, a collection. They
+/// are read one after another: a collection can be 3 MB, and the tree of
+/// all of it would take many times that.
 pub fn parse_items(body: &[u8]) -> Result<Vec<Item>, String> {
-    let v = parse(body)?;
-    Ok(list(&v["items"], |i, _| Item::from_json(i)))
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        #[serde(default)]
+        items: Titles,
+    }
+    serde_json::from_slice::<Answer>(body).map(|a| a.items.0).map_err(|e| format!("JSON: {e}"))
+}
+
+#[derive(Default)]
+struct Titles(Vec<Item>);
+
+impl<'de> serde::Deserialize<'de> for Titles {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Titles, D::Error> {
+        struct Each;
+        impl<'de> serde::de::Visitor<'de> for Each {
+            type Value = Titles;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a list of titles")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Titles, A::Error> {
+                let mut titles = Vec::new();
+                while let Some(v) = seq.next_element::<Value>()? {
+                    titles.push(Item::from_json(&v));
+                }
+                Ok(Titles(titles))
+            }
+            // Anything but a list is an empty one.
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Titles, A::Error> {
+                while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+                Ok(Titles::default())
+            }
+            fn visit_unit<E>(self) -> Result<Titles, E> {
+                Ok(Titles::default())
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Titles, E> {
+                Ok(Titles::default())
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Titles, E> {
+                Ok(Titles::default())
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Titles, E> {
+                Ok(Titles::default())
+            }
+        }
+        d.deserialize_any(Each)
+    }
 }
 
 // ---------- Requests ----------

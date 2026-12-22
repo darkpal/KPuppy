@@ -208,6 +208,9 @@ pub enum Call {
     Tv,
 }
 
+/// What the cache keys of collections' titles begin with.
+const COLLECTION: &str = "collection:";
+
 /// The cache key of a title's details (the web app's `item:nolinks:<id>`).
 pub fn details_key(id: u64) -> String {
     format!("item:nolinks:{id}")
@@ -237,7 +240,7 @@ impl Call {
             Call::History { page } => Some(format!("history:{page}")),
             Call::BookmarkItems { folder, page } => Some(format!("bookmarks:{folder}:{page}")),
             Call::Collections { page } => Some(format!("collections:{page}")),
-            Call::CollectionItems(id) => Some(format!("collection:{id}")),
+            Call::CollectionItems(id) => Some(format!("{COLLECTION}{id}")),
             Call::Types => Some("types".into()),
             Call::Search { q, field, kind } => {
                 Some(format!("search:{q}:{}:{}", field.unwrap_or(""), kind.as_deref().unwrap_or("")))
@@ -318,6 +321,9 @@ impl std::fmt::Display for Failure {
 pub type Answer = Result<Arc<Data>, Failure>;
 
 const TTL: Duration = Duration::from_secs(5 * 60);
+/// Titles of collections kept at a time: one can have 800 of them, and the
+/// pages leaf through dozens.
+const COLLECTION_TITLES: usize = 2000;
 
 struct Job {
     id: u64,
@@ -434,7 +440,11 @@ impl Api {
                 if self.inflight.get(&key) == Some(&done.id) {
                     self.inflight.remove(&key);
                     if let Ok(data) = &done.answer {
+                        let collection = key.starts_with(COLLECTION);
                         self.cache.insert(key, (Instant::now(), Arc::clone(data)));
+                        if collection {
+                            self.trim_collections();
+                        }
                     }
                 }
             }
@@ -443,6 +453,20 @@ impl Api {
             }
         }
         out
+    }
+
+    /// Lets the collections read longest ago go, but never the latest.
+    fn trim_collections(&mut self) {
+        let size = |data: &Data| if let Data::Items(items) = data { items.len() } else { 0 };
+        loop {
+            let kept = || self.cache.iter().filter(|(k, _)| k.starts_with(COLLECTION));
+            if kept().count() < 2 || kept().map(|(_, (_, data))| size(data)).sum::<usize>() <= COLLECTION_TITLES {
+                return;
+            }
+            let oldest = kept().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone());
+            let Some(oldest) = oldest else { return };
+            self.cache.remove(&oldest);
+        }
     }
 
     /// Drops cached answers whose key contains `pattern` (all with ""), and
@@ -521,6 +545,8 @@ fn worker(
     session: &Session,
     base: &str,
 ) {
+    // Reading a long answer must not take time from the drawing.
+    crate::images::lower_thread_priority();
     loop {
         let job = {
             let (lock, wake) = queue;

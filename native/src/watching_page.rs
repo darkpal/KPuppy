@@ -160,8 +160,8 @@ mod tests {
         page.opened(0.0);
         page.answer(&Ticket::WatchingPage, &list, 0.1);
         assert_eq!(page.wanted.len(), 3, "the list and the details of both");
-        let mut details = crate::details::Details::default();
-        details.item = Item { imdb: 7.1, year: 2024, quality: 1080, ..Item::default() };
+        let item = Item { imdb: 7.1, year: 2024, quality: 1080, ..Item::default() };
+        let details = crate::details::Details { item, ..Default::default() };
         page.answer(&Ticket::PageMeta { id: 1 }, &Ok(Arc::new(Data::Details(Box::new(details)))), 0.2);
         page.answer(&Ticket::PageMeta { id: 2 }, &Err(Failure::Offline("timeout".into())), 0.3);
         page.wanted.clear();

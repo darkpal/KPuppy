@@ -1,6 +1,6 @@
 //! Drawing of the player over the video (src/player.rs): the title and the
-//! clock at the top, the bar, the time and the buttons at the bottom; the
-//! choices of a panel in one row in their place, so that the picture above
+//! clock at the top, the bar with the time under its knob and the buttons
+//! at the bottom; the choices of a panel in one row in their place, so that the picture above
 //! stays open; subtitles, the pause and what comes next. The window is
 //! see-through wherever the video should show.
 
@@ -19,10 +19,11 @@ use crate::theme;
 
 const WHITE: Color = theme::TEXT;
 const LEFT: f32 = theme::RIGHT;
-/// The bar and what stands under it.
-const BAR_Y: f32 = 893.0;
+/// The bar and what stands under it: the times, then the buttons.
+const BAR_Y: f32 = 860.0;
 const BAR_H: f32 = 10.0;
-const BUTTONS_Y: f32 = 936.0;
+const TIME_Y: f32 = 886.0;
+const BUTTONS_Y: f32 = 944.0;
 const PLAY_SIDE: f32 = 84.0;
 const TOOL_H: f32 = 72.0;
 /// A panel's row: its name at the left, then the choices.
@@ -134,7 +135,7 @@ pub fn draw(p: &mut Painter, pl: &Player, view: (f32, f32), ready: bool) {
         draw_top(p, pl, view, top);
     }
     let under = low.max(strip).max(rest).max(ask).clamp(0.0, 1.0);
-    let from = if panel && pl.panel == Panel::Episodes { 736.0 } else { 796.0 };
+    let from = if panel && pl.panel == Panel::Episodes { 736.0 } else { 770.0 };
     let from = p.motion.to(Key("player", 6, 0), from, LAYER);
     if under > 0.004 {
         look::shade(p, [0.0, from, view.0, view.1 - from], Color([0, 0, 0, 255]), &SHADE, under);
@@ -230,17 +231,10 @@ fn draw_bottom(p: &mut Painter, pl: &Player, view: (f32, f32), v: f32, quiet: f3
     let d = pl.duration;
     let at = pl.hold.map_or(t, |h| h.target);
     let live = pl.request.id == 0 && d <= 0.0;
+    // Nothing else while a seek is held.
     if !live {
         draw_bar(p, pl, view, t, at, a, down, quiet);
-    }
-    // Nothing else while a seek is held: from where it began and the length.
-    if quiet > 0.004 {
-        let c = a * quiet;
-        let from = even_digits(&clock(pl.hold.map_or(t, |h| h.from)));
-        p.text_box(BOLD, 30.0, 40.0, LEFT, BUTTONS_Y + down, &from, alpha(WHITE, c), 300.0);
-        let end = even_digits(&clock(d));
-        let w = p.measure(REGULAR, 30.0, &end);
-        p.text_box(REGULAR, 30.0, 40.0, view.0 - LEFT - w, BUTTONS_Y + down, &end, alpha(theme::TEXT_2, c), w + 4.0);
+        draw_times(p, pl, view, t, a, down);
     }
     if calm <= 0.004 {
         return;
@@ -290,20 +284,8 @@ fn draw_bottom(p: &mut Painter, pl: &Player, view: (f32, f32), v: f32, quiet: f3
         round(p, x, 64.0, Primary::Next);
         x += 64.0 + 24.0;
     }
-    x += 8.0;
-    // «46:10 of 1:15:00, ends at 22:47».
     if live {
-        p.text_box(MEDIUM, 30.0, 40.0, x, mid - 20.0, tr(lang, "menuLiveTV"), WHITE, 500.0);
-    } else {
-        let w = p.text_box(BOLD, 30.0, 40.0, x, mid - 20.0, &even_digits(&clock(t)), WHITE, 300.0);
-        let total = clock(d);
-        let rest = match crate::player::ends_at(p.unix, d - t) {
-            Some((h, m)) if d > 0.0 => {
-                tr_with(lang, "endsAtShort", &[("total", &total), ("time", &format_hm(h, m, lang))])
-            }
-            _ => total,
-        };
-        p.text_box(REGULAR, 30.0, 40.0, x + w + 10.0, mid - 20.0, &even_digits(&rest), theme::TEXT_2, 700.0);
+        p.text_box(MEDIUM, 30.0, 40.0, x + 8.0, mid - 20.0, tr(lang, "menuLiveTV"), WHITE, 500.0);
     }
     // The choices, each with its colour key.
     let tools = pl.tools();
@@ -430,6 +412,29 @@ fn draw_bar(p: &mut Painter, pl: &Player, view: (f32, f32), t: f64, at: f64, a: 
     }
 }
 
+/// The time under its place on the bar, going along with it, and at the
+/// right end what is left. While a seek is held it stays where the film is:
+/// the large time tells where the seek is.
+fn draw_times(p: &mut Painter, pl: &Player, view: (f32, f32), t: f64, a: f32, down: f32) {
+    let d = pl.duration;
+    if d <= 0.0 {
+        return;
+    }
+    let t = pl.hold.map_or(t, |h| h.from);
+    let (x, w, y) = (LEFT, view.0 - 2.0 * LEFT, TIME_Y + down);
+    let text = even_digits(&clock(t));
+    let tw = p.measure(MEDIUM, 28.0, &text);
+    let mid = p.motion.to(Key("player", 9, 0), x + w * (t / d).clamp(0.0, 1.0) as f32, SCROLL);
+    let at = (mid - tw / 2.0).clamp(x, x + w - tw);
+    look::text_over(p, MEDIUM, 28.0, 36.0, at, y, &text, alpha(WHITE, a), tw + 4.0);
+    let left = even_digits(&format!("−{}", clock((d - t).max(0.0))));
+    let lw = p.measure(MEDIUM, 28.0, &left);
+    // It gives way when the time comes near.
+    let gap = x + w - lw - at - tw;
+    let c = alpha(theme::TEXT_BODY, a * ((gap - 20.0) / 40.0).clamp(0.0, 1.0));
+    look::text_over(p, MEDIUM, 28.0, 36.0, x + w - lw, y, &left, c, lw + 4.0);
+}
+
 /// While a seek is held (and a moment after): the time, large, above the
 /// bar, where it does not run away with the knob.
 fn draw_seek_time(p: &mut Painter, pl: &Player, view: (f32, f32), v: f32) {
@@ -442,7 +447,7 @@ fn draw_seek_time(p: &mut Painter, pl: &Player, view: (f32, f32), v: f32) {
     let w = p.measure(MEDIUM, 92.0, &text);
     // It comes in a little smaller; its letters keep their size.
     let grow = p.motion.from(Key("player", 7, 0), 0.92, 1.0, FOCUS);
-    let (cx, y) = (view.0 / 2.0, 756.0);
+    let (cx, y) = (view.0 / 2.0, 724.0);
     let centre = (p.px(cx), p.px(y + 52.0));
     p.gfx.zoom(Some((grow, centre.0, centre.1)));
     for (dy, k) in [(4.0, 0.30), (2.0, 0.40)] {
@@ -451,15 +456,6 @@ fn draw_seek_time(p: &mut Painter, pl: &Player, view: (f32, f32), v: f32) {
     }
     p.text_box(MEDIUM, 92.0, 104.0, cx - w / 2.0, y, &text, alpha(WHITE, v), w + 10.0);
     p.gfx.zoom(None);
-}
-
-fn format_hm(h: u32, m: u32, lang: crate::i18n::Lang) -> String {
-    if lang == crate::i18n::Lang::En {
-        let h12 = if h.is_multiple_of(12) { 12 } else { h % 12 };
-        format!("{h12}:{m:02} {}", if h < 12 { "AM" } else { "PM" })
-    } else {
-        format!("{h}:{m:02}")
-    }
 }
 
 fn draw_cues(p: &mut Painter, pl: &Player, view: (f32, f32), raised: f32, from: f32) {
@@ -900,7 +896,5 @@ mod tests {
         assert_eq!(bar_share(LEFT, view), 0.0);
         assert_eq!(bar_share(1920.0 - LEFT, view), 1.0);
         assert!((bar_share(960.0, view) - 0.5).abs() < 1e-6);
-        assert_eq!(format_hm(22, 7, crate::i18n::Lang::Ru), "22:07");
-        assert_eq!(format_hm(0, 5, crate::i18n::Lang::En), "12:05 AM");
     }
 }

@@ -50,7 +50,7 @@ const RETRY_FRAMES: u64 = 600;
 
 /// Pictures over this size go to the GPU in strips, one a frame, so that the
 /// frame they arrive in is not a long one.
-const STRIP_BYTES: usize = 1_600_000;
+const STRIP_BYTES: usize = 800_000;
 
 /// Where a poster's JPEG comes from.
 #[derive(Clone, Debug, PartialEq)]
@@ -635,7 +635,7 @@ fn worker(shared: &Shared, results: &mpsc::Sender<Decoded>, fetcher: Option<&Fet
 
 /// Decoding must never take time from the render thread: workers run at a
 /// lower priority (a jailed app may lower its own, not raise it).
-fn lower_thread_priority() {
+pub fn lower_thread_priority() {
     #[cfg(target_os = "linux")]
     unsafe {
         let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;

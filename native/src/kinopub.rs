@@ -142,8 +142,9 @@ impl Item {
     }
 
     /// Fills what the list did not say about this title from its details,
-    /// and replaces what older details said.
-    pub fn fill_meta(&mut self, meta: &Meta) {
+    /// and replaces what older details said. True if the card changed.
+    pub fn fill_meta(&mut self, meta: &Meta) -> bool {
+        let before = self.clone();
         let mut bit = 1;
         let mut filled = self.filled;
         let mut takes = |lacks: bool, told: bool| {
@@ -179,6 +180,7 @@ impl Item {
         self.filled = filled;
         self.watched = meta.watched;
         self.position = meta.position;
+        *self != before
     }
 
     /// What this card tells, for another answer about the title that says

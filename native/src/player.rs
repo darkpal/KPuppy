@@ -308,7 +308,8 @@ fn hold_speed(held: f64, duration: f64) -> f64 {
 /// times a second and stays readable at full speed.
 pub fn readable_time(t: f64, speed: f64) -> f64 {
     let step = [1.0, 5.0, 10.0, 30.0, 60.0, 300.0].into_iter().find(|s| speed / s <= 8.0).unwrap_or(600.0);
-    (t / step).round() * step
+    // To the second, as the clock under the bar has it.
+    if step == 1.0 { t.floor() } else { (t / step).round() * step }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -360,6 +361,13 @@ pub struct Player {
     /// The player has taken the screen: its picture was there, or it goes on
     /// from another episode. A stream asked for anew does not give it back.
     pub on_screen: bool,
+    /// The app is in the background.
+    away: bool,
+    /// Meanwhile another app got the decoder: the film stands where it was
+    /// and loads again when the app is back.
+    lost: bool,
+    /// Loaded again after that: it waits at its place, paused.
+    pause_at_start: bool,
     pub ended: bool,
     paused_since: Option<f64>,
     pub video_info: Option<VideoInfo>,
@@ -418,12 +426,6 @@ pub struct Player {
     pub opened_at: f64,
 }
 
-/// "45:12" → "закончится в 22:47": hours and minutes of now + remaining.
-pub fn ends_at(unix: i64, remaining: f64) -> Option<(u32, u32)> {
-    let (_, _, _, h, m, _) = crate::kinopub::local_time(unix + remaining.max(0.0) as i64)?;
-    Some((h, m))
-}
-
 impl Player {
     pub fn new(request: PlayRequest, now: f64, store: &Store) -> Player {
         let mut p = Player {
@@ -452,6 +454,9 @@ impl Player {
             playing: false,
             buffering: false,
             on_screen: false,
+            away: false,
+            lost: false,
+            pause_at_start: false,
             started: false,
             ended: false,
             paused_since: None,
@@ -824,13 +829,23 @@ impl Player {
     }
 
     /// Once a frame: the stream's events, timers and progress.
-    pub fn update(&mut self, store: &mut Store, _open: &Opener, now: f64) -> Outcome {
+    pub fn update(&mut self, store: &mut Store, open: &Opener, now: f64) -> Outcome {
         self.releasing.retain_mut(|s| !s.released());
         let events = self.stream.as_mut().map(|s| s.poll()).unwrap_or_default();
         for e in events {
             if let Some(o) = self.event(e, store, now) {
                 return o;
             }
+        }
+        if self.lost && !self.away && self.stream.is_none() && self.releasing.is_empty() {
+            self.lost = false;
+            if self.started {
+                self.pause_at_start = true;
+                self.playback.start = self.position as u32;
+                self.started = false;
+            }
+            self.phase = Phase::Loading;
+            self.open_stream(open, now);
         }
         if self.phase != Phase::Playing {
             return Outcome::None;
@@ -907,6 +922,10 @@ impl Player {
                 self.playing = true;
                 self.paused_since = None;
                 self.position_at = now;
+                if std::mem::take(&mut self.pause_at_start) || self.away {
+                    self.stand(now);
+                    self.show_controls(now);
+                }
             }
             Event::Paused => {
                 self.position = self.time(now);
@@ -958,7 +977,14 @@ impl Player {
                 self.position = self.time(now);
                 self.mark(self.position, store);
                 self.release_stream();
-                self.fail(Problem::Unplayable, "the media server refused");
+                if self.away || text.contains("policy action") {
+                    self.log.push("another app has the decoder; the place is kept".into());
+                    self.lost = true;
+                    self.buffering = false;
+                    self.stand(now);
+                } else {
+                    self.fail(Problem::Unplayable, "the media server refused");
+                }
             }
             Event::Other(_) => {}
         }
@@ -1027,6 +1053,7 @@ impl Player {
                 self.position = 0.0;
                 self.ended = false;
             }
+            self.pause_at_start = false;
             s.play();
         }
     }
@@ -1156,18 +1183,29 @@ impl Player {
     /// The app went to the background: pause and save the position, as the
     /// web player does when its page is hidden.
     pub fn hidden(&mut self, store: &mut Store, now: f64) {
-        if self.playing
-            && let Some(s) = &mut self.stream
-        {
-            s.pause();
-            self.playing = false;
-            self.position = self.time(now);
-            self.paused_since = Some(now);
+        self.away = true;
+        if self.playing {
+            self.stand(now);
         }
         if self.started {
             let t = self.time(now);
             self.mark(t, store);
         }
+    }
+
+    /// The app is in front again.
+    pub fn returned(&mut self) {
+        self.away = false;
+    }
+
+    /// Stops at the present place.
+    fn stand(&mut self, now: f64) {
+        if let Some(s) = &mut self.stream {
+            s.pause();
+        }
+        self.position = self.time(now);
+        self.playing = false;
+        self.paused_since.get_or_insert(now);
     }
 
     /// Whether the pause screen shows (proposal 5).
@@ -2202,6 +2240,60 @@ mod tests {
         finish_preparing(&mut q, &mut store, details::MediaLinks::default(), None);
         assert_eq!(q.phase, Phase::Failed(Problem::NoStream));
         assert_eq!(q.press(Button::Ok, false, &mut store, &open, 1.0), Outcome::Close);
+    }
+
+    /// Another app may get the decoder while this one is in the background.
+    #[test]
+    fn a_film_waits_for_the_app_to_come_back() {
+        let mut store = Store::open(None);
+        let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
+        let file = File { quality: "720p".into(), hls4: "b.m3u8".into(), ..Default::default() };
+        finish_preparing(&mut p, &mut store, details::MediaLinks { files: vec![file], subtitles: vec![] }, None);
+        let open = opener();
+        p.attach("w", &open, 0.0);
+        p.update(&mut store, &open, 0.0);
+        p.event(Event::Time(600_000), &mut store, 10.0);
+        assert!(p.playing);
+        p.hidden(&mut store, 10.0);
+        assert!(!p.playing);
+        p.update(&mut store, &open, 11.0);
+        p.event(Event::Error("VDEC resource is released by policy action".into()), &mut store, 23.0);
+        assert_eq!(p.phase, Phase::Playing, "no error to read");
+        p.update(&mut store, &open, 24.0);
+        assert!(p.stream.is_none(), "not while it is away");
+        p.returned();
+        p.update(&mut store, &open, 60.0);
+        assert_eq!(p.phase, Phase::Loading);
+        p.update(&mut store, &open, 62.0);
+        p.update(&mut store, &open, 62.1);
+        assert_eq!((&p.phase, p.playing, p.time(62.1)), (&Phase::Playing, false, 600.0));
+        p.press(Button::Play, false, &mut store, &open, 63.0);
+        p.update(&mut store, &open, 63.1);
+        assert!(p.playing);
+        // A key while it loads again: it plays on.
+        p.hidden(&mut store, 70.0);
+        p.event(Event::Error("released by policy action".into()), &mut store, 71.0);
+        p.returned();
+        p.update(&mut store, &open, 72.0);
+        assert_eq!(p.phase, Phase::Loading);
+        p.press(Button::Play, false, &mut store, &open, 72.5);
+        p.update(&mut store, &open, 73.0);
+        assert!(p.playing);
+    }
+
+    /// Left while the film was still loading, it does not start talking over
+    /// another app.
+    #[test]
+    fn a_film_that_loads_in_the_background_stands() {
+        let mut store = Store::open(None);
+        let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
+        let file = File { quality: "720p".into(), hls4: "b.m3u8".into(), ..Default::default() };
+        finish_preparing(&mut p, &mut store, details::MediaLinks { files: vec![file], subtitles: vec![] }, None);
+        let open = opener();
+        p.attach("w", &open, 0.0);
+        p.hidden(&mut store, 0.5);
+        p.update(&mut store, &open, 2.0);
+        assert!(!p.playing && p.controls);
     }
 
     #[test]

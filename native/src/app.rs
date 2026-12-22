@@ -37,6 +37,8 @@ use crate::store::Store;
 
 /// The home screen of the last run, in the app's data folder (proposal 4).
 pub const HOME_FILE: &str = "home.json";
+/// The posters on the collections' tiles, for the next run.
+const TILES_FILE: &str = "collections.json";
 /// The KinoPub tokens (mode 0600). Never read by tests or tools.
 pub const SESSION_FILE: &str = "kinopub-session.json";
 /// Focus moves of test builds, for the navigation test (positions only).
@@ -58,7 +60,7 @@ const PREPARE_AFTER: f64 = 0.6;
 /// … and kept this long.
 const PREPARED_FOR: f64 = 60.0;
 /// The home screen is saved at most this often, seconds.
-const HOME_SAVE_EVERY: f64 = 5.0;
+const HOME_SAVE_EVERY: f64 = 20.0;
 
 /// Highlight time after a button press, seconds.
 const FLASH: f64 = 0.35;
@@ -178,6 +180,8 @@ pub struct App {
     pub api: Option<Api>,
     pub network: Option<Network>,
     home_saved_at: f64,
+    /// Spent on answers from the network, for the journal's slow frames.
+    pub answers_time: std::time::Duration,
     /// Test builds: focus moves go to navigation.log.
     pub navigation_log: Option<std::fs::File>,
     /// A remote key was pressed: the main loop hides the pointer.
@@ -304,6 +308,7 @@ impl App {
             api: None,
             network: None,
             home_saved_at: f64::NEG_INFINITY,
+            answers_time: Default::default(),
             navigation_log: None,
             hide_pointer: false,
             items: Vec::new(),
@@ -346,6 +351,9 @@ impl App {
         if logged_in {
             let saved = network.dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(HOME_FILE)).ok());
             let rows = saved.map_or(0, |s| self.browse.feed.load_home(&s));
+            let tiles = network.dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(TILES_FILE)).ok());
+            let tiles = tiles.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+            self.browse.pages.collections.covers.load(tiles);
             self.browse.reconcile(now);
             self.journal.log(ms(now), "info", &format!("signed in; {rows} home rows from the last run"));
             self.screens = vec![Screen::Browse];
@@ -469,6 +477,7 @@ impl App {
             }
         }
         let mut changed = false;
+        let started = std::time::Instant::now();
         let answers = api.poll();
         let mut pages_answered: Vec<(Ticket, Answer)> = Vec::new();
         for (ticket, answer) in answers {
@@ -589,9 +598,11 @@ impl App {
         } else if logged_out && self.auth.is_none() {
             self.sign_out(Some("sessionEnded"), now);
         }
-        if self.browse.feed.home_changed && now - self.home_saved_at >= HOME_SAVE_EVERY {
+        let changed = self.browse.feed.home_changed || self.browse.pages.collections.covers.changed;
+        if changed && now - self.home_saved_at >= HOME_SAVE_EVERY {
             self.save_home(now);
         }
+        self.answers_time += started.elapsed();
     }
 
     /// Hands an answer to the pages of the menu, the cards, the seasons and
@@ -659,6 +670,7 @@ impl App {
         if let Some(network) = &self.network {
             if let Some(dir) = &network.dir {
                 let _ = std::fs::remove_file(dir.join(HOME_FILE));
+                let _ = std::fs::remove_file(dir.join(TILES_FILE));
             }
             let session = Arc::new(Session::open(network.dir.as_ref().map(|d| d.join(SESSION_FILE))));
             self.api = Some(Api::new(Arc::clone(&network.transport), session, network.base.clone(), 3));
@@ -676,24 +688,38 @@ impl App {
         self.screens = vec![Screen::Auth];
     }
 
-    /// Writes the home screen for the next start, off the render thread.
+    /// Writes the home screen and the collections' posters for the next
+    /// start, off the render thread.
     fn save_home(&mut self, now: f64) {
         self.home_saved_at = now;
-        self.browse.feed.home_changed = false;
-        let Some(dir) = self.network.as_ref().and_then(|n| n.dir.clone()) else { return };
-        let json = self.browse.feed.save_home();
-        std::thread::spawn(move || write_private(&dir, HOME_FILE, json.as_bytes()));
+        let Some(write) = self.home_to_write() else { return };
+        std::thread::spawn(move || {
+            crate::images::lower_thread_priority();
+            write();
+        });
     }
 
-    /// At exit: the home screen as it is now, written before leaving.
+    /// At exit: as they are now, written before leaving.
     pub fn save_home_now(&mut self) {
-        if !self.browse.feed.home_changed {
-            return;
+        if let Some(write) = self.home_to_write() {
+            write();
         }
-        if let Some(dir) = self.network.as_ref().and_then(|n| n.dir.as_ref()) {
-            write_private(dir, HOME_FILE, self.browse.feed.save_home().as_bytes());
-        }
-        self.browse.feed.home_changed = false;
+    }
+
+    /// What changed of them since they were last written.
+    fn home_to_write(&mut self) -> Option<impl FnOnce() + Send + 'static> {
+        let covers = &mut self.browse.pages.collections.covers;
+        let tiles = std::mem::take(&mut covers.changed).then(|| covers.save());
+        let home = std::mem::take(&mut self.browse.feed.home_changed).then(|| self.browse.feed.save_home());
+        let dir = self.network.as_ref()?.dir.clone()?;
+        (tiles.is_some() || home.is_some()).then_some(move || {
+            if let Some(home) = home {
+                write_private(&dir, HOME_FILE, home.json().as_bytes());
+            }
+            if let Some(tiles) = tiles {
+                write_private(&dir, TILES_FILE, serde_json::to_string(&tiles).unwrap_or_default().as_bytes());
+            }
+        })
     }
 
     /// Focus moves of the browsing screens: test builds write them to
@@ -1179,7 +1205,12 @@ impl App {
                     window_event::SHOWN
                     | window_event::EXPOSED
                     | window_event::RESTORED
-                    | window_event::FOCUS_GAINED => self.visible = true,
+                    | window_event::FOCUS_GAINED => {
+                        self.visible = true;
+                        if let Some(p) = &mut self.player {
+                            p.returned();
+                        }
+                    }
                     window_event::HIDDEN | window_event::MINIMIZED => {
                         self.visible = false;
                         self.hidden(now);
@@ -1760,6 +1791,8 @@ impl App {
         if let Some(p) = &mut self.player {
             p.hidden(&mut self.store, now);
         }
+        // The TV may end the app there without a word.
+        self.save_home(now);
     }
 
     /// Before exiting: the player leaves its position and unloads.

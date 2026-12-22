@@ -316,6 +316,8 @@ pub struct Journal {
     dir: Option<PathBuf>,
     file: Option<File>,
     written: u64,
+    /// Spent on writing to the TV's storage.
+    pub writing: std::time::Duration,
     pub total: u64,
     pub previous: PreviousRun,
     /// Tail of the previous run's journal, kept for the report.
@@ -332,6 +334,7 @@ impl Journal {
             dir: dir.map(Path::to_path_buf),
             file: None,
             written: 0,
+            writing: Default::default(),
             total: 0,
             previous: PreviousRun::FirstRun,
             previous_tail: Vec::new(),
@@ -390,6 +393,7 @@ impl Journal {
         }
         let line = entry.line();
         self.entries.push_back(entry);
+        let started = std::time::Instant::now();
         if let Some(file) = self.file.as_mut() {
             // One write per line, unbuffered: a crash loses nothing logged.
             if file.write_all(format!("{line}\n").as_bytes()).is_ok() {
@@ -399,6 +403,7 @@ impl Journal {
         if self.written > MAX_FILE_BYTES {
             self.compact();
         }
+        self.writing += started.elapsed();
     }
 
     /// Rewrites the file from the in-memory ring.
