@@ -34,6 +34,12 @@ pub const MARK_EVERY: f64 = 10.0;
 pub const CONTROLS_HIDE: f64 = 5.0;
 /// "Continue from …" stays this long (proposal 7).
 pub const RESUME_PROMPT: f64 = 5.0;
+/// Back in front, the app waits this long before it asks for the decoder:
+/// the app that has it lets it go first.
+const TAKE_BACK: f64 = 0.6;
+/// Refused, it asks again after this long, so many times in a row.
+const TAKE_AGAIN: f64 = 1.0;
+const TAKE_TRIES: u8 = 5;
 /// Seconds after which a stream that has not started is explained in the
 /// journal.
 const SLOW_START: f64 = 8.0;
@@ -126,6 +132,11 @@ impl SimStream {
     }
 }
 
+/// `LOSE` of a test build: so many streams, the present one first, lose
+/// their decoder to another app.
+#[cfg(feature = "test-channel")]
+pub static TAKEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 impl Stream for SimStream {
     fn play(&mut self) {
         self.playing = true;
@@ -168,6 +179,14 @@ impl Stream for SimStream {
             }
         }
         self.last = now;
+        #[cfg(feature = "test-channel")]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            if TAKEN.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok() {
+                self.playing = false;
+                return vec![Event::Error("VDEC resource is released by policy action".into())];
+            }
+        }
         std::mem::take(&mut self.events)
     }
     fn unload(&mut self) {}
@@ -366,9 +385,12 @@ pub struct Player {
     pub on_screen: bool,
     /// The app is in the background.
     away: bool,
-    /// Meanwhile another app got the decoder: the film stands where it was
-    /// and loads again when the app is back.
+    /// Another app has the decoder: the film keeps its place and loads
+    /// again once this app is in front, not before `again_at`.
     lost: bool,
+    again_at: f64,
+    /// Refused so many times in a row.
+    again: u8,
     /// Loaded again after that: it waits at its place, paused.
     pause_at_start: bool,
     pub ended: bool,
@@ -459,6 +481,8 @@ impl Player {
             on_screen: false,
             away: false,
             lost: false,
+            again_at: 0.0,
+            again: 0,
             pause_at_start: false,
             started: false,
             ended: false,
@@ -840,14 +864,9 @@ impl Player {
                 return o;
             }
         }
-        if self.lost && !self.away && self.stream.is_none() && self.releasing.is_empty() {
+        let free = self.stream.is_none() && self.releasing.is_empty();
+        if self.lost && !self.away && free && now >= self.again_at {
             self.lost = false;
-            if self.started {
-                self.pause_at_start = true;
-                self.playback.start = self.position as u32;
-                self.started = false;
-            }
-            self.phase = Phase::Loading;
             self.open_stream(open, now);
         }
         if self.phase != Phase::Playing {
@@ -925,6 +944,7 @@ impl Player {
                 self.playing = true;
                 self.paused_since = None;
                 self.position_at = now;
+                self.again = 0;
                 if std::mem::take(&mut self.pause_at_start) || self.away {
                     self.stand(now);
                     self.show_controls(now);
@@ -981,11 +1001,8 @@ impl Player {
                 self.mark(self.position, store);
                 self.explain();
                 self.release_stream();
-                if self.away || text.contains("policy action") {
-                    self.log.push("another app has the decoder; the place is kept".into());
-                    self.lost = true;
-                    self.buffering = false;
-                    self.stand(now);
+                if self.away || (text.contains("policy action") && self.again < TAKE_TRIES) {
+                    self.lose(now);
                 } else {
                     self.fail(Problem::Unplayable, "the media server refused");
                 }
@@ -1217,8 +1234,30 @@ impl Player {
     }
 
     /// The app is in front again.
-    pub fn returned(&mut self) {
-        self.away = false;
+    pub fn returned(&mut self, now: f64) {
+        if std::mem::take(&mut self.away) {
+            self.again_at = now + TAKE_BACK;
+            self.again = 0;
+        }
+    }
+
+    /// The decoder went to another app: the stream is gone, its place is
+    /// not. It comes back as it was left, paused or playing.
+    fn lose(&mut self, now: f64) {
+        self.log.push("another app has the decoder; the place is kept".into());
+        if self.started {
+            self.pause_at_start = !self.playing;
+            self.playback.start = self.position as u32;
+            self.started = false;
+        }
+        self.lost = true;
+        self.playing = false;
+        self.buffering = false;
+        self.phase = Phase::Loading;
+        if !self.away {
+            self.again += 1;
+        }
+        self.again_at = now + TAKE_AGAIN;
     }
 
     /// Stops at the present place.
@@ -2281,12 +2320,14 @@ mod tests {
         assert!(!p.playing);
         p.update(&mut store, &open, 11.0);
         p.event(Event::Error("VDEC resource is released by policy action".into()), &mut store, 23.0);
-        assert_eq!(p.phase, Phase::Playing, "no error to read");
-        p.update(&mut store, &open, 24.0);
+        assert_eq!(p.phase, Phase::Loading, "no error to read");
+        p.update(&mut store, &open, 25.0);
         assert!(p.stream.is_none(), "not while it is away");
-        p.returned();
-        p.update(&mut store, &open, 60.0);
-        assert_eq!(p.phase, Phase::Loading);
+        p.returned(60.0);
+        p.update(&mut store, &open, 60.1);
+        assert!(p.stream.is_none(), "the other app lets it go first");
+        p.update(&mut store, &open, 61.0);
+        assert!(p.stream.is_some() && p.phase == Phase::Loading);
         p.update(&mut store, &open, 62.0);
         p.update(&mut store, &open, 62.1);
         assert_eq!((&p.phase, p.playing, p.time(62.1)), (&Phase::Playing, false, 600.0));
@@ -2296,12 +2337,53 @@ mod tests {
         // A key while it loads again: it plays on.
         p.hidden(&mut store, 70.0);
         p.event(Event::Error("released by policy action".into()), &mut store, 71.0);
-        p.returned();
-        p.update(&mut store, &open, 72.0);
-        assert_eq!(p.phase, Phase::Loading);
-        p.press(Button::Play, false, &mut store, &open, 72.5);
+        p.returned(72.0);
         p.update(&mut store, &open, 73.0);
+        assert_eq!(p.phase, Phase::Loading);
+        p.press(Button::Play, false, &mut store, &open, 73.5);
+        p.update(&mut store, &open, 74.0);
         assert!(p.playing);
+    }
+
+    /// The TV may give the decoder back only after a while: the app asks
+    /// again, but not for ever.
+    #[test]
+    fn a_decoder_that_is_refused_is_asked_for_again() {
+        let mut store = Store::open(None);
+        let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
+        let file = File { quality: "720p".into(), hls4: "b.m3u8".into(), ..Default::default() };
+        finish_preparing(&mut p, &mut store, details::MediaLinks { files: vec![file], subtitles: vec![] }, None);
+        let open = opener();
+        let refused = || Event::Error("VDEC resource is released by policy action".into());
+        p.attach("w", &open, 0.0);
+        p.update(&mut store, &open, 0.0);
+        p.event(Event::Time(600_000), &mut store, 10.0);
+        // Taken in front: it goes on by itself where it was.
+        p.event(refused(), &mut store, 10.0);
+        let mut now = 10.0;
+        for time in 1..TAKE_TRIES {
+            assert_eq!(p.phase, Phase::Loading, "time {time}");
+            p.update(&mut store, &open, now + 0.5);
+            assert!(p.stream.is_none(), "not at once");
+            now += TAKE_AGAIN + 0.3;
+            p.update(&mut store, &open, now);
+            assert!(p.stream.is_some());
+            if time == 2 {
+                p.update(&mut store, &open, now + 0.1);
+                assert!(p.playing && p.playback.start == 600, "it plays on");
+                p.event(Event::Time(610_000), &mut store, now + 0.2);
+            }
+            p.event(refused(), &mut store, now + 0.2);
+        }
+        for _ in 0..TAKE_TRIES {
+            now += TAKE_AGAIN + 0.3;
+            p.update(&mut store, &open, now);
+            if p.stream.is_some() {
+                p.event(refused(), &mut store, now);
+            }
+        }
+        assert_eq!(p.phase, Phase::Failed(Problem::Unplayable));
+        assert_eq!(p.playback.start, 610, "«Retry» goes on from there");
     }
 
     /// Left while the film was still loading, it does not start talking over

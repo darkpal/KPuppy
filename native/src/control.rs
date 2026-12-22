@@ -82,6 +82,11 @@ pub enum Command {
     Fake(FakeCommand),
     /// Text as the TV's keyboard sends it (`TYPE abc`; `+` for a space).
     Type(String),
+    /// The app goes to the background (`AWAY`) and comes back (`BACK`).
+    Away(bool),
+    /// `LOSE 3`: the next three pretended streams, the one that plays
+    /// first, lose their decoder to another app.
+    Lose(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -179,6 +184,12 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
             }
         }
         "CLICK" => Command::Click,
+        "AWAY" => Command::Away(true),
+        "BACK" => Command::Away(false),
+        "LOSE" => {
+            let n = need("how many streams")?;
+            Command::Lose(n.parse::<u32>().ok().filter(|n| *n <= 20).ok_or_else(|| format!("bad number {n}"))?)
+        }
         "TYPE" => {
             let text = need("the text (+ for a space)")?.replace('+', " ");
             if text.chars().count() > 200 {
@@ -539,6 +550,9 @@ mod tests {
         assert!(parse_command("POINTER 914").is_err());
         assert!(parse_command("POINTER 1e9,0").is_err());
         assert_eq!(parse_command("click"), Ok(Command::Click));
+        assert_eq!(parse_command("AWAY"), Ok(Command::Away(true)));
+        assert_eq!(parse_command("LOSE 3"), Ok(Command::Lose(3)));
+        assert!(parse_command("LOSE").is_err());
         assert_eq!(parse_command("WHEEL -3"), Ok(Command::Wheel(-3)));
         assert!(parse_command("WHEEL 1000").is_err());
         assert_eq!(parse_command("SCREEN movies"), Ok(Command::Screen(Target::Page(MenuId::Movies))));

@@ -861,7 +861,7 @@ fn draw_info(p: &mut Painter, pl: &Player) {
 /// What happened and what can be done, without the stream's address.
 fn draw_error(p: &mut Painter, pl: &Player, problem: Problem, view: (f32, f32)) {
     let lang = p.lang;
-    draw_behind(p, pl, view, 0.2, 1.0);
+    draw_behind(p, pl, view, 0.12, 1.0);
     let reason = match problem {
         Problem::NoConnection => tr(lang, "noConnection"),
         Problem::Unplayable => tr(lang, "problemUnplayable"),

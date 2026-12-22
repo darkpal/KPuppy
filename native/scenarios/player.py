@@ -280,6 +280,26 @@ class PlayerRun(Scenario):
         p = self.wait_player(lambda p: p.get("phase") == "playing", 8.0, "playing")
         self.check(label + ": Play goes on", p.get("phase") == "playing" and not p.get("pause_screen"), p.get("phase"))
 
+    def away(self, label):
+        """Another app comes to the front and takes the decoder (off the TV;
+        on it the app only believes to be in the background): the film is
+        there again, paused, when this one is back."""
+        before = self.player().get("position", 0)
+        self.c.call("AWAY")
+        if not self.tv:
+            self.c.call("LOSE 1")
+        time.sleep(2.0)
+        self.c.call("BACK")
+        p = self.wait_player(lambda p: p.get("phase") == "paused", 12.0, "paused")
+        self.check(
+            label + ": back from another app, the film stands where it was",
+            p.get("phase") == "paused" and abs(p.get("position", 0) - before) < 5,
+            "{}, position {:.0f} → {:.0f}".format(p.get("phase"), before, p.get("position", 0)),
+        )
+        self.press("Play", pause=0.3)
+        p = self.wait_player(lambda p: p.get("phase") == "playing", 8.0, "playing")
+        self.check(label + ": and plays on", p.get("phase") == "playing", p.get("phase"))
+
     def info_box(self, label):
         self.press("0", pause=0.4)
         shown = self.player().get("info") is True
@@ -339,6 +359,7 @@ class PlayerRun(Scenario):
         self.seek_keys(label)
         self.try_panels(label)
         self.pause_screen(label)
+        self.away(label)
         self.info_box(label)
         # Somewhere in the middle, so the place is kept.
         self.c.call("POINTER {},{}".format((BAR_LEFT + BAR_RIGHT) // 2, BAR_Y))

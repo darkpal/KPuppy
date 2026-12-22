@@ -1884,6 +1884,16 @@ mod test_build {
                     app.handle(&crate::sdl::Event::TextInput(text), now, sdl);
                     "{\"ok\":true}".to_owned()
                 }
+                Command::Away(away) => {
+                    use crate::sdl::window_event::{HIDDEN, RESTORED};
+                    let event = if away { HIDDEN } else { RESTORED };
+                    app.handle(&crate::sdl::Event::Window { event, data1: 0, data2: 0 }, now, sdl);
+                    format!("{{\"ok\":true,\"visible\":{}}}", app.visible)
+                }
+                Command::Lose(n) => {
+                    crate::player::TAKEN.store(n, std::sync::atomic::Ordering::Relaxed);
+                    "{\"ok\":true}".to_owned()
+                }
                 Command::Info => info(view, frame),
                 Command::Fake(c) => {
                     use crate::control::FakeCommand;

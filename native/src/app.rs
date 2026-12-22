@@ -1208,7 +1208,7 @@ impl App {
                     | window_event::FOCUS_GAINED => {
                         self.visible = true;
                         if let Some(p) = &mut self.player {
-                            p.returned();
+                            p.returned(now);
                         }
                     }
                     window_event::HIDDEN | window_event::MINIMIZED => {
