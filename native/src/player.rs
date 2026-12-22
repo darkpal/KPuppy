@@ -1385,6 +1385,15 @@ impl Player {
     /// web player does when its page is hidden.
     pub fn hidden(&mut self, store: &mut Store, now: f64) {
         self.away = true;
+        if self.channel.is_some() && matches!(self.phase, Phase::Loading | Phase::Playing) {
+            // A live channel has no place to keep: it goes, and is asked for
+            // anew when the app is back.
+            self.release_stream();
+            self.lost = true;
+            self.phase = Phase::Loading;
+            (self.started, self.playing, self.buffering) = (false, false, false);
+            return;
+        }
         if self.playing {
             self.stand(now);
         }
@@ -1399,6 +1408,9 @@ impl Player {
         if std::mem::take(&mut self.away) {
             self.again_at = now + TAKE_BACK;
             self.again = 0;
+            if let Some(c) = &mut self.channel {
+                (c.since, c.loads) = (now, 0);
+            }
         }
     }
 
@@ -2754,6 +2766,29 @@ mod tests {
         assert_eq!(p.wanted, [(Call::Live(CHANNEL.into()), Ticket::Live)]);
         p.update(&mut store, &open, 600.1);
         assert_eq!(p.phase, Phase::Loading);
+    }
+
+    /// Another app in front and back: a channel plays on, as it is now.
+    #[test]
+    fn a_channel_is_asked_for_anew_when_the_app_is_back() {
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        let mut p = channel(&store, &open);
+        found(&mut p, &mut store, true, None);
+        told.says(Event::Playing);
+        p.update(&mut store, &open, 2.0);
+        assert!(p.playing);
+        p.hidden(&mut store, 10.0);
+        p.update(&mut store, &open, 200.0);
+        assert!(p.stream.is_none() && !p.playing && p.phase == Phase::Loading, "the decoder is free");
+        p.returned(300.0);
+        p.update(&mut store, &open, 300.1);
+        assert!(p.stream.is_none());
+        p.update(&mut store, &open, 300.7);
+        assert_eq!(told.asked().len(), 2);
+        told.says(Event::Playing);
+        p.update(&mut store, &open, 302.0);
+        assert!(p.playing && !p.slow_channel(302.0));
     }
 
     #[test]
