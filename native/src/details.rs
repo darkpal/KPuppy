@@ -686,6 +686,31 @@ pub fn version_label(video: &Video, unnamed: &str) -> String {
     if title.is_empty() { format!("{unnamed} {}", video.number) } else { title.to_owned() }
 }
 
+/// The same for a button without much room: without the word «version» and
+/// what the quality beside it says, if the versions still differ then.
+pub fn version_short(versions: &[Video], number: u32, unnamed: &str) -> String {
+    const VERSION: [&str; 4] = ["версия", "версія", "version", "fassung"];
+    const QUALITY: [&str; 13] =
+        ["4k", "uhd", "2160p", "1080p", "720p", "480p", "fullhd", "fhd", "hd", "hdr", "hdr10", "hdr10+", "sdr"];
+    let without = |v: &Video, drop: &[&[&str]]| {
+        let whole = version_label(v, unnamed);
+        let bare = |w: &str| w.trim_matches(|c: char| c != '+' && !c.is_alphanumeric()).to_lowercase();
+        let kept: Vec<&str> =
+            whole.split_whitespace().filter(|w| !drop.iter().any(|d| d.contains(&bare(w).as_str()))).collect();
+        let kept = kept.join(" ");
+        let kept = kept.trim_matches(|c: char| c.is_whitespace() || ",.-–—()".contains(c));
+        if kept.chars().any(char::is_alphabetic) { kept.to_owned() } else { whole }
+    };
+    let Some(chosen) = versions.iter().find(|v| v.number == number) else { return String::new() };
+    for drop in [&[&VERSION[..], &QUALITY[..]][..], &[&VERSION[..]]] {
+        let name = without(chosen, drop);
+        if versions.iter().all(|v| v.number == number || without(v, drop) != name) {
+            return name;
+        }
+    }
+    version_label(chosen, unnamed)
+}
+
 // ---------- Qualities and streams ----------
 
 pub const QUALITY_ORDER: [&str; 4] = ["2160p", "1080p", "720p", "480p"];
@@ -995,6 +1020,26 @@ pub mod tests {
         "directors":[{"id":1,"name":"Режиссёр"}],"actors":[{"id":2,"title":"Актёр"}],
         "videos":[{"id":"501","number":1,"title":"","duration":5400,"watching":{"status":1,"time":5400}},
                   {"id":502,"number":2,"title":"Режиссёрская","duration":6000,"time":1200,"status":0}]}}"#;
+
+    #[test]
+    fn a_version_s_name_is_shortened_while_it_tells_it_from_the_others() {
+        let short = |names: &[&str], number: u32| {
+            let videos: Vec<Video> = names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| Video { number: i as u32 + 1, title: (*n).to_owned(), ..Default::default() })
+                .collect();
+            version_short(&videos, number, "Версия")
+        };
+        let two = ["Театральная версия 4K", "Режиссёрская версия (4K, HDR)"];
+        assert_eq!((short(&two, 1).as_str(), short(&two, 2).as_str()), ("Театральная", "Режиссёрская"));
+        let same = ["Театральная версия 4K", "Театральная версия"];
+        assert_eq!((short(&same, 1).as_str(), short(&same, 2).as_str()), ("Театральная 4K", "Театральная"));
+        // Nothing would be left of these.
+        assert_eq!((short(&["", "4K"], 1).as_str(), short(&["", "4K"], 2).as_str()), ("Версия 1", "4K"));
+        assert_eq!(short(&["Extended Version", "Theatrical"], 1), "Extended");
+        assert_eq!(short(&["A", "B"], 9), "");
+    }
 
     #[test]
     fn reads_a_series_as_the_web_app() {

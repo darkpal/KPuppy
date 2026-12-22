@@ -93,3 +93,4 @@ voiceFailed	The TV cannot recognise speech now	Телевизор сейчас �
 voiceMicrophone	The remote's microphone is not available	Микрофон пульта недоступен	Мікрофон пульта недоступний	Mikrofon der Fernbedienung nicht verfügbar
 photosFrom	Photos: {from}	Фото: {from}	Фото: {from}	Fotos: {from}
 wikipedia	Wikipedia	Википедия	Вікіпедія	Wikipedia
+fromTime	From {time}	С {time}	З {time}	Ab {time}

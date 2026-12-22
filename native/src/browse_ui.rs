@@ -140,6 +140,12 @@ impl Painter<'_> {
         self.text.draw_fit(self.gfx, style, x, baseline.round(), text, c, max_w * self.s) / self.s
     }
 
+    /// `text` cut to `max_w`, with three dots if it was longer.
+    pub(crate) fn fit(&mut self, font: usize, size: f32, text: &str, max_w: f32) -> String {
+        let style = self.style(font, size);
+        self.text.fit(style, text, max_w * self.s)
+    }
+
     /// Text centred horizontally on `cx`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn text_centred(&mut self, font: usize, size: f32, line: f32, cx: f32, y: f32, text: &str, c: Color) {

@@ -615,8 +615,14 @@ impl<'a> Label<'a> {
 
     /// The width of a button around it.
     pub fn width(&self, p: &mut Painter) -> f32 {
+        let size = self.size;
+        self.width_by(&mut |text| p.measure(MEDIUM, size, text))
+    }
+
+    /// The same, the words measured by `measure`.
+    pub fn width_by(&self, measure: &mut dyn FnMut(&str) -> f32) -> f32 {
         let pad = if self.size < 29.0 { 26.0 } else { 34.0 };
-        let text = if self.text.is_empty() { 0.0 } else { p.measure(MEDIUM, self.size, self.text) };
+        let text = if self.text.is_empty() { 0.0 } else { measure(self.text) };
         let sign = match (self.icon, self.key) {
             (Some(_), _) => self.icon_side() + 14.0 - 4.0,
             (_, Some(_)) => KEY_W + 14.0 - 4.0,

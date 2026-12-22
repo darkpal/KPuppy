@@ -467,47 +467,127 @@ fn button_look(page: &ItemPage, which: Focus, lang: Lang, starting: bool) -> (St
     }
 }
 
-/// The row of buttons. More than there is room for: some are signs until
-/// they have the focus, and the row moves under it.
+/// What the main button says where there is little room.
+fn play_short(page: &ItemPage, lang: Lang) -> String {
+    match (page.continue_action(), page.position()) {
+        (None, Some(at)) => tr_with(lang, "fromTime", &[("time", &look::clock_time(at))]),
+        (Some(ContinueAction::Continue { season, episode }), Some(_)) => i18n::episode_place(season, episode, lang),
+        _ => play_text(page, lang),
+    }
+}
+
+const BUTTON_GAP: f32 = 16.0;
+/// A button that is only its sign.
+const SIGN_W: f32 = BUTTON_H + 6.0;
+/// The least a version's name is cut to, while «From the start» has its
+/// words and when it has not.
+const NAME_W: (f32, f32) = (230.0, 170.0);
+/// How far the row may move aside for a sign that unfolds under the focus:
+/// a part of the main button stays in sight.
+const ASIDE: f32 = 190.0;
+/// The steps of [`arrange`].
+const TIGHTEST: usize = 6;
+
+/// A button in its row.
+#[derive(Clone, Debug)]
+struct Stand {
+    which: Focus,
+    text: String,
+    icon: Option<Icon>,
+    wait: bool,
+    x: f32,
+    w: f32,
+}
+
+/// The row of buttons in its `room`, beside the plot, which it must never
+/// reach. A row too long gives way step by step:
+/// 1. «To bookmarks» and «Trailer» go without their signs;
+/// 2. they and «I'm watching» are signs that unfold under the focus;
+/// 3. the version goes without the word «version» and the quality;
+/// 4. the main button says only from where;
+/// 5. the version's name is cut;
+/// 6. «From the start» and «All episodes» are signs too.
+///
+/// The step does not depend on the focus: no word changes as it moves.
+fn arrange(
+    page: &ItemPage,
+    focus: Focus,
+    lang: Lang,
+    starting: bool,
+    room: f32,
+    measure: &mut dyn FnMut(&str) -> f32,
+) -> Vec<Stand> {
+    let mut row: Vec<Stand> = Vec::new();
+    for step in 0..=TIGHTEST {
+        // As it is with the focus on the main button, and what a sign takes
+        // more when it has the focus.
+        let (mut folded, mut unfolds) = (-BUTTON_GAP, 0.0f32);
+        row.clear();
+        for which in page.buttons() {
+            let (mut text, mut icon, wait) = button_look(page, which, lang, starting && focus == which);
+            let mut sign = false;
+            match which {
+                Focus::Watchlist | Focus::Trailer if step == 1 && !wait => icon = None,
+                Focus::Watchlist | Focus::Trailer | Focus::Watching => sign = step >= 2,
+                Focus::Version if step >= 3 => {
+                    text = details::version_short(page.versions(), page.version, tr(lang, "videoVersion"));
+                }
+                Focus::Play if step >= 4 => text = play_short(page, lang),
+                Focus::Start if step >= 6 => (icon, sign) = (Some(Icon::Restart), true),
+                Focus::Seasons if step >= 6 => (icon, sign) = (Some(Icon::Catalog), true),
+                _ => {}
+            }
+            let whole = Label { icon, key: None, text: &text, size: 30.0 }.width_by(measure);
+            let least = if sign { SIGN_W } else { whole };
+            folded += least + BUTTON_GAP;
+            unfolds = unfolds.max(whole - least);
+            let w = if which == focus { whole } else { least };
+            row.push(Stand { which, text, icon, wait, x: 0.0, w });
+        }
+        let over = (folded - room).max(folded + unfolds - room - ASIDE);
+        if over <= 0.0 {
+            break;
+        }
+        if step < 5 {
+            continue;
+        }
+        if let Some(name) = row.iter_mut().find(|b| b.which == Focus::Version) {
+            let least = if step == TIGHTEST { NAME_W.1 } else { NAME_W.0 };
+            if name.w - over >= least {
+                name.w -= over;
+                break;
+            }
+            name.w = name.w.min(least);
+        }
+    }
+    let mut x = 0.0;
+    for b in &mut row {
+        b.x = x;
+        x += b.w + BUTTON_GAP;
+    }
+    row
+}
+
+/// The row of buttons; it moves under the focus.
 fn draw_buttons(p: &mut Painter, page: &ItemPage, y: f32, a: f32, live: bool) {
-    const GAP: f32 = 16.0;
     let room = SIDE_W + 12.0;
-    let lang = p.lang;
     let focus = match page.focus {
         Focus::QualitySelect => Focus::Quality,
         Focus::VersionSelect => Focus::Version,
         f => f,
     };
-    let starting = p.starting;
-    let mut x = 0.0;
-    let mut row = Vec::new();
-    for short in 0..3 {
-        x = 0.0;
-        row.clear();
-        for which in page.buttons() {
-            let (text, icon, wait) = button_look(page, which, lang, starting && focus == which);
-            // First those whose words say enough go without their signs,
-            // then those whose signs do without words.
-            let icon = icon.filter(|_| short != 1 || wait || !matches!(which, Focus::Watchlist | Focus::Trailer));
-            let bare =
-                short == 2 && which != focus && matches!(which, Focus::Watching | Focus::Watchlist | Focus::Trailer);
-            let w = if bare { BUTTON_H + 6.0 } else { Label { icon, key: None, text: &text, size: 30.0 }.width(p) };
-            row.push((which, text, icon, wait, x, w));
-            x += w + GAP;
-        }
-        if x - GAP <= room {
-            break;
-        }
-    }
-    let last = (x - GAP - room).max(0.0);
-    let here = row.iter().find(|b| b.0 == focus).map_or((0.0, 0.0), |b| (b.4, b.5));
+    let (lang, starting) = (p.lang, p.starting);
+    let row = arrange(page, focus, lang, starting, room, &mut |text| p.measure(MEDIUM, 30.0, text));
+    let end = row.last().map_or(0.0, |b| b.x + b.w);
+    let last = (end - room).max(0.0);
+    let here = row.iter().find(|b| b.which == focus).map_or((0.0, 0.0), |b| (b.x, b.w));
     let to = (here.0 + here.1 + 160.0 - room).clamp(0.0, last);
     let scroll = p.motion.to(Key("card", page.serial, 2), to, SCROLL);
     let open_list = page.folders.is_some() || matches!(page.focus, Focus::QualitySelect | Focus::VersionSelect);
     if last > 0.0 {
         p.beside(LEFT - 40.0);
     }
-    for (which, text, icon, wait, x, w) in row {
+    for Stand { which, text, icon, wait, x, w } in row {
         // The details bring more buttons: the ones there make room. While
         // the row itself comes in, they stand in their places at once.
         let place = Key("button", page.serial, which as u64);
@@ -520,9 +600,18 @@ fn draw_buttons(p: &mut Painter, page: &ItemPage, y: f32, a: f32, live: bool) {
         let w = p.motion.to(width, w, LAYER);
         let come = p.motion.from(Key("button-in", page.serial, which as u64), 0.0, 1.0, FADE);
         let x = LEFT + x - scroll;
+        // The plot stands behind the room: nothing goes over it.
+        let come = come * (1.0 - (x + w - LEFT - room) / 40.0).clamp(0.0, 1.0);
+        if come <= 0.0 {
+            continue;
+        }
+        let whole = Label { icon, key: None, text: &text, size: 30.0 }.width(p);
+        // A name too long for its button is cut; other words come and go
+        // with the button's width.
+        let cut = which == Focus::Version && w < whole - 2.0;
+        let text = if cut { p.fit(MEDIUM, 30.0, &text, w - 66.0) } else { text };
         let label = Label { icon, key: None, text: &text, size: 30.0 };
-        let whole = label.width(p);
-        let words = if w < whole - 2.0 { ((w - 120.0) / (whole - 120.0)).clamp(0.0, 1.0) } else { 1.0 };
+        let words = if w < whole - 2.0 && !cut { ((w - 120.0) / (whole - 120.0)).clamp(0.0, 1.0) } else { 1.0 };
         let kind = match which {
             Focus::Play => Kind::Main,
             _ => Kind::Plain,
@@ -1163,5 +1252,78 @@ mod tests {
         let text = play_text(&film, Lang::Ru);
         assert!(text.starts_with("Продолжить с "), "{text}");
         assert_eq!(play_text(&ItemPage::new(1, None, 0.0), Lang::Ru), "Смотреть");
+    }
+
+    /// A film as KinoPub sends it, with the names of its versions, where the
+    /// first was left, and maybe a trailer.
+    fn film(versions: &[&str], left: u32, trailer: bool) -> ItemPage {
+        let videos: Vec<serde_json::Value> = versions
+            .iter()
+            .enumerate()
+            .map(|(i, title)| {
+                let files = serde_json::json!([{"quality": "2160p", "url": {"hls4": "https://c/4.m3u8"}}]);
+                let time = if i == 0 { left } else { 0 };
+                serde_json::json!({"id": 500 + i, "number": i + 1, "title": title, "duration": 8220,
+                    "files": files, "watching": {"status": 0, "time": time}})
+            })
+            .collect();
+        let mut item = serde_json::json!({"id": 77, "title": "Фильм", "type": "movie", "videos": videos});
+        if trailer {
+            item["trailer"] = serde_json::json!({"id": 3, "url": "https://t/x.mp4"});
+        }
+        let mut p = ItemPage::new(77, None, 0.0);
+        let d = details::parse_details(serde_json::json!({"item": item}).to_string().as_bytes()).unwrap();
+        let answer = Ok(std::sync::Arc::new(crate::api::Data::Details(Box::new(d))));
+        p.answer(&crate::api::Ticket::Details { id: 77 }, &answer, None);
+        p
+    }
+
+    #[test]
+    fn the_buttons_never_reach_the_plot() {
+        let room = SIDE_W + 12.0;
+        let names: [&[&str]; 5] = [
+            &[""],
+            &["Театральная версия 4K", "Режиссёрская версия 4K"],
+            &["", "Extended"],
+            &["Расширенная режиссёрская версия с альтернативной концовкой (4K, HDR)", "Прокатная"],
+            &["Театральная версия 4K", "Театральная версия"],
+        ];
+        let mut pages: Vec<ItemPage> = names
+            .iter()
+            .flat_map(|n| {
+                [(0, false), (0, true), (3535, false), (3535, true), (8_000, true)].map(|(t, tr)| film(n, t, tr))
+            })
+            .collect();
+        let mut series = ItemPage::new(77, None, 0.0);
+        let d = details::parse_details(details::tests::SERIES.as_bytes()).unwrap();
+        let answer = Ok(std::sync::Arc::new(crate::api::Data::Details(Box::new(d))));
+        series.answer(&crate::api::Ticket::Details { id: 77 }, &answer, None);
+        pages.push(series);
+        // About the widths of Fira Sans Medium at this size, and wider.
+        for per_letter in [15.0, 17.0] {
+            let mut measure = |text: &str| text.chars().count() as f32 * per_letter;
+            for (page, lang) in pages.iter().flat_map(|p| [Lang::Ru, Lang::Uk, Lang::En, Lang::De].map(|l| (p, l))) {
+                let rest = arrange(page, Focus::Play, lang, false, room, &mut measure);
+                let words = |row: &[Stand]| row.iter().map(|b| b.text.clone()).collect::<Vec<_>>();
+                let what = format!("{lang:?} {per_letter} {:?}", words(&rest));
+                let end = |row: &[Stand]| row.last().map_or(0.0, |b| b.x + b.w);
+                assert!(end(&rest) <= room, "{} of {room}: {what}", end(&rest));
+                for focus in page.buttons() {
+                    let row = arrange(page, focus, lang, false, room, &mut measure);
+                    assert_eq!(words(&row), words(&rest), "no word changes with the focus");
+                    let at = row.iter().find(|b| b.which == focus).unwrap();
+                    assert!(end(&row) - room <= ASIDE + 1.0, "{} aside: {what}, {focus:?}", end(&row) - room);
+                    assert!(at.w > SIGN_W + 10.0 || at.text.chars().count() < 3, "{focus:?} shows its words: {what}");
+                }
+            }
+        }
+        // Where there is room nothing is shortened.
+        let mut measure = |text: &str| text.chars().count() as f32 * 15.0;
+        let row = arrange(&film(&[""], 3535, false), Focus::Play, Lang::Ru, false, room, &mut measure);
+        assert_eq!(row[0].text, "Продолжить с 58:55");
+        // The film of the owner's photo.
+        let row = arrange(&film(names[1], 3535, true), Focus::Play, Lang::Ru, false, room, &mut measure);
+        let texts: Vec<&str> = row.iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(texts, ["С 58:55", "С начала", "4K", "Театральная", "В закладки", "Трейлер"]);
     }
 }

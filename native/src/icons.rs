@@ -33,6 +33,8 @@ pub enum Icon {
     Next,
     Previous,
     Trailer,
+    /// From the start again.
+    Restart,
     Sort,
     Clock,
     /// IMDb as a word in a yellow box, twice as wide as high: it fills the
@@ -142,6 +144,7 @@ impl Icon {
                 24.0,
                 &[line!("M3.6 6h16.8v12H3.6z", 2.0), mono!("M10 9.2v5.6l4.8-2.8z"), line!("M10 9.2v5.6l4.8-2.8z", 2.0)],
             ),
+            Icon::Restart => (24.0, &[line!("M5 12.4a7 7 0 1 0 2.3-5.2L5 9.4", 2.0), line!("M5 4.8v4.6h4.6", 2.0)]),
             Icon::Sort => (24.0, &[line!("M7 4.6v14.8M3.6 16l3.4 3.4L10.4 16M13.4 6h7M13.4 11h5.4M13.4 16h3.8", 2.0)]),
             Icon::Clock => (
                 24.0,
@@ -259,7 +262,7 @@ pub fn rasterize(icon: Icon, size: usize) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 26] = [
+    const ALL: [Icon; 27] = [
         Icon::Home,
         Icon::Search,
         Icon::Live,
@@ -283,6 +286,7 @@ mod tests {
         Icon::Next,
         Icon::Previous,
         Icon::Trailer,
+        Icon::Restart,
         Icon::Sort,
         Icon::Clock,
         Icon::ImdbWord,
