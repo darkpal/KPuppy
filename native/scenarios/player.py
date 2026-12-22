@@ -419,7 +419,8 @@ class PlayerRun(Scenario):
         # An episode left in the middle, chosen from the list, asks where from.
         # (This one may be asking too: its place was saved by CH+ above.)
         if self.player().get("resume_prompt"):
-            self.press("OK", pause=0.8)
+            self.press("OK")
+        time.sleep(1.0)  # the bar is out
         self.c.call("POINTER {},{}".format((BAR_LEFT + BAR_RIGHT) // 2, BAR_Y))
         self.c.call("CLICK")
         self.wait_player(lambda p: p.get("position", 0) > p.get("duration", 1) * 0.4, 8.0, "middle")

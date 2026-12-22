@@ -1256,8 +1256,12 @@ impl Player {
             Phase::Failed(problem) => return self.press_failed(*problem, b, open, now),
             Phase::Loading | Phase::Playing => {}
         }
-        // The pause screen goes with the first key; OK and Play also play.
+        // The pause screen goes with the first key; OK and Play also play,
+        // and Back leaves, as it does without the screen.
         if self.pause_screen(now) {
+            if b == Button::Back {
+                return Outcome::Close;
+            }
             self.pause_screen_dismissed = true;
             self.show_controls(now);
             if matches!(b, Button::Ok | Button::Play) {
@@ -1889,7 +1893,12 @@ mod tests {
         p.position = 300.0;
         p.position_at = 5.0;
         p.wanted.clear();
-        assert_eq!(p.press(Button::Back, false, &mut store, &open, 5.0), Outcome::Close);
+        // Also from the screen of a long pause, wherever the focus was.
+        p.press(Button::Down, false, &mut store, &open, 5.0);
+        p.press(Button::Ok, false, &mut store, &open, 5.0);
+        p.update(&mut store, &open, 5.1);
+        assert!(p.pause_screen(12.0) && p.primary.is_some());
+        assert_eq!(p.press(Button::Back, false, &mut store, &open, 12.0), Outcome::Close);
         assert!(p.leave(&mut store, 5.0).is_some() && p.releasing.is_empty());
         assert!(p.wanted.iter().any(|(call, _)| matches!(call, Call::MarkTime { .. })), "the place is saved");
     }
