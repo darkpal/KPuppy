@@ -5,13 +5,19 @@
 //! Every line is cleaned by [`sanitize`] when it is written, so personal data
 //! never reaches memory, disk or a report. Callers must still log codes and
 //! categories, not user content.
+//!
+//! A thread does the writing: the TV's storage can keep a write waiting for
+//! several frames. Before a crash is recorded the thread gets a moment to
+//! write what it still has.
 
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
 
 pub const JOURNAL_FILE: &str = "journal.log";
 pub const PREVIOUS_FILE: &str = "journal.prev.log";
@@ -310,14 +316,48 @@ impl PreviousRun {
 
 /// File descriptor of the journal file for the fatal-signal handler.
 static SIGNAL_FD: AtomicI32 = AtomicI32::new(-1);
+/// What the writing thread gets before a crash is recorded, ms.
+const LAST_LINES: u64 = 40;
+/// The slowest write since it was last told, ms.
+static SLOWEST: AtomicU32 = AtomicU32::new(0);
+/// A write slower than this is told in the journal.
+const SLOW_WRITE: u32 = 30;
+
+/// For the thread that writes the file.
+enum Job {
+    Line(String),
+    /// The file from the beginning.
+    All(String),
+}
+
+fn write_down(mut file: File, dir: PathBuf, rx: Receiver<Job>) {
+    for write in rx {
+        let started = std::time::Instant::now();
+        match write {
+            // One write per line, unbuffered: a crash loses nothing logged.
+            Job::Line(line) => {
+                let _ = file.write_all(line.as_bytes());
+            }
+            Job::All(text) => {
+                let (path, tmp) = (dir.join(JOURNAL_FILE), dir.join("journal.tmp"));
+                if fs::write(&tmp, &text).is_ok()
+                    && fs::rename(&tmp, &path).is_ok()
+                    && let Ok(new) = OpenOptions::new().append(true).open(&path)
+                {
+                    SIGNAL_FD.store(new.as_raw_fd(), Ordering::Relaxed);
+                    file = new;
+                }
+            }
+        }
+        SLOWEST.fetch_max(started.elapsed().as_millis() as u32, Ordering::Relaxed);
+    }
+}
 
 pub struct Journal {
     entries: VecDeque<Entry>,
     dir: Option<PathBuf>,
-    file: Option<File>,
+    writer: Option<(Sender<Job>, JoinHandle<()>)>,
     written: u64,
-    /// Spent on writing to the TV's storage.
-    pub writing: std::time::Duration,
     pub total: u64,
     pub previous: PreviousRun,
     /// Tail of the previous run's journal, kept for the report.
@@ -332,9 +372,8 @@ impl Journal {
         let mut journal = Journal {
             entries: VecDeque::with_capacity(CAPACITY),
             dir: dir.map(Path::to_path_buf),
-            file: None,
+            writer: None,
             written: 0,
-            writing: Default::default(),
             total: 0,
             previous: PreviousRun::FirstRun,
             previous_tail: Vec::new(),
@@ -369,9 +408,12 @@ impl Journal {
             }
         };
         let _ = fs::write(dir.join(SESSION_FILE), format!("running {version} {now_unix}\n"));
-        journal.file = OpenOptions::new().create(true).append(true).open(&current).ok();
-        if let Some(f) = &journal.file {
-            SIGNAL_FD.store(f.as_raw_fd(), Ordering::Relaxed);
+        if let Ok(file) = OpenOptions::new().create(true).append(true).open(&current) {
+            SIGNAL_FD.store(file.as_raw_fd(), Ordering::Relaxed);
+            let (tx, rx) = channel();
+            let dir = dir.to_path_buf();
+            let thread = std::thread::Builder::new().name("kpuppy-journal".into());
+            journal.writer = thread.spawn(move || write_down(file, dir, rx)).ok().map(|t| (tx, t));
         }
         journal
     }
@@ -382,7 +424,7 @@ impl Journal {
 
     #[cfg(test)]
     pub fn is_persistent(&self) -> bool {
-        self.file.is_some()
+        self.writer.is_some()
     }
 
     pub fn log(&mut self, time_ms: u64, kind: &'static str, text: &str) {
@@ -393,31 +435,36 @@ impl Journal {
         }
         let line = entry.line();
         self.entries.push_back(entry);
-        let started = std::time::Instant::now();
-        if let Some(file) = self.file.as_mut() {
-            // One write per line, unbuffered: a crash loses nothing logged.
-            if file.write_all(format!("{line}\n").as_bytes()).is_ok() {
-                self.written += line.len() as u64 + 1;
+        let Some((writer, _)) = &self.writer else { return };
+        self.written += line.len() as u64 + 1;
+        let _ = writer.send(if self.written > MAX_FILE_BYTES {
+            // The file grew: again from the latest lines in memory.
+            let mut lines: Vec<String> = Vec::new();
+            let mut room = MAX_FILE_BYTES as usize / 2;
+            for line in self.entries.iter().rev().map(|e| e.line() + "\n") {
+                if line.len() > room {
+                    break;
+                }
+                room -= line.len();
+                lines.push(line);
             }
+            let text: String = lines.into_iter().rev().collect();
+            self.written = text.len() as u64;
+            Job::All(text)
+        } else {
+            Job::Line(line + "\n")
+        });
+        let slowest = SLOWEST.swap(0, Ordering::Relaxed);
+        if slowest > SLOW_WRITE {
+            self.log(time_ms, "warn", &format!("the TV's storage kept a journal line waiting for {slowest} ms"));
         }
-        if self.written > MAX_FILE_BYTES {
-            self.compact();
-        }
-        self.writing += started.elapsed();
     }
 
-    /// Rewrites the file from the in-memory ring.
-    fn compact(&mut self) {
-        let Some(dir) = self.dir.clone() else { return };
-        let text: String = self.entries.iter().map(|e| e.line() + "\n").collect();
-        let path = dir.join(JOURNAL_FILE);
-        let tmp = dir.join("journal.tmp");
-        if fs::write(&tmp, &text).is_ok() && fs::rename(&tmp, &path).is_ok() {
-            self.file = OpenOptions::new().append(true).open(&path).ok();
-            self.written = text.len() as u64;
-            if let Some(f) = &self.file {
-                SIGNAL_FD.store(f.as_raw_fd(), Ordering::Relaxed);
-            }
+    /// Everything logged so far is in the file, and nothing more goes there.
+    fn stop_writing(&mut self) {
+        if let Some((writer, thread)) = self.writer.take() {
+            drop(writer);
+            let _ = thread.join();
         }
     }
 
@@ -427,11 +474,17 @@ impl Journal {
 
     /// Marks the session as ended normally.
     pub fn close(&mut self, now_unix: u64) {
+        self.stop_writing();
         SIGNAL_FD.store(-1, Ordering::Relaxed);
-        self.file = None;
         if let Some(dir) = &self.dir {
             let _ = fs::write(dir.join(SESSION_FILE), format!("clean {} {now_unix}\n", self.version));
         }
+    }
+}
+
+impl Drop for Journal {
+    fn drop(&mut self) {
+        self.stop_writing();
     }
 }
 
@@ -448,6 +501,7 @@ pub fn append_line(dir: &Path, time_ms: u64, kind: &'static str, text: &str) {
 /// Appends a sanitized panic line (location and message) to the journal
 /// file. Called from the panic hook, which runs before the process aborts.
 pub fn record_panic(dir: &Path, time_ms: u64, info: &std::panic::PanicHookInfo) {
+    std::thread::sleep(std::time::Duration::from_millis(LAST_LINES));
     let location = info.location().map_or("unknown place".to_owned(), |l| format!("{}:{}", l.file(), l.line()));
     let message = info
         .payload()
@@ -465,6 +519,8 @@ static mut PREVIOUS_ACTIONS: [Option<libc::sigaction>; 5] = [None; 5];
 /// a stack buffer), then hands the signal to the handler that was there
 /// before (Rust's stack-overflow handler) or to the default action.
 extern "C" fn on_fatal_signal(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+    let moment = libc::timespec { tv_sec: 0, tv_nsec: (LAST_LINES * 1_000_000) as _ };
+    unsafe { libc::nanosleep(&moment, std::ptr::null_mut()) };
     let fd = SIGNAL_FD.load(Ordering::Relaxed);
     if fd >= 0 {
         let mut buf = *b"        ? fatal signal    \n";
@@ -625,6 +681,24 @@ mod tests {
         let third = Journal::open(Some(&dir), "0.1.1", 400);
         assert_eq!(third.previous, PreviousRun::Clean { version: "0.1.1".into() });
         assert_eq!(third.previous_tail.len(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_long_journal_starts_its_file_again() {
+        let dir = std::env::temp_dir().join(format!("kpuppy-journal-long-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut j = Journal::open(Some(&dir), "0.1.0", 0);
+        let long = "word ".repeat(200);
+        let lines = 3 * MAX_FILE_BYTES as usize / 1000 / 2;
+        for i in 0..lines {
+            j.log(i as u64, "info", &format!("{i} {long}"));
+        }
+        j.close(1);
+        let text = fs::read_to_string(dir.join(JOURNAL_FILE)).unwrap();
+        assert!(text.len() < 2 * MAX_FILE_BYTES as usize, "{}", text.len());
+        assert!(text.lines().last().unwrap().contains(&format!(" {} word", lines - 1)));
+        assert!(!text.contains(" 0 word"));
         fs::remove_dir_all(&dir).unwrap();
     }
 
