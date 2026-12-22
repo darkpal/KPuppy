@@ -284,7 +284,7 @@ pub fn draw(p: &mut Painter, b: &Browse, cover: f32) {
     let open = menu_open(p, b);
     let shift = p.px(pin_shift(b) + 70.0 * open.max(0.0));
     let page = b.menu.selected;
-    let change = page_change(p, page);
+    let change = page_change(p, page, cover > 0.5);
     // The tabs stay while the pages change under them.
     let gone = (1.0 - cover * 1.5).clamp(0.0, 1.0);
     let base = p.gfx.alpha;
@@ -309,6 +309,22 @@ pub fn draw(p: &mut Painter, b: &Browse, cover: f32) {
     p.gfx.alpha = base;
     p.gfx.shift_x = 0.0;
     p.gfx.shift_y = 0.0;
+}
+
+/// A person's search that was closed, going out as the card it was opened
+/// from comes back (`cover`).
+pub fn draw_closed_search(p: &mut Painter, b: &Browse, search: &crate::pages::SearchPage, cover: f32) {
+    let base = p.gfx.alpha;
+    p.gfx.shift_x = p.px(pin_shift(b));
+    p.gfx.shift_y = p.px(90.0 * cover);
+    p.gfx.alpha = base * (1.0 - cover * 1.5).clamp(0.0, 1.0);
+    search.draw(p, b.view, false);
+    p.gfx.alpha = base;
+    p.gfx.shift_x = 0.0;
+    p.gfx.shift_y = 0.0;
+    // Below the card it is another page already.
+    p.stage.page = Some(b.menu.selected);
+    p.stage.before = None;
 }
 
 fn draw_page(p: &mut Painter, b: &Browse, page: MenuId, cover: f32) {
@@ -353,8 +369,9 @@ struct Change {
 }
 
 /// Another page: beside the last one it comes from its side and pushes it
-/// out, else it comes in its place.
-fn page_change(p: &mut Painter, page: MenuId) -> Change {
+/// out, else it comes in its place. `covered`: under a card, which nobody
+/// sees.
+fn page_change(p: &mut Painter, page: MenuId, covered: bool) -> Change {
     let (slide, came, side) = (Key("page", 0, 0), Key("page", 1, 0), Key("page", 2, 0));
     if p.stage.page != Some(page) {
         let old = p.stage.page.replace(page);
@@ -365,7 +382,7 @@ fn page_change(p: &mut Painter, page: MenuId) -> Change {
             Some(_) => 1.0,
             None => 0.0,
         };
-        if old.is_some() {
+        if old.is_some() && !covered {
             p.motion.put(slide, from, LAYER);
             p.motion.put(side, from, LAYER);
             p.motion.put(came, 0.0, FADE);

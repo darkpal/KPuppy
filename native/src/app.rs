@@ -78,6 +78,13 @@ pub struct NavEntry {
     search: SearchPage,
 }
 
+impl NavEntry {
+    /// The card the search was opened from.
+    pub fn card(&self) -> Option<&ItemPage> {
+        self.items.last()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReportView {
     pub id: String,
@@ -218,6 +225,8 @@ pub struct App {
 pub struct Left {
     pub card: Option<(ItemPage, f64)>,
     pub seasons: Option<(SeasonsPage, f64)>,
+    /// A person's search, closed with Back.
+    pub search: Option<(SearchPage, f64)>,
     pub player: Option<(Player, f64)>,
     /// The closed player's stream, paused on its last picture, over which
     /// the page comes back.
@@ -1062,7 +1071,8 @@ impl App {
             self.browse.open_menu(now);
             return;
         };
-        self.browse.pages.search = entry.search;
+        let person = std::mem::replace(&mut self.browse.pages.search, entry.search);
+        self.left.search = Some((person, now));
         self.browse.menu.selected = entry.menu;
         self.browse.menu.focus = entry.menu.group();
         self.browse.area = Area::Content;
@@ -1649,6 +1659,7 @@ impl App {
         let old = |at: f64| now - at > LEFT_FOR;
         self.left.card.take_if(|(_, at)| old(*at));
         self.left.seasons.take_if(|(_, at)| old(*at));
+        self.left.search.take_if(|(_, at)| old(*at));
         self.left.player.take_if(|(_, at)| old(*at));
         // Another playback was asked for, or the page is back.
         if self.player.is_some() || self.left.picture.as_ref().is_some_and(|(_, at)| now - at > PICTURE_FOR) {

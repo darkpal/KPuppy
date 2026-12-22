@@ -122,25 +122,27 @@ fn draw_pages(p: &mut Painter, app: &App, view: (f32, f32), live: bool) {
         stage::draw_tint(p, back.tint, back.tint_strength);
     }
     // The home screen's frame grows behind its posters; one that grows out
-    // of a poster goes over the page.
-    let over = p.stage.over && card.is_some() && cover < DONE;
+    // of a poster goes over the page, or over the card it was opened from.
+    let gone = app.left.card.as_ref().map(|(page, _)| page);
+    let below = app.nav.last().and_then(crate::app::NavEntry::card);
+    let others = app.items.iter().chain(gone).chain(below);
+    let others: Vec<&ItemPage> = others.filter(|o| card.is_none_or(|c| c.serial != o.serial)).collect();
+    let going = |p: &Painter, page: &ItemPage| p.motion.peek(Key("card-out", page.serial, 0)).unwrap_or(0.0) > 0.004;
+    let over = p.stage.over && card.is_some() && (cover < DONE || others.iter().any(|o| going(p, o)));
     if !over {
         stage::draw_wide(p, back.wide.clone(), back.place);
     }
     if cover < DONE {
         p.live = live && card.is_none();
-        browse_ui::draw(p, b, cover.max(0.0));
-    }
-    if over {
-        stage::draw_wide(p, back.wide, back.place);
+        match app.left.search.as_ref().filter(|_| card.is_some()) {
+            // Back from a person's search: it goes, not the page below.
+            Some((search, _)) => browse_ui::draw_closed_search(p, b, search, cover.max(0.0)),
+            None => browse_ui::draw(p, b, cover.max(0.0)),
+        }
     }
 
     // Cards that lie under another one, or were closed, go out.
-    let gone = app.left.card.as_ref().map(|(page, _)| page);
-    for page in app.items.iter().chain(gone) {
-        if card.is_some_and(|c| c.serial == page.serial) {
-            continue;
-        }
+    for page in others {
         let a = p.motion.from(Key("card-out", page.serial, 0), 0.0, 0.0, FADE);
         if a > 0.004 {
             p.live = false;
@@ -149,12 +151,18 @@ fn draw_pages(p: &mut Painter, app: &App, view: (f32, f32), live: bool) {
             p.gfx.alpha = base;
         }
     }
+    if over {
+        stage::draw_wide(p, back.wide, back.place);
+    }
     if let Some(page) = card {
-        p.motion.put(Key("card-out", page.serial, 0), 1.0, FADE);
+        // Back from what was opened over it, it comes as that goes.
+        let a = p.motion.to(Key("card-out", page.serial, 0), 1.0, FADE);
         let closed = app.left.seasons.as_ref().filter(|(s, _)| s.id == page.id).map(|(s, _)| (s, false));
         let episodes = episodes.map(|s| (s, true)).or(closed);
         p.live = live && !menu;
+        p.gfx.alpha = base * a.clamp(0.0, 1.0);
         item_ui::draw(p, page, episodes, live && !menu, view);
+        p.gfx.alpha = base;
     }
 
     p.live = live;

@@ -36,6 +36,12 @@ pub struct Change {
 }
 
 impl Change {
+    /// Nothing is seen now: what comes next does not come over the picture
+    /// before it.
+    fn start_with(&mut self, want: &Option<Picture>) {
+        self.layers.retain(|l| Some(&l.picture) == want.as_ref());
+    }
+
     /// What to draw in this frame, bottom first, with its opacity.
     pub fn show(
         &mut self,
@@ -220,13 +226,16 @@ pub fn draw_light(p: &mut Painter, picture: Option<Picture>, alpha: f32, hidden:
 /// The wide picture, moving to `place` if it is elsewhere.
 pub fn draw_wide(p: &mut Painter, picture: Option<Picture>, place: Place) {
     let (now, dt) = (p.now, p.motion.dt());
-    let layers = p.stage.wide.show(picture, LIGHT, p.images, now, dt);
     let part = |i: usize| Key("wide", i as u64, 0);
     let hidden = p.motion.peek(part(5)).is_none_or(|a| a < 0.01);
-    let ready = !layers.is_empty();
     let wanted = place.alpha > 0.0;
     let was_wanted = std::mem::replace(&mut p.stage.wide_on, wanted);
     let first = wanted && !was_wanted;
+    if hidden && first {
+        p.stage.wide.start_with(&picture);
+    }
+    let layers = p.stage.wide.show(picture, LIGHT, p.images, now, dt);
+    let ready = !layers.is_empty();
     if let Some([x, y, w, h]) = place.rect.filter(|_| hidden && first) {
         // It was not there: it grows out of the poster it belongs to, or
         // comes in at its place a little larger.
