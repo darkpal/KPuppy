@@ -7,8 +7,8 @@ name: Native release
 #   repository's key for TMDB and the address that crashes go to;
 # - publishes the GitHub release native-v<version> with the IPK, its Homebrew
 #   Channel manifest, SHA256SUMS and the symbols of that build, which addresses
-#   of crashes are read by. It is never the "latest" release: that link
-#   belongs to the web app;
+#   of crashes are read by. GitHub shows it as Latest until the next release
+#   of either app;
 # - points com.kpuppy.native in homebrew/apps.json at it with a commit to
 #   main. This comes last: the feed never leads to files that are not there,
 #   and a build that failed changes nothing for anybody.
@@ -193,7 +193,7 @@ jobs:
         run: |
           set -euo pipefail
           sha256sum --check SHA256SUMS
-          gh release create "native-v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+          gh release create "native-v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
             --title "KPuppy Native $VERSION" --notes-file notes.md \
             "com.kpuppy.native_${VERSION}_arm.ipk" com.kpuppy.native.manifest.json SHA256SUMS \
             "kpuppy-native_${VERSION}_symbols.gz"

@@ -409,15 +409,15 @@ enough:
    `## Следующая версия`, comes in a later commit.
 
 `.github/workflows/native-release.yml` sees the version in the changelog and
-does the rest in about ten minutes: it checks that the secrets `TMDB_KEY` and
-`SENTRY_DSN` are there and that TMDB and Sentry take them, runs the tests, builds, publishes the GitHub
-release `native-v<version>` (never as the "latest" one, which is the web
-app's), and only then points `com.kpuppy.native` in `homebrew/apps.json` at
-it with a commit of its own. If a step fails, users see nothing of it; fix it
-and press **Run workflow** (Actions → Native release): what is done already
-is skipped. The name and the description in the feed are in
-`webos/homebrew.json`; `scripts/release.py` writes the entry and leaves the
-web app's as it is.
+does the rest in about four minutes: it checks that the secrets `TMDB_KEY` and
+`SENTRY_DSN` are there and that TMDB and Sentry take them, runs the tests,
+builds, publishes the GitHub release `native-v<version>` (GitHub shows it as
+Latest until the next release of either app), and only then points
+`com.kpuppy.native` in `homebrew/apps.json` at it with a commit of its own.
+If a step fails, users see nothing of it; fix it and press **Run workflow**
+(Actions → Native release): what is done already is skipped. The name and the
+description in the feed are in `webos/homebrew.json`; `scripts/release.py`
+writes the entry and leaves the web app's as it is.
 
 An update through Homebrew Channel goes the same way as
 `scenarios/install-on-tv.sh`, over the app's own folder, and keeps the
@@ -442,10 +442,10 @@ It runs the same tests and builds as `native.yml` with read-only rights;
 a second job, the only one allowed to write, attaches the release IPK, the
 test IPK, the Homebrew Channel manifest and `SHA256SUMS` to a GitHub
 pre-release with their checksums in the description. Pre-releases are never
-marked as the latest release, so the web app's "latest release" link and its
-Homebrew feed are unaffected. A tag that does not match `Cargo.toml` fails
-the run, and an existing release is never overwritten: to publish again,
-delete that release and tag or raise the version.
+marked as the latest release and are not in the Homebrew feed. A tag that
+does not match `Cargo.toml` fails the run, and an existing release is never
+overwritten: to publish again, delete that release and tag or raise the
+version.
 
 ## Test builds and the control channel
 

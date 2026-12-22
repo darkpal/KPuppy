@@ -10,9 +10,9 @@ name: Native pre-release
 # The build job runs the same tests and builds as native.yml with read-only
 # rights; the publish job, the only one allowed to write, attaches the
 # release IPK, the test IPK, the Homebrew Channel manifest and SHA256SUMS to
-# a GitHub pre-release. A pre-release is never the latest release, so the
-# web app's "latest release" link and its Homebrew feed stay as they are;
-# the web app's release workflow is separate and unaffected. Releases for
+# a GitHub pre-release. A pre-release is never the latest release and is not
+# in the Homebrew feed, so users keep what they have; the web app's release
+# workflow is separate and unaffected. Releases for
 # everybody come from native-release.yml; a version that was a pre-release
 # needs a new number for that.
 on:
