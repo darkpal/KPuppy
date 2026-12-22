@@ -159,6 +159,8 @@ pub struct ItemPage {
     pub dropdown: usize,
     pub similar: Vec<Item>,
     similar_requested: bool,
+    /// Its people come into sight: their photos are asked for.
+    pub photos_wanted: bool,
     pub similar_focus: usize,
     /// The row of similar titles moves under the focus.
     pub similar_scroll: crate::anim::Tween,
@@ -210,6 +212,7 @@ impl ItemPage {
             dropdown: 0,
             similar: Vec::new(),
             similar_requested: false,
+            photos_wanted: false,
             similar_focus: 0,
             similar_scroll: crate::anim::Tween::new(0.0),
             went: Cell::default(),
@@ -472,6 +475,7 @@ impl ItemPage {
         let default_number = details::default_video(&d.videos).map(|v| v.number);
         let keep_version = !first && d.videos.iter().any(|v| v.number == self.version);
         self.details = Some(d);
+        self.photos_wanted |= self.expanded;
         self.failed = None;
         if !keep_version {
             self.version = default_number.unwrap_or(1);
@@ -605,6 +609,7 @@ impl ItemPage {
 
     fn open_details(&mut self) {
         self.expanded = true;
+        self.photos_wanted = true;
         self.meta_focus = 0;
         self.person_focus = 0;
         self.similar_scroll.snap(0.0);

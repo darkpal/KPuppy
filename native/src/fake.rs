@@ -172,6 +172,52 @@ fn response(status: u16, body: Vec<u8>) -> Result<Response, NetError> {
     Ok(Response { status, body, elapsed: Duration::from_millis(5) })
 }
 
+/// Wikipedia for the made-up KinoPub: every other name has a drawn
+/// portrait, never a photo of anybody.
+pub struct Portraits;
+
+impl Transport for Portraits {
+    fn send(&self, request: &Request) -> Result<Response, NetError> {
+        const FACES: [&[u8]; 6] = [
+            include_bytes!("../testdata/faces/0.jpg"),
+            include_bytes!("../testdata/faces/1.jpg"),
+            include_bytes!("../testdata/faces/2.jpg"),
+            include_bytes!("../testdata/faces/3.jpg"),
+            include_bytes!("../testdata/faces/4.jpg"),
+            include_bytes!("../testdata/faces/5.jpg"),
+        ];
+        std::thread::sleep(Duration::from_millis(300));
+        let body = if let Some(n) = request.url.strip_prefix("https://portraits.test/") {
+            FACES[n.parse::<usize>().unwrap_or(0) % FACES.len()].to_vec()
+        } else {
+            let titles = request.url.rsplit_once("titles=").map_or("", |t| t.1);
+            let titles = percent_decode(titles);
+            let page = |(i, title): (usize, &str)| {
+                let photo = json!({"source": format!("https://portraits.test/{}", i / 2)});
+                let photo = if i / 2 % 4 == 2 { json!({}) } else { photo };
+                json!({"title": title, "description": "актёр, нарисованный для проверки", "thumbnail": photo})
+            };
+            let pages: Vec<Value> = titles.split('|').enumerate().map(page).collect();
+            json!({"query": {"pages": pages}}).to_string().into_bytes()
+        };
+        Ok(Response { status: 200, body, elapsed: Duration::from_millis(300) })
+    }
+}
+
+fn percent_decode(text: &str) -> String {
+    let mut out = Vec::new();
+    let mut bytes = text.bytes();
+    while let Some(b) = bytes.next() {
+        if b != b'%' {
+            out.push(b);
+            continue;
+        }
+        let hex = [bytes.next().unwrap_or(b'0'), bytes.next().unwrap_or(b'0')];
+        out.push(std::str::from_utf8(&hex).ok().and_then(|h| u8::from_str_radix(h, 16).ok()).unwrap_or(b'?'));
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// The names of a showcase title's countries or genres as KinoPub has them.
 fn named(v: &Value) -> Value {
     let names = v.as_array().into_iter().flatten().enumerate();

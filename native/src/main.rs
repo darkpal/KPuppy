@@ -48,6 +48,7 @@ mod motion;
 mod names;
 mod net;
 mod pages;
+mod people;
 mod player;
 mod player_ui;
 mod probe;
@@ -589,11 +590,24 @@ fn main() {
         transport = Arc::clone(f) as Arc<dyn net::Transport>;
         api_base = fake::BASE.to_owned();
     }
+    // The photos of people are not KinoPub's: their services are told who asks.
+    #[cfg_attr(not(feature = "test-channel"), allow(unused_mut))]
+    let mut portraits: Arc<dyn net::Transport> = Arc::new(net::Http::new(people::USER_AGENT.to_owned()));
+    #[cfg(feature = "test-channel")]
+    if fake.is_some() {
+        portraits = Arc::new(fake::Portraits);
+    }
     if api_base != kinopub::BASE_URL {
         app.journal.log(uptime_ms(), "warn", "KinoPub requests go to a test server (KPUPPY_API_BASE)");
     }
     app.connect(
-        app::Network { transport: Arc::clone(&transport), base: api_base, dir: net_dir.clone(), hardware },
+        app::Network {
+            transport: Arc::clone(&transport),
+            base: api_base,
+            dir: net_dir.clone(),
+            hardware,
+            photos: Some(Arc::clone(&portraits)),
+        },
         0.0,
     );
 
@@ -630,7 +644,8 @@ fn main() {
     if let Some(cache) = poster_cache(POSTER_CACHE_BYTES) {
         std::thread::spawn(move || cache.trim());
     }
-    let fetcher = images::Fetcher { transport: Arc::clone(&transport), cache: poster_cache(POSTER_CACHE_BYTES) };
+    let fetcher =
+        images::Fetcher { transport: Arc::clone(&transport), portraits, cache: poster_cache(POSTER_CACHE_BYTES) };
     let mut images = images::Images::new(4, 48 << 20, Some(fetcher));
     // Where everything that moves is, and what stands behind the pages.
     let mut motion = motion::Motion::new();
@@ -1023,6 +1038,7 @@ fn main() {
                 starting_slow: false,
                 live: true,
                 pointer: app.pointer(now),
+                people: &app.people,
             };
             painter.motion.begin(now);
             #[cfg(feature = "test-channel")]

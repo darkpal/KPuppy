@@ -1,0 +1,689 @@
+//! Photos of directors and actors, whom KinoPub knows by name only (the
+//! owner's request, 22 Dec 2026). They come from TMDB, with the owner's own
+//! key in `tmdb.txt` of the data folder; without a key, where TMDB does not
+//! answer (it is blocked in some countries) and for whom it does not know,
+//! from the Russian Wikipedia by the name, then from Wikidata, which lists
+//! the people of a title by its number on IMDb. The names go out when the
+//! full information of a title is opened, and never into the journal. Whose
+//! photo is where is kept on the TV for three months.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::net::{NetError, Request, Transport};
+
+pub const FILE: &str = "people.json";
+pub const KEY_FILE: &str = "tmdb.txt";
+const TMDB: &str = "https://api.themoviedb.org/3";
+const TMDB_PHOTOS: &str = "https://image.tmdb.org/t/p/w185";
+const WIKIPEDIA: &str = "https://ru.wikipedia.org/w/api.php";
+const WIKIDATA: &str = "https://query.wikidata.org/sparql";
+/// Both services want to know who asks.
+pub const USER_AGENT: &str =
+    concat!("KPuppyNative/", env!("CARGO_PKG_VERSION"), " (https://github.com/darkpal/KPuppy)");
+/// Days before a photo, or that there is none, is asked for again.
+const FRESH: (u32, u32) = (90, 14);
+/// People remembered; the oldest go first.
+const KEPT: usize = 3000;
+/// TMDB is left alone so long after it did not answer.
+const TMDB_REST: Duration = Duration::from_secs(600);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum From {
+    Tmdb,
+    Wikipedia,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Photo<'a> {
+    /// Asked for.
+    Waiting,
+    Nowhere,
+    At(&'a str, From),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Known {
+    /// Its address, and from whom; none: nobody has one.
+    photo: Option<(String, From)>,
+    /// The day it was found, since 1970.
+    day: u32,
+}
+
+enum Job {
+    Find { names: Vec<String>, imdb: u32 },
+    Save(String),
+}
+
+enum Told {
+    Person(String, Option<(String, From)>),
+    /// No network: asked again the next time.
+    Unknown(String),
+    Note(String),
+}
+
+pub struct People {
+    known: HashMap<String, Known>,
+    waiting: HashSet<String>,
+    dir: Option<PathBuf>,
+    http: Option<Arc<dyn Transport>>,
+    jobs: Option<Sender<Job>>,
+    told: Option<Receiver<Told>>,
+    changed: bool,
+    /// There is a key for TMDB, whose notice must stand in the settings.
+    pub tmdb: bool,
+    /// Lines for the journal: how many were found, never who.
+    pub log: Vec<String>,
+}
+
+fn today() -> u32 {
+    (crate::probe::unix_now() / 86_400) as u32
+}
+
+impl People {
+    /// Without `http` nobody has a photo (tests).
+    pub fn new(dir: Option<PathBuf>, http: Option<Arc<dyn Transport>>) -> People {
+        let text = dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(FILE)).ok());
+        let known = text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let tmdb = dir.as_ref().is_some_and(|d| d.join(KEY_FILE).exists());
+        People {
+            known,
+            waiting: HashSet::new(),
+            dir,
+            http,
+            jobs: None,
+            told: None,
+            changed: false,
+            tmdb,
+            log: Vec::new(),
+        }
+    }
+
+    /// The people of a title are about to be seen. `imdb`: the title's
+    /// number there, 0 if unknown.
+    pub fn ask(&mut self, names: &[&str], imdb: u32) {
+        let day = today();
+        let stale = |k: &Known| day.abs_diff(k.day) >= if k.photo.is_some() { FRESH.0 } else { FRESH.1 };
+        let mut wanted: Vec<String> = Vec::new();
+        for name in names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+            if self.known.get(name).is_none_or(stale) && self.waiting.insert(name.to_owned()) {
+                wanted.push(name.to_owned());
+            }
+        }
+        if wanted.is_empty() {
+            return;
+        }
+        let Some(http) = &self.http else {
+            self.waiting.clear();
+            return;
+        };
+        if self.jobs.is_none() {
+            let (jobs, take) = channel();
+            let (tell, told) = channel();
+            let (http, dir) = (Arc::clone(http), self.dir.clone());
+            let thread = std::thread::Builder::new().name("people".into());
+            if thread.spawn(move || work(&take, &tell, &*http, dir)).is_ok() {
+                (self.jobs, self.told) = (Some(jobs), Some(told));
+            }
+        }
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send(Job::Find { names: wanted, imdb });
+        }
+    }
+
+    /// Takes what was found since the last call.
+    pub fn update(&mut self) {
+        let Some(told) = &self.told else { return };
+        for t in told.try_iter() {
+            match t {
+                Told::Person(name, photo) => {
+                    self.waiting.remove(&name);
+                    self.known.insert(name, Known { photo, day: today() });
+                    self.changed = true;
+                }
+                Told::Unknown(name) => {
+                    self.waiting.remove(&name);
+                }
+                Told::Note(line) => self.log.push(line),
+            }
+        }
+        if self.changed && self.waiting.is_empty() {
+            self.changed = false;
+            if self.known.len() > KEPT {
+                let mut days: Vec<u32> = self.known.values().map(|k| k.day).collect();
+                days.sort_unstable();
+                let from = days[days.len() - KEPT * 4 / 5];
+                self.known.retain(|_, k| k.day >= from);
+            }
+            if let (Some(jobs), Ok(text)) = (&self.jobs, serde_json::to_string(&self.known)) {
+                let _ = jobs.send(Job::Save(text));
+            }
+        }
+    }
+
+    pub fn photo(&self, name: &str) -> Photo<'_> {
+        let name = name.trim();
+        match self.known.get(name).map(|k| &k.photo) {
+            Some(Some((url, from))) => Photo::At(url, *from),
+            _ if self.waiting.contains(name) => Photo::Waiting,
+            _ => Photo::Nowhere,
+        }
+    }
+}
+
+// ---------- On the thread that asks ----------
+
+fn work(jobs: &Receiver<Job>, tell: &Sender<Told>, http: &dyn Transport, dir: Option<PathBuf>) {
+    crate::images::lower_thread_priority();
+    let key = dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(KEY_FILE)).ok());
+    let key = key.map(|k| k.trim().to_owned()).filter(|k| k.len() >= 20 && k.is_ascii());
+    let mut rests_until: Option<Instant> = None;
+    for job in jobs {
+        let (names, imdb) = match job {
+            Job::Save(text) => {
+                if let Some(dir) = &dir {
+                    crate::app::write_private(dir, FILE, text.as_bytes());
+                }
+                continue;
+            }
+            Job::Find { names, imdb } => (names, imdb),
+        };
+        let begun = Instant::now();
+        let all = names.len();
+        let mut left = names;
+        let mut by = [0, 0];
+        let mut found = |left: &mut Vec<String>, mut photos: HashMap<String, String>, from: From| {
+            by[from as usize] += photos.len();
+            left.retain(|name| match photos.remove(name) {
+                Some(url) => tell.send(Told::Person(name.clone(), Some((url, from)))).is_err(),
+                None => true,
+            });
+        };
+        if let Some(key) = key.as_ref().filter(|_| rests_until.is_none_or(|t| Instant::now() > t)) {
+            match tmdb(http, key, &left, imdb) {
+                Ok(photos) => found(&mut left, photos, From::Tmdb),
+                Err(e) => {
+                    rests_until = Some(Instant::now() + TMDB_REST);
+                    let _ = tell.send(Told::Note(format!("photos: TMDB does not answer: {e}")));
+                }
+            }
+        }
+        // Whether everybody was asked about whom the rest is unknown to.
+        let mut sure = true;
+        if !left.is_empty() {
+            let mut fails = |who: &str, e: NetError| {
+                sure = false;
+                let _ = tell.send(Told::Note(format!("photos: {who} does not answer: {e}")));
+            };
+            match wikipedia(http, &left) {
+                Ok(photos) => found(&mut left, photos, From::Wikipedia),
+                Err(e) => fails("Wikipedia", e),
+            }
+            if !left.is_empty() && imdb > 0 {
+                // It takes seconds: until then their initials stand there.
+                left.iter().for_each(|name| drop(tell.send(Told::Unknown(name.clone()))));
+                match wikidata(http, &left, imdb) {
+                    Ok(photos) => found(&mut left, photos, From::Wikipedia),
+                    Err(e) => fails("Wikidata", e),
+                }
+            }
+        }
+        for name in left {
+            let _ = tell.send(if sure { Told::Person(name, None) } else { Told::Unknown(name) });
+        }
+        let _ = tell.send(Told::Note(format!(
+            "photos of people: {} of {all} from TMDB, {} from Wikipedia, {} ms",
+            by[0],
+            by[1],
+            begun.elapsed().as_millis()
+        )));
+    }
+}
+
+/// A JSON answer; one the service refused is an error too.
+fn json(http: &dyn Transport, request: &Request) -> Result<Value, NetError> {
+    let r = http.send(request)?;
+    if r.status == 404 {
+        return Ok(Value::Null);
+    }
+    if !r.ok() {
+        return Err(NetError::Connection(format!("status {}", r.status)));
+    }
+    serde_json::from_slice(&r.body).map_err(|_| NetError::Connection("not JSON".into()))
+}
+
+fn encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 3);
+    for b in text.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Both kinds of key TMDB gives: a token goes into the header, the older
+/// short key into the address (the journal keeps no values of those).
+fn tmdb_request(key: &str, path: &str) -> Request {
+    if key.contains('.') {
+        Request { bearer: Some(key.to_owned()), ..Request::get(format!("{TMDB}{path}")) }
+    } else {
+        let and = if path.contains('?') { '&' } else { '?' };
+        Request::get(format!("{TMDB}{path}{and}api_key={key}"))
+    }
+}
+
+/// Photos by name. Namesakes are told apart by the title: whoever is found
+/// must be among those TMDB lists for it, if it knows the title.
+fn tmdb(http: &dyn Transport, key: &str, names: &[String], imdb: u32) -> Result<HashMap<String, String>, NetError> {
+    let crew = if imdb > 0 { credits(http, key, imdb)? } else { None };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let one = || {
+        let mut out: Vec<Result<(String, String), NetError>> = Vec::new();
+        while let Some(name) = names.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            let path = format!("/search/person?include_adult=false&query={}", encode(name));
+            match json(http, &tmdb_request(key, &path)) {
+                Ok(v) => out.extend(choose(&v, crew.as_ref()).map(|photo| Ok((name.clone(), photo)))),
+                Err(e) => {
+                    out.push(Err(e));
+                    break;
+                }
+            }
+        }
+        out
+    };
+    std::thread::scope(|s| {
+        let threads: Vec<_> = (0..4.min(names.len())).map(|_| s.spawn(one)).collect();
+        threads.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect()
+    })
+}
+
+/// Everyone TMDB lists for a title; None if it does not know it.
+fn credits(http: &dyn Transport, key: &str, imdb: u32) -> Result<Option<HashSet<u64>>, NetError> {
+    let v = json(http, &tmdb_request(key, &format!("/find/tt{imdb:07}?external_source=imdb_id")))?;
+    let id = |kind: &str| v[kind][0]["id"].as_u64();
+    let path = match (id("movie_results"), id("tv_results")) {
+        (Some(id), _) => format!("/movie/{id}/credits"),
+        (None, Some(id)) => format!("/tv/{id}/aggregate_credits"),
+        _ => return Ok(None),
+    };
+    let v = json(http, &tmdb_request(key, &path))?;
+    let ids =
+        |list: &str| v[list].as_array().into_iter().flatten().filter_map(|p| p["id"].as_u64()).collect::<Vec<_>>();
+    let all: HashSet<u64> = ids("cast").into_iter().chain(ids("crew")).collect();
+    Ok(Some(all).filter(|a| !a.is_empty()))
+}
+
+/// The photo of the right one among those TMDB found for a name.
+fn choose(found: &Value, crew: Option<&HashSet<u64>>) -> Option<String> {
+    let mut people = found["results"].as_array()?.iter();
+    let person = match crew {
+        Some(crew) => people.find(|p| p["id"].as_u64().is_some_and(|id| crew.contains(&id)))?,
+        None => people.next()?,
+    };
+    let photo = person["profile_path"].as_str().filter(|p| p.starts_with('/'))?;
+    Some(format!("{TMDB_PHOTOS}{photo}"))
+}
+
+/// The titles under which the Russian Wikipedia may have a person:
+/// «Фамилия, Имя», with a surname of one word or of two, and as written.
+fn article_titles(name: &str) -> Vec<String> {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let turned = |n: usize| {
+        let (first, last) = words.split_at(words.len() - n);
+        format!("{}, {}", last.join(" "), first.join(" "))
+    };
+    let mut out = Vec::new();
+    if words.len() >= 2 {
+        out.push(turned(1));
+    }
+    if words.len() >= 3 {
+        out.push(turned(2));
+    }
+    out.push(words.join(" "));
+    out
+}
+
+/// Asks the Russian Wikipedia about articles.
+fn articles(http: &dyn Transport, titles: &[&str], what: &str) -> Result<Value, NetError> {
+    let titles = encode(&titles.join("|"));
+    let url = format!("{WIKIPEDIA}?action=query&format=json&formatversion=2&redirects=1&{what}&titles={titles}");
+    Ok(json(http, &Request::get(url))?["query"].take())
+}
+
+const WITH_PHOTO: &str = "prop=pageimages%7Cpageprops%7Cdescription&ppprop=disambiguation&piprop=thumbnail\
+                          &pithumbsize=250&pilimit=50";
+
+fn wikipedia(http: &dyn Transport, names: &[String]) -> Result<HashMap<String, String>, NetError> {
+    let mut out = HashMap::new();
+    // Pages that only list people of one name, and for whom they were found.
+    let mut lists: Vec<(String, &String)> = Vec::new();
+    // Fifty titles at most in one question.
+    for some in names.chunks(16) {
+        let titles: Vec<(&String, Vec<String>)> = some.iter().map(|n| (n, article_titles(n))).collect();
+        let all: Vec<&str> = titles.iter().flat_map(|t| t.1.iter().map(String::as_str)).collect();
+        let query = articles(http, &all, WITH_PHOTO)?;
+        for (name, titles) in titles {
+            let pages: Vec<&Value> = titles.iter().filter_map(|t| article(&query, t)).collect();
+            if let Some(photo) = pages.iter().find_map(|p| portrait(p)) {
+                out.insert(name.clone(), photo);
+            } else if let Some(list) = pages.iter().find(|p| is_list(p)).and_then(|p| p["title"].as_str()) {
+                lists.push((list.to_owned(), name));
+            }
+        }
+    }
+    if lists.is_empty() {
+        return Ok(out);
+    }
+    // The one of that name who makes films, if there is one only.
+    lists.truncate(16);
+    let all: Vec<&str> = lists.iter().map(|l| l.0.as_str()).collect();
+    let query = articles(http, &all, "generator=links&gpllimit=500&gplnamespace=0&prop=description")?;
+    let right: Vec<(&str, &String)> =
+        lists.iter().filter_map(|(list, name)| Some((only_filmmaker(&query, list)?, *name))).collect();
+    if !right.is_empty() {
+        let all: Vec<&str> = right.iter().map(|r| r.0).collect();
+        let query = articles(http, &all, WITH_PHOTO)?;
+        for (title, name) in right {
+            if let Some(photo) = article(&query, title).and_then(portrait) {
+                out.insert(name.clone(), photo);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The article a title leads to.
+fn article<'a>(query: &'a Value, title: &'a str) -> Option<&'a Value> {
+    let follow = |list: &str, from: &str| {
+        let steps = query[list].as_array()?;
+        steps.iter().find(|s| s["from"] == from)?["to"].as_str()
+    };
+    let title = follow("normalized", title).unwrap_or(title);
+    let title = follow("redirects", title).unwrap_or(title);
+    query["pages"].as_array()?.iter().find(|p| p["title"] == title)
+}
+
+fn is_list(page: &Value) -> bool {
+    !page["pageprops"]["disambiguation"].is_null()
+}
+
+/// How the trades of those a card names begin, and the trades of namesakes
+/// that such people have as well.
+const FILM: [&str; 11] = [
+    "актёр",
+    "актер",
+    "актрис",
+    "режисс",
+    "сценарист",
+    "продюсер",
+    "оператор",
+    "кинема",
+    "киноак",
+    "каскад",
+    "мультипликат",
+];
+const STAGE: [&str; 9] = ["комик", "юморист", "певец", "певиц", "музыкант", "рэпер", "телеведущ", "модель", "театр"];
+
+fn does(about: &str, trades: &[&str]) -> bool {
+    let about = about.to_lowercase();
+    trades.iter().any(|t| about.contains(t))
+}
+
+/// The photo of an article, if it is about somebody who makes films.
+fn portrait(page: &Value) -> Option<String> {
+    let about = page["description"].as_str().unwrap_or("");
+    if is_list(page) || !(does(about, &FILM) || does(about, &STAGE)) {
+        return None;
+    }
+    let photo = page["thumbnail"]["source"].as_str().filter(|u| u.starts_with("https://"))?;
+    // What follows the address says only who asked.
+    Some(photo.split('?').next().unwrap_or(photo).to_owned())
+}
+
+/// Among the links of a page listing people of one name, the only one of a
+/// filmmaker, else of somebody from the stage.
+fn only_filmmaker<'a>(query: &'a Value, list: &str) -> Option<&'a str> {
+    let base = list.split(" (").next().unwrap_or(list);
+    let of_that_name = |p: &&Value| {
+        let title = p["title"].as_str().unwrap_or("");
+        let about = p["description"].as_str().unwrap_or("");
+        title.starts_with(base) && title != list && !about.contains("страница значений")
+    };
+    let people: Vec<&Value> = query["pages"].as_array()?.iter().filter(of_that_name).collect();
+    for trades in [&FILM[..], &STAGE[..]] {
+        let is = |p: &&&Value| {
+            does(p["title"].as_str().unwrap_or(""), trades) || does(p["description"].as_str().unwrap_or(""), trades)
+        };
+        let some: Vec<&&Value> = people.iter().filter(is).collect();
+        match some[..] {
+            [] => {}
+            [one] => return one["title"].as_str(),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Photos of the people Wikidata lists for the title of that number on IMDb,
+/// by all the names it has for them.
+fn wikidata(http: &dyn Transport, names: &[String], imdb: u32) -> Result<HashMap<String, String>, NetError> {
+    let latin = names.iter().any(|n| n.chars().any(|c| c.is_ascii_alphabetic()));
+    let languages = if latin { r#""ru","uk","en""# } else { r#""ru","uk""# };
+    // Cast, directors, creators, writers; labels and other names.
+    let query = format!(
+        "SELECT ?n ?img WHERE {{ ?f wdt:P345 \"tt{imdb:07}\"; wdt:P161|wdt:P57|wdt:P170|wdt:P58 ?p . \
+         ?p wdt:P18 ?img ; rdfs:label|skos:altLabel ?n . FILTER(LANG(?n) IN ({languages})) }}"
+    );
+    let v = json(http, &Request::get(format!("{WIKIDATA}?format=json&query={}", encode(&query))))?;
+    let rows = v["results"]["bindings"].as_array().map_or(&[][..], Vec::as_slice);
+    let known: Vec<(Vec<char>, &str)> =
+        rows.iter().filter_map(|r| Some((letters(r["n"]["value"].as_str()?), r["img"]["value"].as_str()?))).collect();
+    let mut out = HashMap::new();
+    for name in names {
+        let is = letters(name);
+        let one = known.iter().find(|k| k.0 == is).or_else(|| known.iter().find(|k| nearly(&k.0, &is)));
+        if let Some(file) = one.and_then(|k| k.1.rsplit_once("/Special:FilePath/")) {
+            let photo = format!("https://commons.wikimedia.org/wiki/Special:FilePath/{}?width=250", file.1);
+            out.insert(name.clone(), photo);
+        }
+    }
+    Ok(out)
+}
+
+fn letters(name: &str) -> Vec<char> {
+    let small = name.chars().flat_map(char::to_lowercase).filter(|c| c.is_alphanumeric());
+    small.map(|c| if c == 'ё' { 'е' } else { c }).collect()
+}
+
+/// The same name spelt another way: one letter in eight may differ.
+fn nearly(a: &[char], b: &[char]) -> bool {
+    let allowed = a.len().min(b.len()) / 8;
+    if allowed == 0 || a.len().abs_diff(b.len()) > allowed {
+        return false;
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut before = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.iter().enumerate() {
+            let cost = (before + usize::from(x != y)).min(row[j] + 1).min(row[j + 1] + 1);
+            before = std::mem::replace(&mut row[j + 1], cost);
+        }
+    }
+    row[b.len()] <= allowed
+}
+
+/// The letters that stand for somebody without a photo.
+pub fn initials(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let first = |w: Option<&&str>| w.and_then(|w| w.chars().find(|c| c.is_alphanumeric()));
+    let last = if words.len() > 1 { words.last() } else { None };
+    first(words.first()).into_iter().chain(first(last)).flat_map(char::to_uppercase).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::Response;
+    use std::sync::Mutex;
+
+    /// Answers by the first part of an address that fits.
+    struct Service {
+        answers: Vec<(&'static str, u16, String)>,
+        asked: Mutex<Vec<Request>>,
+    }
+
+    impl Transport for Service {
+        fn send(&self, r: &Request) -> Result<Response, NetError> {
+            self.asked.lock().unwrap().push(r.clone());
+            let (_, status, body) =
+                self.answers.iter().find(|a| r.url.contains(a.0)).ok_or(NetError::Connection("Dns Failed".into()))?;
+            Ok(Response { status: *status, body: body.clone().into_bytes(), elapsed: Duration::ZERO })
+        }
+    }
+
+    fn service(answers: &[(&'static str, u16, &str)]) -> Service {
+        Service { answers: answers.iter().map(|a| (a.0, a.1, a.2.to_owned())).collect(), asked: Mutex::default() }
+    }
+
+    const TWO: &str = r#"{"results":[{"id":5,"profile_path":"/five.jpg"},{"id":9,"profile_path":"/nine.jpg"}]}"#;
+
+    #[test]
+    fn tmdb_tells_namesakes_apart_by_the_title() {
+        let names = vec!["Анна Пример".to_owned()];
+        let answers = [
+            ("/find/tt0000123", 200, r#"{"movie_results":[{"id":77}],"tv_results":[]}"#),
+            ("/movie/77/credits", 200, r#"{"cast":[{"id":9}],"crew":[{"id":2}]}"#),
+            ("/search/person", 200, TWO),
+        ];
+        let s = service(&answers);
+        let photos = tmdb(&s, "aa.bb.cc", &names, 123).unwrap();
+        assert_eq!(photos["Анна Пример"], "https://image.tmdb.org/t/p/w185/nine.jpg");
+        let asked = s.asked.lock().unwrap();
+        assert!(asked.iter().all(|r| r.bearer.as_deref() == Some("aa.bb.cc") && !r.url.contains("aa.bb")));
+        // The older key; a title TMDB does not know: the first of them.
+        let s = service(&[("/find/", 200, r#"{"movie_results":[],"tv_results":[]}"#), ("/search/person", 200, TWO)]);
+        let photos = tmdb(&s, "0123456789abcdef0123", &names, 123).unwrap();
+        assert_eq!(photos["Анна Пример"], "https://image.tmdb.org/t/p/w185/five.jpg");
+        assert!(s.asked.lock().unwrap().iter().all(|r| r.url.ends_with("api_key=0123456789abcdef0123")));
+        // Somebody else of this name only: no photo is better than a wrong one.
+        assert_eq!(choose(&serde_json::from_str(TWO).unwrap(), Some(&HashSet::from([4]))), None);
+    }
+
+    #[test]
+    fn wikipedia_is_asked_for_both_ways_of_a_name_and_only_filmmakers_count() {
+        assert_eq!(article_titles("Анна Пример"), ["Пример, Анна", "Анна Пример"]);
+        assert_eq!(article_titles("Хуан Дель Пример"), ["Пример, Хуан Дель", "Дель Пример, Хуан", "Хуан Дель Пример"]);
+        let page = |title: &str, about: &str, more: &str| {
+            format!(
+                r#"{{"title":"{title}","description":"{about}","thumbnail":{{"source":"https://u/{title}.jpg"}}{more}}}"#
+            )
+        };
+        let answer = format!(
+            r#"{{"query":{{"redirects":[{{"from":"Борис Образцов","to":"Образцов, Борис Петрович"}}],"pages":[{},{},{},{}]}}}}"#,
+            page("Пример, Анна", "вымышленная актриса", ""),
+            page("Образцов, Борис Петрович", "вымышленный режиссёр", ""),
+            page("Тестов, Иван", "вымышленный политик", ""),
+            page("Макетов, Пётр", "страница значений", r#","pageprops":{"disambiguation":""}"#)
+        );
+        let links = r#"{"query":{"pages":[
+            {"title":"Макетов, Пётр Петрович","description":"вымышленный певец"},
+            {"title":"Макетов, Пётр Ильич (актёр)"},
+            {"title":"Макетов, Пётр Ильич","description":"страница значений актёров"},
+            {"title":"Макетова, Анна","description":"актриса"},
+            {"title":"Макетов","description":"страница значений"}]}}"#;
+        let chosen = format!(
+            r#"{{"query":{{"pages":[{}]}}}}"#,
+            page("Макетов, Пётр Ильич (актёр)", "вымышленный киноактёр", "")
+        );
+        let s = service(&[
+            ("generator=links", 200, links),
+            ("titles=%D0%9C%D0%B0%D0%BA%D0%B5%D1%82%D0%BE%D0%B2%2C%20%D0%9F%D1%91%D1%82%D1%80%20", 200, &chosen),
+            ("ru.wikipedia.org", 200, &answer),
+        ]);
+        let names = ["Анна Пример", "Борис Образцов", "Иван Тестов", "Пётр Макетов"].map(str::to_owned);
+        let photos = wikipedia(&s, &names).unwrap();
+        assert_eq!(photos.len(), 3, "{photos:?}");
+        assert_eq!(photos["Пётр Макетов"], "https://u/Макетов, Пётр Ильич (актёр).jpg");
+        assert_eq!(photos["Борис Образцов"], "https://u/Образцов, Борис Петрович.jpg");
+        assert_eq!(s.asked.lock().unwrap().len(), 3, "all names, whom the list means, his photo");
+        // Two filmmakers of one name: nobody knows which.
+        let two = r#"{"pages":[{"title":"Ю, А (актёр)"},{"title":"Ю, А (режиссёр)"},{"title":"Ю, А (певец)"}]}"#;
+        assert_eq!(only_filmmaker(&serde_json::from_str(two).unwrap(), "Ю, А"), None);
+    }
+
+    #[test]
+    fn wikidata_knows_the_people_of_a_title_under_all_their_names() {
+        let row = |name: &str, file: &str| {
+            format!(r#"{{"n":{{"value":"{name}"}},"img":{{"value":"http://c/wiki/Special:FilePath/{file}"}}}}"#)
+        };
+        let rows = [row("Пак Приме Рын", "One%20photo.jpg"), row("Эмма Образцова", "b.jpg"), row("Ян Ли", "c.jpg")];
+        let answer = format!(r#"{{"results":{{"bindings":[{}]}}}}"#, rows.join(","));
+        let s = service(&[("query.wikidata.org", 200, &answer)]);
+        let names = ["Пак Приме-рын", "Эма Образцова", "Ян Лу", "Emma"].map(str::to_owned);
+        let photos = wikidata(&s, &names, 123).unwrap();
+        assert_eq!(
+            photos["Пак Приме-рын"],
+            "https://commons.wikimedia.org/wiki/Special:FilePath/One%20photo.jpg?width=250"
+        );
+        assert!(photos.contains_key("Эма Образцова"), "one letter less");
+        assert_eq!(photos.len(), 2, "a short name must be the same: {photos:?}");
+        let asked = s.asked.lock().unwrap();
+        assert!(asked[0].url.contains("tt0000123") && asked[0].url.contains("%22en%22"));
+    }
+
+    #[test]
+    fn what_was_found_is_kept_and_what_could_not_be_asked_is_asked_again() {
+        let dir = std::env::temp_dir().join(format!("kpuppy-people-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(KEY_FILE), "0123456789abcdef0123456789abcdef\n").unwrap();
+        let wait = |p: &mut People| {
+            let begun = Instant::now();
+            while !p.waiting.is_empty() && begun.elapsed().as_secs() < 5 {
+                p.update();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        // TMDB is blocked, Wikipedia knows one of two.
+        let answer = r#"{"query":{"pages":[{"title":"Пример, Анна","description":"актриса","thumbnail":{"source":"https://u/a.jpg"}}]}}"#;
+        let http: Arc<dyn Transport> = Arc::new(service(&[("ru.wikipedia.org", 200, answer)]));
+        let mut p = People::new(Some(dir.clone()), Some(http));
+        p.ask(&["Анна Пример", "Иван Тестов"], 0);
+        assert_eq!(p.photo("Анна Пример"), Photo::Waiting);
+        wait(&mut p);
+        assert_eq!(p.photo("Анна Пример"), Photo::At("https://u/a.jpg", From::Wikipedia));
+        assert_eq!(p.photo("Иван Тестов"), Photo::Nowhere);
+        std::thread::sleep(Duration::from_millis(50));
+        p.update();
+        assert!(p.log.iter().all(|l| !l.contains("Пример")), "{:?}", p.log);
+        // The next run knows it without asking; without a network nothing is
+        // taken for an answer.
+        let begun = Instant::now();
+        while !dir.join(FILE).exists() && begun.elapsed().as_secs() < 5 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        let http: Arc<dyn Transport> = Arc::new(service(&[]));
+        let mut p = People::new(Some(dir.clone()), Some(http));
+        p.ask(&["Анна Пример", "Ольга Новая"], 0);
+        assert_eq!(p.photo("Анна Пример"), Photo::At("https://u/a.jpg", From::Wikipedia));
+        wait(&mut p);
+        assert!(!p.known.contains_key("Ольга Новая"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn initials_stand_for_a_photo() {
+        assert_eq!(initials("анна Мария Пример"), "АП");
+        assert_eq!(initials("Яша"), "Я");
+        assert_eq!(initials("50 Cent"), "5C");
+        assert_eq!(initials(""), "");
+    }
+}

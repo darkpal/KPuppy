@@ -66,6 +66,8 @@ pub struct Painter<'a> {
     pub live: bool,
     /// Where the pointer is on the screen while it leads.
     pub pointer: Option<(f32, f32)>,
+    /// Whose photo is where.
+    pub people: &'a crate::people::People,
 }
 
 impl Painter<'_> {
@@ -839,18 +841,45 @@ pub fn draw_empty(p: &mut Painter, text: &str) {
 /// A chip: its text and an icon; returns its width.
 #[allow(clippy::too_many_arguments)]
 pub fn chip(p: &mut Painter, id: u64, x: f32, y: f32, icon: Option<Icon>, text: &str, on: bool, focused: bool) -> f32 {
-    let w = chip_width(p, icon, text, on);
+    chip_with(p, id, x, y, icon.map_or(Sign::None, Sign::Icon), text, on, focused)
+}
+
+/// What stands before a chip's text.
+#[derive(Clone, Copy)]
+pub enum Sign {
+    None,
+    Icon(Icon),
+    /// The remote's colour key that does the same, by its number of dots.
+    Key(usize),
+}
+
+impl Sign {
+    fn width(self) -> f32 {
+        match self {
+            Sign::None => 0.0,
+            Sign::Icon(i) => chip_icon(i) + 8.0,
+            Sign::Key(_) => look::KEY_W + 14.0,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn chip_with(p: &mut Painter, id: u64, x: f32, y: f32, sign: Sign, text: &str, on: bool, focused: bool) -> f32 {
+    let w = 44.0 + sign.width() + p.measure(if on { MEDIUM } else { REGULAR }, 26.0, text);
     let held = look::held(p, id, focused).clamp(0.0, 1.0);
     let fill = look::blend(if on { theme::RAISED_HI } else { theme::CHIP }, theme::RAISED_HI, held);
     p.round_rect(x, y, w, CHIP_H, theme::BUTTON_RADIUS, fill);
-    let mut at = x + 22.0;
+    let at = x + 22.0;
     let color = if on || focused { WHITE } else { theme::TEXT_BODY };
-    if let Some(icon) = icon {
-        let side = chip_icon(icon);
-        p.icon(icon, at - 2.0, y + (CHIP_H - side) / 2.0, side, color);
-        at += side + 8.0;
+    match sign {
+        Sign::Icon(icon) => {
+            let side = chip_icon(icon);
+            p.icon(icon, at - 2.0, y + (CHIP_H - side) / 2.0, side, color);
+        }
+        Sign::Key(dots) => look::key(p, at - 2.0, y + CHIP_H / 2.0, dots, 1.0),
+        Sign::None => {}
     }
-    p.text_box(if on { MEDIUM } else { REGULAR }, 26.0, CHIP_H, at, y, text, color, w);
+    p.text_box(if on { MEDIUM } else { REGULAR }, 26.0, CHIP_H, at + sign.width(), y, text, color, w);
     if focused {
         look::focus_button(p, id, [x, y, w, CHIP_H], theme::BUTTON_RADIUS);
     }
@@ -865,7 +894,7 @@ fn chip_icon(icon: Icon) -> f32 {
 }
 
 pub fn chip_width(p: &mut Painter, icon: Option<Icon>, text: &str, on: bool) -> f32 {
-    let sign = icon.map_or(0.0, |i| chip_icon(i) + 8.0);
+    let sign = icon.map_or(Sign::None, Sign::Icon).width();
     44.0 + sign + p.measure(if on { MEDIUM } else { REGULAR }, 26.0, text)
 }
 

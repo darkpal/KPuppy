@@ -477,6 +477,11 @@ impl SettingsPage {
                 }
             }
         }
+        if p.people.tmdb {
+            // In these words, as TMDB wants them.
+            let text = "This product uses the TMDB API but is not endorsed or certified by TMDB.";
+            p.text_box(REGULAR, 22.0, 30.0, x, view.1 - 72.0, text, theme::TEXT_3, w + 160.0);
+        }
         self.draw_choices(p, view);
     }
 

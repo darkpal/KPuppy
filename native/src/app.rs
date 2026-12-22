@@ -26,6 +26,7 @@ use crate::item::ItemPage;
 use crate::journal::Journal;
 use crate::net::Transport;
 use crate::pages::PageOut;
+use crate::people::People;
 use crate::player::{Opener, Player, Stream};
 use crate::sdl::{Event, event_type_name, window_event, window_event_name};
 use crate::search_page::{Ears, SearchPage};
@@ -135,6 +136,8 @@ pub struct Network {
     pub dir: Option<PathBuf>,
     /// Sent when registering the device (POST /v1/device/notify).
     pub hardware: String,
+    /// For the photos of people (src/people.rs); none: no photos.
+    pub photos: Option<Arc<dyn Transport>>,
 }
 
 /// Buttons of the diagnostics screen, top to bottom.
@@ -189,6 +192,8 @@ pub struct App {
     pub hide_pointer: bool,
     /// Cards on the stack, bottom first.
     pub items: Vec<ItemPage>,
+    /// Photos of the people of titles.
+    pub people: People,
     pub seasons: Vec<SeasonsPage>,
     pub player: Option<Player>,
     /// Streams unloading; the video window stays until they let go.
@@ -318,6 +323,7 @@ impl App {
             navigation_log: None,
             hide_pointer: false,
             items: Vec::new(),
+            people: People::new(None, None),
             seasons: Vec::new(),
             player: None,
             releasing: Vec::new(),
@@ -357,6 +363,7 @@ impl App {
         }
         self.browse_settings(network.dir.clone(), now);
         self.api = Some(Api::new(Arc::clone(&network.transport), session, network.base.clone(), 3));
+        self.people = People::new(network.dir.clone(), network.photos.clone());
         if logged_in {
             let saved = network.dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(HOME_FILE)).ok());
             let rows = saved.map_or(0, |s| self.browse.feed.load_home(&s));
@@ -680,7 +687,9 @@ impl App {
             if let Some(dir) = &network.dir {
                 let _ = std::fs::remove_file(dir.join(HOME_FILE));
                 let _ = std::fs::remove_file(dir.join(TILES_FILE));
+                let _ = std::fs::remove_file(dir.join(crate::people::FILE));
             }
+            self.people = People::new(network.dir.clone(), network.photos.clone());
             let session = Arc::new(Session::open(network.dir.as_ref().map(|d| d.join(SESSION_FILE))));
             self.api = Some(Api::new(Arc::clone(&network.transport), session, network.base.clone(), 3));
         }
@@ -1729,6 +1738,14 @@ impl App {
         self.drain_focus_events(now);
         for page in &mut self.items {
             page.update(now);
+            if std::mem::take(&mut page.photos_wanted) {
+                let imdb = page.details.as_ref().map_or(0, |d| d.imdb_id);
+                self.people.ask(&page.people(), imdb);
+            }
+        }
+        self.people.update();
+        for line in self.people.log.drain(..) {
+            self.journal.log(ms(now), "info", &line);
         }
         let old = |at: f64| now - at > LEFT_FOR;
         self.left.card.take_if(|(_, at)| old(*at));
@@ -2230,7 +2247,10 @@ mod tests {
             let mut app = App::default();
             let base = String::from("https://api.invalid");
             let transport: Arc<dyn Transport> = Arc::new(Nobody);
-            app.connect(Network { transport, base, dir: Some(dir.clone()), hardware: String::new() }, 0.0);
+            app.connect(
+                Network { transport, base, dir: Some(dir.clone()), hardware: String::new(), photos: None },
+                0.0,
+            );
             app
         };
         started(&dir).browse.pages.search.recent.borrow_mut().add("маяк");

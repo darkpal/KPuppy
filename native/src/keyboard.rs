@@ -67,11 +67,11 @@ pub enum Special {
 }
 
 const SPECIALS: [(Special, usize); 6] = [
-    (Special::Layout, 2),
-    (Special::Space, 4),
-    (Special::Voice, 1),
+    (Special::Layout, 1),
+    (Special::Space, 3),
+    (Special::Voice, 2),
     (Special::Backspace, 1),
-    (Special::Clear, 2),
+    (Special::Clear, 3),
     (Special::Done, 1),
 ];
 
@@ -83,7 +83,7 @@ pub enum KeyOut {
     Typed,
     /// «Done» or Back: typing is over.
     Done,
-    /// The microphone key.
+    /// The microphone key, or the green one of the remote.
     System,
     /// The focus leaves the keyboard: up from its first row, left from its
     /// first column, right from its last, down from its last row.
@@ -162,6 +162,9 @@ impl Keyboard {
             }
             Button::Ok => return self.activate(),
             Button::Back => return KeyOut::Done,
+            // The colour keys drawn on the microphone's key and on «Clear».
+            Button::Green => return KeyOut::System,
+            Button::Red => return self.clear(),
             _ => return KeyOut::None,
         }
         KeyOut::None
@@ -180,10 +183,7 @@ impl Keyboard {
                     self.text.pop();
                     KeyOut::Typed
                 }
-                Special::Clear => {
-                    self.text.clear();
-                    KeyOut::Typed
-                }
+                Special::Clear => self.clear(),
                 Special::Done => KeyOut::Done,
             };
         }
@@ -191,6 +191,14 @@ impl Keyboard {
             Some(&c) => self.type_char(c),
             None => KeyOut::None,
         }
+    }
+
+    fn clear(&mut self) -> KeyOut {
+        if self.text.is_empty() {
+            return KeyOut::None;
+        }
+        self.text.clear();
+        KeyOut::Typed
     }
 
     /// The focus on «Done» (after the TV's keyboard was opened).
@@ -284,11 +292,23 @@ impl Keyboard {
             } else {
                 (self.row_keys(row)[col].to_string(), None)
             };
+            // Beside the sign, the key of the remote that does the same.
+            let dots = match (row, SPECIALS.get(col)) {
+                (4, Some((Special::Clear, _))) => 1,
+                (4, Some((Special::Voice, _))) => 2,
+                _ => 0,
+            };
+            let size = if row == 4 { 28.0 } else { 32.0 };
+            let sign = if icon.is_some() { 36.0 } else { p.measure(MEDIUM, size, &label) };
+            let beside = if dots > 0 { look::KEY_W + 14.0 } else { 0.0 };
+            let mid = r[0] + (r[2] + beside) / 2.0;
+            if dots > 0 {
+                look::key(p, mid - sign / 2.0 - beside, r[1] + r[3] / 2.0, dots, 1.0);
+            }
             if let Some(icon) = icon {
-                p.icon(icon, r[0] + (r[2] - 36.0) / 2.0, r[1] + (r[3] - 36.0) / 2.0, 36.0, WHITE);
+                p.icon(icon, mid - sign / 2.0, r[1] + (r[3] - sign) / 2.0, sign, WHITE);
             } else {
-                let size = if row == 4 { 28.0 } else { 32.0 };
-                p.text_centred(MEDIUM, size, r[3], r[0] + r[2] / 2.0, r[1], &label, WHITE);
+                p.text_centred(MEDIUM, size, r[3], mid, r[1], &label, WHITE);
             }
             if focused {
                 look::focus_button(p, id, [kx, ky, kw, kh], 10.0);
@@ -325,8 +345,7 @@ mod tests {
         k.press(Button::Ok);
         assert_eq!(k.text, "аб2");
         k.press(Button::Down);
-        assert_eq!((k.row, k.col), (4, 0), "column 1 is under the layout key");
-        k.press(Button::Right);
+        assert_eq!((k.row, k.col), (4, 1), "column 1 is above the space");
         assert_eq!(k.press(Button::Ok), KeyOut::Typed, "space");
         assert_eq!(k.press(Button::Ok), KeyOut::None, "no double space");
         k.press(Button::Right);
@@ -336,7 +355,7 @@ mod tests {
         assert_eq!(k.text, "аб2", "backspace took the space");
         assert_eq!(k.press(Button::Down), KeyOut::Down);
         k.press(Button::Up);
-        assert_eq!((k.row, k.col), (3, 7), "the backspace key's column");
+        assert_eq!((k.row, k.col), (3, 6), "the backspace key's column");
         // What the TV's keyboard sends: one line, no double spaces.
         assert!(k.insert("  ve\nry"));
         assert_eq!(k.text, "аб2 ve ry");
@@ -352,6 +371,11 @@ mod tests {
         assert_eq!(k.press(Button::Left), KeyOut::Left);
         assert_eq!(k.press(Button::Up), KeyOut::Up);
         assert_eq!(k.press(Button::Back), KeyOut::Done);
+        // The colour keys drawn on two of its keys.
+        assert_eq!(k.press(Button::Green), KeyOut::System);
+        assert_eq!(k.press(Button::Red), KeyOut::Typed);
+        assert_eq!(k.press(Button::Red), KeyOut::None, "nothing left to clear");
+        assert!(k.text.is_empty());
         // Every letter row has eleven keys.
         for l in [Layout::Ru, Layout::Uk, Layout::En] {
             assert!(l.rows().iter().all(|r| r.chars().count() == COLUMNS), "{l:?}");

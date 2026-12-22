@@ -16,6 +16,7 @@ use crate::item::{Focus, Hit, ItemPage};
 use crate::light::{Kind as Lamp, POSTER_FRAME};
 use crate::look::{self, CardDraw, Frame, Kind, Label, alpha};
 use crate::motion::{FADE, Key, LAYER, SCROLL, mix};
+use crate::people::{From, Photo};
 use crate::seasons::{self, SeasonsPage};
 use crate::stage::{self, KeptPanel, Place};
 use crate::text::{MEDIUM, REGULAR};
@@ -57,10 +58,14 @@ const PLOT_W: f32 = 860.0;
 const FACTS_X: f32 = 1108.0;
 const FACT_X: f32 = 1280.0;
 const FACT_LINE: f32 = 38.0;
-/// The people, in one row above the similar titles.
-const PEOPLE_Y: f32 = 458.0;
-const PEOPLE_H: f32 = 148.0;
-const PERSON_GAP: f32 = 44.0;
+/// The people, in one row above the similar titles: what they did, a round
+/// portrait, the name in two lines.
+const PEOPLE_Y: f32 = 440.0;
+const PEOPLE_H: f32 = 302.0;
+const FACE: f32 = 144.0;
+const FACE_Y: f32 = 50.0;
+const PERSON_W: f32 = 178.0;
+const PERSON_STEP: f32 = 188.0;
 /// The genres at the end of the page.
 const GENRE_H: f32 = 56.0;
 
@@ -717,51 +722,103 @@ fn draw_people(p: &mut Painter, page: &ItemPage, y: f32, live: bool, view: (f32,
         return;
     }
     let directors = page.directors();
-    let mut end = 0.0;
-    let mut places = Vec::with_capacity(people.len());
-    for (i, name) in people.iter().enumerate() {
-        if i == directors && directors > 0 {
-            end += 28.0;
-        }
-        let w = p.measure(MEDIUM, 32.0, name).min(560.0);
-        places.push((end, w));
-        end += w + PERSON_GAP;
-    }
+    // The cast stands a little apart from the directors.
+    let place = |i: usize| i as f32 * PERSON_STEP + if directors > 0 && i >= directors { 26.0 } else { 0.0 };
     let room = view.0 - theme::RIGHT - LEFT;
-    let (x, w) = places[page.person_focus.min(people.len() - 1)];
-    let to = (x + w / 2.0 - room * 0.55).clamp(0.0, (end - PERSON_GAP - room).max(0.0));
-    let scroll = p.motion.to(Key("card", page.serial, 4), to, SCROLL);
+    let whole = place(people.len() - 1) + PERSON_W;
+    let to = (place(page.person_focus.min(people.len() - 1)) + PERSON_W / 2.0 - room * 0.55).max(0.0);
+    let scroll = p.motion.to(Key("card", page.serial, 4), to.min((whole - room).max(0.0)), SCROLL);
+    // Whose photos these are.
+    let mut from: Vec<&'static str> = Vec::new();
+    for name in &people {
+        if let Photo::At(_, source) = p.people.photo(name) {
+            let source = match source {
+                From::Tmdb => "TMDB",
+                From::Wikipedia => tr(p.lang, "wikipedia"),
+            };
+            if !from.contains(&source) {
+                from.push(source);
+            }
+        }
+    }
+    if !from.is_empty() {
+        let a = look::appear(p, "photos-from", page.serial);
+        let text = tr_with(p.lang, "photosFrom", &[("from", &from.join(", "))]);
+        let w = p.measure(REGULAR, 22.0, &text);
+        p.text_box(REGULAR, 22.0, 34.0, view.0 - theme::RIGHT - w, y, &text, alpha(theme::TEXT_3, a), w + 4.0);
+    }
     p.beside(LEFT);
     let label = |p: &mut Painter, x: f32, key: &'static str| {
         p.text_box(REGULAR, 26.0, 34.0, LEFT + x, y, tr(p.lang, key), theme::TEXT_2, 400.0);
     };
     if directors > 0 {
-        label(p, places[0].0 - scroll, "roleDirector");
+        label(p, -scroll, "roleDirector");
     }
     if directors < people.len() {
         // At the left while the rest of them pass.
-        label(p, (places[directors].0 - scroll).max(0.0), "roleCast");
+        label(p, (place(directors) - scroll).max(0.0), "roleCast");
     }
     let focused = live && page.focus == Focus::Cast;
-    for (i, (name, &(x, w))) in people.iter().zip(&places).enumerate() {
-        let x = LEFT + x - scroll;
-        if x > view.0 || x + w < LEFT - 62.0 {
+    for (i, name) in people.iter().enumerate() {
+        let x = LEFT + place(i) - scroll;
+        if x > view.0 || x + PERSON_W < LEFT - 62.0 {
             continue;
         }
         let on = focused && page.meta_focus == i;
         let id = look::name_of("person", page.serial, i as u64);
-        let rect = [x - 16.0, y + 46.0, w + 32.0, 48.0];
-        let held = look::held(p, id, on).clamp(0.0, 1.0);
-        p.round_rect(rect[0], rect[1], rect[2], rect[3], 10.0, alpha(Color([255, 255, 255, 46]), held));
-        p.text_box(MEDIUM, 32.0, 48.0, x, rect[1], name, WHITE, w + 2.0);
-        if on {
-            look::focus_button(p, id, rect, 10.0);
-        }
+        draw_person(p, name, id, x, y + FACE_Y, on);
         if live {
-            add_hit(p, page, rect, Hit::Person(i));
+            add_hit(p, page, [x, y + FACE_Y, PERSON_W, PEOPLE_H - FACE_Y - 36.0], Hit::Person(i));
         }
     }
     p.whole();
+}
+
+/// A round portrait and the name under it. Without a photo the initials
+/// stand there; until it is known whether there is one, nothing does.
+fn draw_person(p: &mut Painter, name: &str, id: u64, x: f32, y: f32, on: bool) {
+    let held = look::held(p, id, on);
+    let press = if on { p.pressed } else { 0.0 };
+    let k = 1.0 + 0.05 * held - 0.03 * press;
+    let side = FACE * k;
+    let mid = x + FACE / 2.0;
+    let (fx, fy) = (mid - side / 2.0, y + (FACE - side) / 2.0);
+    let s = p.s;
+    let photo = p.people.photo(name);
+    let mut shown = 0.0;
+    let mut texture = None;
+    if let Photo::At(url, _) = photo {
+        let px = p.px(FACE * 1.05) as u32;
+        let key = ImageKey { id: crate::images::url_hash(url), width: px, height: px };
+        if let Some((t, age)) = p.images.get(key, 30, || Source::Face(url.to_owned())) {
+            shown = (age / look::FADE_IN).min(1.0);
+            texture = Some(t);
+        }
+    }
+    if shown < 1.0 {
+        let c = look::blend(theme::RAISED, theme::RAISED_HI, held.clamp(0.0, 1.0));
+        p.round_rect(fx, fy, side, side, side / 2.0, c);
+        let nobody = p.motion.to(Key("initials", id, 0), if photo == Photo::Nowhere { 1.0 } else { 0.0 }, FADE);
+        if nobody > 0.01 {
+            let letters = crate::people::initials(name);
+            let w = p.measure(MEDIUM, 50.0, &letters);
+            let c = alpha(theme::TEXT_2, nobody.min(1.0));
+            p.text_box(MEDIUM, 50.0, side, mid - w / 2.0, fy, &letters, c, w + 4.0);
+        }
+    }
+    if let Some(t) = texture {
+        p.gfx.image(&t, fx * s, fy * s, side * s, side * s, side / 2.0 * s, (255.0 * shown) as u8);
+    }
+    if on {
+        look::focus_button(p, id, [fx, fy, side, side], side / 2.0);
+    }
+    // The first name over the last one.
+    let (first, last) = name.trim().rsplit_once(' ').unwrap_or((name, ""));
+    let c = look::blend(theme::TEXT_BODY, WHITE, held.clamp(0.0, 1.0));
+    for (i, part) in [first, last].into_iter().filter(|t| !t.is_empty()).enumerate() {
+        let w = p.measure(MEDIUM, 25.0, part).min(PERSON_W);
+        p.text_box(MEDIUM, 25.0, 31.0, mid - w / 2.0, y + FACE + 14.0 + 31.0 * i as f32, part, c, w + 2.0);
+    }
 }
 
 /// A row of titles like this one.

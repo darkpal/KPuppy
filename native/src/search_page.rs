@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use crate::api::{Answer, Call, Data, Ticket};
 use crate::browse::{FILTERS_TOP, OPTION_H, PANEL_TOP};
-use crate::browse_ui::{Painter, PanelRow, WHITE, chip, chip_width, panel, panel_first};
+use crate::browse_ui::{Painter, PanelRow, Sign, WHITE, chip, chip_width, chip_with, panel, panel_first};
 use crate::cardgrid::{self, CardGrid, Key};
 use crate::i18n::{self, Lang, tr, tr_with};
 use crate::icons::Icon;
@@ -255,10 +255,7 @@ impl SearchPage {
         let q = self.query.trim().to_owned();
         self.failed = false;
         if q.chars().count() < 2 {
-            self.grid.set(Vec::new(), Vec::new());
-            self.searched = false;
-            self.searching = false;
-            return;
+            return self.nothing();
         }
         // Numbered across pages, so an answer for a page left behind is
         // never taken for this one's.
@@ -273,8 +270,36 @@ impl SearchPage {
     fn changed(&mut self, now: f64, debounce: bool) {
         self.due = Some(if debounce { now + DEBOUNCE } else { now });
         if self.query.trim().chars().count() < 2 {
-            self.grid.set(Vec::new(), Vec::new());
-            self.searched = false;
+            self.nothing();
+        }
+    }
+
+    /// Too few letters to look for: no titles, and an answer still on its
+    /// way brings none.
+    fn nothing(&mut self) {
+        self.grid.set(Vec::new(), Vec::new());
+        self.searched = false;
+        self.searching = false;
+        self.failed = false;
+        self.due = None;
+        self.seq = 0;
+    }
+
+    /// The red key: the words go, wherever the focus is beside them; from
+    /// the results that is a new search.
+    fn clear(&mut self, now: f64) {
+        self.unheard = None;
+        if self.wide {
+            self.enter_query();
+        }
+        self.keyboard.text = self.query.clone();
+        if self.keyboard.press(Button::Red) == KeyOut::Typed {
+            self.spoken = false;
+            self.query.clear();
+            self.changed(now, true);
+            if self.area == Area::Retry {
+                self.area = Area::Query;
+            }
         }
     }
 
@@ -431,6 +456,10 @@ impl SearchPage {
             self.listen();
             return PageOut::None;
         }
+        if b == Button::Red && self.dropdown.is_none() {
+            self.clear(now);
+            return PageOut::None;
+        }
         if matches!(b, Button::Yellow | Button::Blue) && self.dropdown.is_none() && self.area != Area::Retry {
             self.set_sort(if b == Button::Yellow { Sort::Year } else { Sort::Rating });
             return PageOut::None;
@@ -515,7 +544,7 @@ impl SearchPage {
                 Button::Down if self.wide && self.failed => self.area = Area::Retry,
                 Button::Down if self.wide && !self.grid.is_empty() => self.area = Area::Results,
                 Button::Down if !self.wide => self.area = Area::Query,
-                Button::Ok if self.area == Area::Again => self.enter_query(),
+                Button::Ok if self.area == Area::Again => self.clear(now),
                 Button::Ok => {
                     let (current, count) = if self.area == Area::Type {
                         let options = self.type_options();
@@ -670,14 +699,14 @@ impl SearchPage {
                 let mut x = theme::LEFT;
                 let again = tr(lang, "newSearch");
                 let chips = [
-                    (Some(Icon::ChevronDown), names[0].as_str(), self.kind.is_some(), Area::Type),
-                    (Some(Icon::ChevronDown), names[1].as_str(), self.field.is_some(), Area::Field),
-                    (Some(Icon::Search), again, false, Area::Again),
+                    (Sign::Icon(Icon::ChevronDown), names[0].as_str(), self.kind.is_some(), Area::Type),
+                    (Sign::Icon(Icon::ChevronDown), names[1].as_str(), self.field.is_some(), Area::Field),
+                    (Sign::Key(1), again, false, Area::Again),
                 ];
-                for (i, (icon, text, on, area)) in chips.into_iter().enumerate() {
+                for (i, (sign, text, on, area)) in chips.into_iter().enumerate() {
                     let id = look::name_of("search-chip", i as u64, 0);
                     let focused = has_focus && self.wide && self.area == area;
-                    let w = chip(p, id, x, FILTERS_TOP, icon, text, on, focused);
+                    let w = chip_with(p, id, x, FILTERS_TOP, sign, text, on, focused);
                     if self.wide {
                         buttons[i] = [x, FILTERS_TOP, w, crate::browse::CHIP_H];
                     }
@@ -925,6 +954,45 @@ fn tail_fit(p: &mut Painter, text: &str, max_w: f32) -> String {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn the_red_key_clears_the_words_and_a_late_answer_brings_nothing_back() {
+        let view = (1920.0, 1080.0);
+        let mut s = SearchPage { lang: Lang::Ru, ..SearchPage::default() };
+        s.opened(0.0);
+        s.press(Button::Ok, view, 0.0);
+        s.press(Button::Ok, view, 0.1);
+        s.tick(1.0);
+        let (_, ticket) = s.wanted.pop().unwrap();
+        s.recent.borrow_mut().add("слова");
+        s.press(Button::Red, view, 1.1);
+        assert!(s.query.is_empty() && s.keyboard.text.is_empty() && !s.searching);
+        let items = vec![crate::kinopub::Item { id: 1, ..Default::default() }];
+        s.answer(&ticket, &Ok(Arc::new(Data::Items(items.clone()))));
+        assert!(s.grid.is_empty() && !s.searched);
+        // From beside the keyboard too, and from the results: a new search.
+        s.press(Button::Ok, view, 2.0);
+        s.press(Button::Ok, view, 2.1);
+        s.area = Area::Recent(0);
+        s.press(Button::Red, view, 2.2);
+        assert!(s.query.is_empty() && s.area == Area::Recent(0));
+        s.area = Area::Query;
+        s.press(Button::Ok, view, 3.0);
+        s.press(Button::Ok, view, 3.1);
+        s.tick(4.0);
+        let (_, ticket) = s.wanted.pop().unwrap();
+        s.answer(&ticket, &Ok(Arc::new(Data::Items(items))));
+        s.enter_results();
+        s.press(Button::Red, view, 4.1);
+        assert!(s.query.is_empty() && s.grid.is_empty() && !s.wide && s.area == Area::Query);
+        assert_eq!(s.recent.borrow().words[0], "аа", "the words are among the recent ones");
+        // Not from an open list, which it would leave behind.
+        s.area = Area::Type;
+        s.press(Button::Ok, view, 5.0);
+        assert!(s.dropdown.is_some());
+        s.press(Button::Red, view, 5.1);
+        assert!(s.dropdown.is_some());
+    }
 
     #[test]
     fn typing_waits_then_searches_and_old_answers_are_dropped() {

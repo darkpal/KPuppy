@@ -91,3 +91,5 @@ voiceSpeak	Speak…	Говорите…	Говоріть…	Sprechen Sie…
 voiceNothing	Nothing was heard, try again	Ничего не слышно, попробуйте ещё раз	Нічого не чути, спробуйте ще раз	Nichts gehört, bitte noch einmal
 voiceFailed	The TV cannot recognise speech now	Телевизор сейчас не распознаёт речь	Телевізор зараз не розпізнає мовлення	Der Fernseher erkennt gerade keine Sprache
 voiceMicrophone	The remote's microphone is not available	Микрофон пульта недоступен	Мікрофон пульта недоступний	Mikrofon der Fernbedienung nicht verfügbar
+photosFrom	Photos: {from}	Фото: {from}	Фото: {from}	Fotos: {from}
+wikipedia	Wikipedia	Википедия	Вікіпедія	Wikipedia

@@ -60,6 +60,8 @@ pub enum Source {
     Url(String),
     /// A logo (live TV): fitted whole into the box, see-through around it.
     Logo(String),
+    /// A portrait (src/people.rs): its upper part, where the face is.
+    Face(String),
     /// The light of a picture (light.rs), from the same file.
     Light(String, crate::light::Kind),
 }
@@ -127,6 +129,8 @@ pub fn url_hash(url: &str) -> u64 {
 /// What the workers need to fetch posters from the network.
 pub struct Fetcher {
     pub transport: Arc<dyn Transport>,
+    /// For portraits, which are not KinoPub's.
+    pub portraits: Arc<dyn Transport>,
     pub cache: Option<DiskCache>,
 }
 
@@ -615,7 +619,7 @@ fn worker(shared: &Shared, results: &mpsc::Sender<Decoded>, fetcher: Option<&Fet
                 let (rgba, timing) = load(path, job.key.width, job.key.height);
                 (rgba, timing, false)
             }
-            Source::Url(url) => match fetch(url, fetcher, counters) {
+            Source::Url(url) => match fetch(url, fetcher, false, counters) {
                 Ok((data, read_ms)) => {
                     let mut timing = Timing { read_ms, ..Timing::default() };
                     let rgba = decode(&data, job.key.width, job.key.height, &mut timing);
@@ -631,7 +635,7 @@ fn worker(shared: &Shared, results: &mpsc::Sender<Decoded>, fetcher: Option<&Fet
                 }
                 Err((e, retry)) => (Err(e), Timing::default(), retry),
             },
-            Source::Light(url, kind) => match fetch(url, fetcher, counters) {
+            Source::Light(url, kind) => match fetch(url, fetcher, false, counters) {
                 Ok((data, read_ms)) => {
                     let mut timing = Timing { read_ms, ..Timing::default() };
                     let (w, h) = if *kind == crate::light::Kind::Poster { (160, 240) } else { (320, 180) };
@@ -641,7 +645,15 @@ fn worker(shared: &Shared, results: &mpsc::Sender<Decoded>, fetcher: Option<&Fet
                 }
                 Err((e, retry)) => (Err(e), Timing::default(), retry),
             },
-            Source::Logo(url) => match fetch(url, fetcher, counters) {
+            Source::Face(url) => match fetch(url, fetcher, true, counters) {
+                Ok((data, read_ms)) => {
+                    let mut timing = Timing { read_ms, ..Timing::default() };
+                    let rgba = decode_at(&data, job.key.width, job.key.height, FACE, &mut timing);
+                    (rgba, timing, false)
+                }
+                Err((e, retry)) => (Err(e), Timing::default(), retry),
+            },
+            Source::Logo(url) => match fetch(url, fetcher, false, counters) {
                 Ok((data, read_ms)) => {
                     let mut timing = Timing { read_ms, ..Timing::default() };
                     let rgba = decode_contain(&data, job.key.width, job.key.height, &mut timing);
@@ -687,7 +699,12 @@ fn ms(a: Instant, b: Instant) -> f32 {
 
 /// A poster's JPEG from the disk cache, or downloaded (and kept there).
 /// Errors say whether a later try may succeed; they never hold the address.
-fn fetch(url: &str, fetcher: Option<&Fetcher>, counters: &Mutex<ImageStats>) -> Result<(Vec<u8>, f32), (String, bool)> {
+fn fetch(
+    url: &str,
+    fetcher: Option<&Fetcher>,
+    portrait: bool,
+    counters: &Mutex<ImageStats>,
+) -> Result<(Vec<u8>, f32), (String, bool)> {
     let Some(fetcher) = fetcher else { return Err(("no network in this build".into(), false)) };
     let t0 = Instant::now();
     let cached = fetcher.cache.as_ref().map(|c| c.path(url));
@@ -702,7 +719,8 @@ fn fetch(url: &str, fetcher: Option<&Fetcher>, counters: &Mutex<ImageStats>) -> 
     if !url.starts_with("https://") && !url.starts_with("http://") {
         return Err(("poster address is not http(s)".into(), false));
     }
-    let answer = fetcher.transport.send(&Request::get(url.to_owned()));
+    let transport = if portrait { &fetcher.portraits } else { &fetcher.transport };
+    let answer = transport.send(&Request::get(url.to_owned()));
     let elapsed = ms(t0, Instant::now());
     let fail = |e: String, retry: bool| {
         if let Ok(mut c) = counters.lock() {
@@ -748,6 +766,15 @@ pub fn load(path: &Path, width: u32, height: u32) -> (Result<Vec<u8>, String>, T
 }
 
 pub fn decode(data: &[u8], width: u32, height: u32, timing: &mut Timing) -> Result<Vec<u8>, String> {
+    decode_at(data, width, height, 0.5, timing)
+}
+
+/// How much of what a portrait has too much of in height is cut above.
+const FACE: f64 = 0.16;
+
+/// Decoded, scaled and cut to `width` × `height`; `above`: the share of the
+/// spare height that is cut at the top.
+fn decode_at(data: &[u8], width: u32, height: u32, above: f64, timing: &mut Timing) -> Result<Vec<u8>, String> {
     if width == 0 || height == 0 {
         return Err("empty target size".to_owned());
     }
@@ -766,7 +793,7 @@ pub fn decode(data: &[u8], width: u32, height: u32, timing: &mut Timing) -> Resu
     }
     timing.decoded = (dw as u32, dh as u32);
     let t1 = Instant::now();
-    let rgba = cover_resize(&rgb, dw, dh, width as usize, height as usize);
+    let rgba = cover_resize(&rgb, dw, dh, width as usize, height as usize, above);
     timing.decode_ms = ms(t0, t1);
     timing.scale_ms = ms(t1, Instant::now());
     Ok(rgba)
@@ -808,8 +835,8 @@ pub fn decode_contain(data: &[u8], width: u32, height: u32, timing: &mut Timing)
         ]);
         alpha.extend_from_slice(&[p[3]; 3]);
     }
-    let colours = cover_resize(&weighted, sw, sh, fw, fh);
-    let alphas = cover_resize(&alpha, sw, sh, fw, fh);
+    let colours = cover_resize(&weighted, sw, sh, fw, fh, 0.5);
+    let alphas = cover_resize(&alpha, sw, sh, fw, fh, 0.5);
     let mut out = vec![0u8; tw * th * 4];
     let (ox, oy) = ((tw - fw) / 2, (th - fh) / 2);
     for y in 0..fh {
@@ -1054,8 +1081,9 @@ fn clamp_u8(v: i32) -> u8 {
 /// Cover-crops tightly packed RGB `sw` × `sh` to `tw` × `th` RGBA with a
 /// Catmull-Rom filter (widened when shrinking, so it averages every source
 /// pixel).
-pub fn cover_resize(rgb: &[u8], sw: usize, sh: usize, tw: usize, th: usize) -> Vec<u8> {
+pub fn cover_resize(rgb: &[u8], sw: usize, sh: usize, tw: usize, th: usize, above: f64) -> Vec<u8> {
     let (x, y, w, h) = cover_window(sw, sh, tw, th);
+    let y = y * 2.0 * above;
     let xs = taps(sw, x, w, tw);
     let ys = taps(sh, y, h, th);
     let row0 = ys.iter().map(|t| t.start).min().unwrap_or(0);
@@ -1174,15 +1202,15 @@ mod tests {
                 if x < sw / 2 { rgb[p] = 200 } else { rgb[p + 2] = 200 }
             }
         }
-        let out = cover_resize(&rgb, sw, sh, 10, 10);
+        let out = cover_resize(&rgb, sw, sh, 10, 10, 0.5);
         assert_eq!(&out[0..4], &[200, 0, 0, 255]);
         assert_eq!(&out[9 * 4..10 * 4], &[0, 0, 200, 255]);
         // A flat image stays flat (weights sum to one, no ringing).
         let flat = vec![77u8; 30 * 45 * 3];
-        let out = cover_resize(&flat, 30, 45, 13, 20);
+        let out = cover_resize(&flat, 30, 45, 13, 20, 0.5);
         assert!(out.chunks(4).all(|p| p == [77, 77, 77, 255]));
         // Enlarging works too.
-        let out = cover_resize(&flat, 30, 45, 60, 90);
+        let out = cover_resize(&flat, 30, 45, 60, 90, 0.5);
         assert_eq!(out.len(), 60 * 90 * 4);
     }
 
@@ -1193,18 +1221,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let jpeg = std::fs::read(poster("vertigo")).unwrap();
         let script = Arc::new(Script::new(vec![answer(200, &jpeg), answer(404, b"")]));
-        let fetcher =
-            Fetcher { transport: script.clone(), cache: Some(DiskCache { dir: dir.clone(), limit: 1 << 20 }) };
+        let fetcher = Fetcher {
+            transport: script.clone(),
+            portraits: script.clone(),
+            cache: Some(DiskCache { dir: dir.clone(), limit: 1 << 20 }),
+        };
         let counters = Mutex::new(ImageStats::default());
         let url = "https://cdn.example/posters/123.jpg";
-        let (data, _) = fetch(url, Some(&fetcher), &counters).unwrap();
+        let (data, _) = fetch(url, Some(&fetcher), false, &counters).unwrap();
         assert_eq!(data, jpeg);
         assert!(fetcher.cache.as_ref().unwrap().path(url).is_file());
         // Read from disk now: the script's 404 is not used.
-        assert_eq!(fetch(url, Some(&fetcher), &counters).unwrap().0, jpeg);
+        assert_eq!(fetch(url, Some(&fetcher), false, &counters).unwrap().0, jpeg);
         let c = counters.lock().unwrap().clone();
         assert_eq!((c.downloaded, c.from_disk), (1, 1));
-        let (e, retry) = fetch("https://cdn.example/posters/9.jpg", Some(&fetcher), &counters).unwrap_err();
+        let (e, retry) = fetch("https://cdn.example/posters/9.jpg", Some(&fetcher), false, &counters).unwrap_err();
         assert!(!retry && e == "download: HTTP 404", "{e}");
         assert!(!e.contains("cdn.example"));
         // Over the limit, the oldest files go.

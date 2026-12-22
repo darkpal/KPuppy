@@ -589,23 +589,34 @@ class PagesRun(Scenario):
         return rows.get(name)
 
     def voice(self):
-        """The microphone key opens the TV's keyboard (its voice input is
-        for the owner to try); leaving the words closes it."""
+        """The microphone key and the green one listen, the red one clears.
+        The made-up KinoPub hears three letters without a microphone; with
+        the real one the owner tries it himself."""
         self.open("search", "search", lambda e: e.get("types", 0) > 0)
         self.press("Down", times=4)
         self.press("Right", times=2)
         e = self.page("search")
         self.check("voice: the microphone key", e.get("keyboard") == "voice", "focus {}".format(e.get("keyboard")))
-        self.press("Ok", pause=2.0)
-        self.picture("voice-keyboard")
-        # Text as the TV's keyboard sends it.
-        self.c.call("TYPE ab")
-        time.sleep(1.2)
-        e = self.wait("search", lambda e: e.get("searched"))
-        self.check("voice: text from the TV's keyboard searches", e.get("query_chars") == 2, "")
-        self.press("Up", times=5)
-        time.sleep(1.5)
-        self.picture("voice-closed")
+        if self.real:
+            return
+        self.press("Ok", pause=0.3)
+        self.picture("voice-listens")
+        heard = lambda e: e.get("searched") and not e.get("hearing") and e.get("query_chars") == 3
+        e = self.wait("search", heard)
+        self.check("voice: what was said is searched", bool(e and heard(e)), "")
+        self.picture("voice-found")
+        clear = lambda e: e.get("query_chars") == 0 and not e.get("searched") and e.get("area") == "query"
+        self.press("Red", pause=0.6)
+        self.check("search: the red key starts a new one from the results", clear(self.page("search")), "")
+        self.press("Up", times=2)
+        self.press("Ok", times=2, pause=0.1)
+        self.press("Red", pause=0.4)
+        self.check("search: the red key clears the words", clear(self.page("search")), "")
+        self.press("Green", pause=0.3)
+        e = self.wait("search", heard)
+        self.check("voice: the green key from another key", bool(e and heard(e)), "")
+        self.press("Red", pause=0.6)
+        self.picture("voice-cleared")
 
 
 def run(args):

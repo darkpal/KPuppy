@@ -258,6 +258,8 @@ pub struct Details {
     /// Seconds or minutes, as KinoPub sends it (see `duration_minutes`).
     pub duration_average: f64,
     pub trailer: String,
+    /// The title's number on IMDb, 0 if KinoPub does not say.
+    pub imdb_id: u32,
 }
 
 /// People as a comma-separated string or a list of objects.
@@ -283,6 +285,7 @@ pub fn parse_details(body: &[u8]) -> Result<Details, String> {
         wide: text(&posters["wide"]).trim().to_owned(),
         big: text(&posters["big"]),
         medium: text(&posters["medium"]),
+        imdb_id: num(&item["imdb"]).max(0.0) as u32,
         directors: people(&item["director"], &item["directors"]),
         actors: people(&item["cast"], &item["actors"]),
         countries: list(&item["countries"], |c, _| title_of(c)).into_iter().filter(|c| !c.is_empty()).collect(),
