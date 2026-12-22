@@ -21,7 +21,7 @@ The short link redirects to the full feed URL, which works as well:
 https://raw.githubusercontent.com/darkpal/KPuppy/main/homebrew/apps.json
 ```
 
-Packages are published via [GitHub Releases](https://github.com/darkpal/KPuppy/releases/latest).
+Packages of both apps are published via [GitHub Releases](https://github.com/darkpal/KPuppy/releases).
 
 ## Features
 
