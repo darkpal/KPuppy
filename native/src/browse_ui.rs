@@ -285,18 +285,36 @@ pub fn draw(p: &mut Painter, b: &Browse, cover: f32) {
     let open = menu_open(p, b);
     let shift = p.px(pin_shift(b) + 70.0 * open.max(0.0));
     let page = b.menu.selected;
-    let (dx, came) = page_change(p, page);
+    let change = page_change(p, page);
     // The tabs stay while the pages change under them.
     let gone = (1.0 - cover * 1.5).clamp(0.0, 1.0);
     let base = p.gfx.alpha;
-    p.gfx.alpha = base * came * gone;
-    p.gfx.shift_x = shift + p.px(dx);
+    if let Some(old) = p.stage.before.filter(|_| cover <= 0.0) {
+        p.gfx.alpha = base * change.left;
+        p.gfx.shift_x = shift + p.px(change.old_dx);
+        draw_leaving(p, b, old);
+    }
+    p.gfx.alpha = base * change.came * gone;
+    p.gfx.shift_x = shift + p.px(change.dx);
     p.gfx.shift_y = p.px(if page == MenuId::Home { 0.0 } else { 90.0 * cover });
+    if page == MenuId::Home {
+        p.gfx.alpha = base * change.came;
+    }
+    draw_page(p, b, page, cover);
+    p.gfx.alpha = base * gone;
+    p.gfx.shift_x = shift;
+    draw_tabs(p, b);
+    if page.section().is_some() {
+        draw_panel(p, b);
+    }
+    p.gfx.alpha = base;
+    p.gfx.shift_x = 0.0;
+    p.gfx.shift_y = 0.0;
+}
+
+fn draw_page(p: &mut Painter, b: &Browse, page: MenuId, cover: f32) {
     match page {
-        MenuId::Home => {
-            p.gfx.alpha = base * came;
-            draw_home(p, b, cover);
-        }
+        MenuId::Home => draw_home(p, b, cover),
         MenuId::Profile => draw_profile(p, b),
         m if m.section().is_some() => draw_grid(p, b),
         m => {
@@ -309,21 +327,36 @@ pub fn draw(p: &mut Painter, b: &Browse, cover: f32) {
             b.pages.draw(m, p, b.view, b.area == Area::Content && !b.on_tabs);
         }
     }
-    p.gfx.alpha = base * gone;
-    p.gfx.shift_x = shift;
-    draw_tabs(p, b);
-    if page.section().is_some() {
-        draw_panel(p, b);
-    }
-    p.gfx.alpha = base;
-    p.gfx.shift_x = 0.0;
-    p.gfx.shift_y = 0.0;
 }
 
-/// Another page: beside the last one it comes from its side, else it rises
-/// a little. How far right it still is, and how visible.
-fn page_change(p: &mut Painter, page: MenuId) -> (f32, f32) {
-    let (slide, came) = (Key("page", 0, 0), Key("page", 1, 0));
+/// The page before, on its way out: only a picture. The focus, the
+/// pointer's targets and the keys' answers are the new page's.
+fn draw_leaving(p: &mut Painter, b: &Browse, old: MenuId) {
+    let live = std::mem::replace(&mut p.live, false);
+    let drawn = b.drawn.take();
+    let (went, stuck) = (b.went.take(), b.stuck.take());
+    b.leaving.set(Some(old));
+    draw_page(p, b, old, 0.0);
+    b.leaving.set(None);
+    b.drawn.replace(drawn);
+    b.went.set(went);
+    b.stuck.set(stuck);
+    p.live = live;
+}
+
+/// How the pages stand while one gives way to another: how far right each
+/// is of its place and how visible.
+struct Change {
+    dx: f32,
+    came: f32,
+    old_dx: f32,
+    left: f32,
+}
+
+/// Another page: beside the last one it comes from its side and pushes it
+/// out, else it comes in its place.
+fn page_change(p: &mut Painter, page: MenuId) -> Change {
+    let (slide, came, side) = (Key("page", 0, 0), Key("page", 1, 0), Key("page", 2, 0));
     if p.stage.page != Some(page) {
         let old = p.stage.page.replace(page);
         let pages = page.group().pages();
@@ -335,12 +368,22 @@ fn page_change(p: &mut Painter, page: MenuId) -> (f32, f32) {
         };
         if old.is_some() {
             p.motion.put(slide, from, LAYER);
+            p.motion.put(side, from, LAYER);
             p.motion.put(came, 0.0, FADE);
+            p.stage.before = old;
         }
     }
+    const WAY: f32 = 120.0;
     let at = p.motion.to(slide, 0.0, LAYER);
-    let came = p.motion.to(came, 1.0, FADE);
-    (at * 120.0, came.clamp(0.0, 1.0))
+    let from = p.motion.peek(side).unwrap_or(0.0);
+    p.motion.to(side, from, LAYER);
+    let came = p.motion.to(came, 1.0, FADE).clamp(0.0, 1.0);
+    // The old one is gone when the new one can be made out.
+    let left = (1.0 - came * 1.7).max(0.0);
+    if left <= 0.0 {
+        p.stage.before = None;
+    }
+    Change { dx: at * WAY, came, old_dx: (at - from) * WAY, left }
 }
 
 // ---------- Home ----------
@@ -583,7 +626,7 @@ fn draw_tabs(p: &mut Painter, b: &Browse) {
 // ---------- Catalog ----------
 
 fn draw_grid(p: &mut Painter, b: &Browse) {
-    let (Some(view), Some(data), Some(section)) = (b.grid(), b.grid_data(), b.menu.selected.section()) else { return };
+    let (Some(view), Some(data), Some(section)) = (b.grid(), b.grid_data(), b.page_drawn().section()) else { return };
     let (view_w, view_h) = b.view;
     let now = p.now;
     let lang = p.lang;

@@ -211,6 +211,7 @@ pub struct Gfx {
     ibo: glow::Buffer,
     atlas: glow::Texture,
     edge: [f32; 4],
+    whole: (f32, f32),
     vertices: Vec<Vertex>,
     screen: (f32, f32),
     white_uv: (f32, f32),
@@ -312,6 +313,7 @@ impl Gfx {
                 ibo,
                 atlas,
                 edge: NO_EDGE,
+                whole: (f32::MIN, f32::MIN),
                 vertices: Vec::with_capacity(MAX_QUADS * 4),
                 screen: (1.0, 1.0),
                 white_uv: (half(ATLAS_W), half(ATLAS_H)),
@@ -400,6 +402,7 @@ impl Gfx {
         }
         self.cleared = false;
         self.edge = NO_EDGE;
+        self.whole = (f32::MIN, f32::MIN);
         self.painted = 0.0;
         self.use_shader(Shader::Shapes);
     }
@@ -458,6 +461,7 @@ impl Gfx {
     /// left edge: from nothing at the first number to whole at the second
     /// (pixels). `None`: it does not.
     pub fn dissolve(&mut self, top: Option<(f32, f32)>, left: Option<(f32, f32)>) {
+        self.whole = (left.map_or(f32::MIN, |e| e.1), top.map_or(f32::MIN, |e| e.1));
         let mut edge = NO_EDGE;
         if let Some((from, to)) = top {
             let k = 1.0 / (to - from).max(1.0);
@@ -472,6 +476,11 @@ impl Gfx {
             self.edge = edge;
             self.use_shader(self.shader);
         }
+    }
+
+    /// Right of this and below that (pixels) what is drawn now is whole.
+    pub fn whole(&self) -> (f32, f32) {
+        self.whole
     }
 
     /// Makes later quads sample `texture`, drawing what was queued first.

@@ -616,6 +616,8 @@ pub struct Browse {
     /// nowhere (its direction); taken when drawn.
     pub went: std::cell::Cell<(f32, f32)>,
     pub stuck: std::cell::Cell<(f32, f32)>,
+    /// While a page on its way out is being drawn: which one.
+    pub leaving: std::cell::Cell<Option<MenuId>>,
     /// The tab under the pointer.
     pub tab_hover: Option<MenuId>,
 }
@@ -668,6 +670,7 @@ impl Browse {
             chosen: false,
             went: std::cell::Cell::default(),
             stuck: std::cell::Cell::default(),
+            leaving: std::cell::Cell::default(),
             tab_hover: None,
         }
     }
@@ -702,13 +705,19 @@ impl Browse {
         rows.chain(grids).find(|i| i.id == id).or_else(|| self.pages.find_item(id))
     }
 
+    /// The page being drawn: the selected one, or the one before it on its
+    /// way out.
+    pub fn page_drawn(&self) -> MenuId {
+        self.leaving.get().unwrap_or(self.menu.selected)
+    }
+
     pub fn grid(&self) -> Option<&GridView> {
-        let section = self.menu.selected.section()?;
+        let section = self.page_drawn().section()?;
         self.grids.get(section.index())
     }
 
     pub fn grid_data(&self) -> Option<&feed::Grid> {
-        let section = self.menu.selected.section()?;
+        let section = self.page_drawn().section()?;
         self.feed.grids.get(section.index())
     }
 

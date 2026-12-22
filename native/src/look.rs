@@ -113,20 +113,31 @@ pub fn clock_time(seconds: u32) -> String {
 
 /// The focus is on a picture: the red frame flies there.
 pub fn focus_card(p: &mut Painter, id: u64, rect: [f32; 4], radius: f32) {
-    if !p.live {
-        return;
+    if p.live {
+        let rect = seen(p, rect);
+        p.motion.focus(id, rect, radius, Around::Card);
     }
-    let shift = p.shift();
-    p.motion.focus(id, [rect[0] + shift.0, rect[1] + shift.1, rect[2], rect[3]], radius, Around::Card);
 }
 
 /// The focus is on a button or a line: the white frame.
 pub fn focus_button(p: &mut Painter, id: u64, rect: [f32; 4], radius: f32) {
-    if !p.live {
-        return;
+    if p.live {
+        let rect = seen(p, rect);
+        p.motion.focus(id, rect, radius, Around::Button);
     }
+}
+
+/// Where a box is on the screen, without what the soft edges of the page
+/// hide of it: a frame does not go over the header its poster comes from
+/// under, it waits there for it.
+fn seen(p: &Painter, rect: [f32; 4]) -> [f32; 4] {
+    const LEAST: f32 = 56.0;
     let shift = p.shift();
-    p.motion.focus(id, [rect[0] + shift.0, rect[1] + shift.1, rect[2], rect[3]], radius, Around::Button);
+    let (x, y) = (rect[0] + shift.0, rect[1] + shift.1);
+    let (left, top) = p.gfx.whole();
+    let (x0, y0) = (x.max(left / p.s), y.max(top / p.s));
+    let (w, h) = (rect[2].min(LEAST), rect[3].min(LEAST));
+    [x0, y0, (x + rect[2] - x0).max(w), (y + rect[3] - y0).max(h)]
 }
 
 /// Draws the frame where it is now; once a frame, over the page.

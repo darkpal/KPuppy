@@ -104,8 +104,10 @@ pub struct Stage {
     light: Change,
     wide: Change,
     pub story: Story,
-    /// The browsing page drawn last: another one comes in with a move.
+    /// The browsing page drawn last: another one comes in with a move; and
+    /// the one before it, while it goes out.
     pub page: Option<crate::browse::MenuId>,
+    pub before: Option<crate::browse::MenuId>,
     /// The filter's list shown last, while its panel goes out.
     pub panel: Option<crate::browse::Dropdown>,
     /// The same of a film's card.
