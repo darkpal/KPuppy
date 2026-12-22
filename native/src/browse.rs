@@ -948,7 +948,7 @@ impl Browse {
     }
 
     /// Position of a row among those shown.
-    fn row_slot(&self, row: usize) -> usize {
+    pub fn row_slot(&self, row: usize) -> usize {
         self.feed.rows[..row.min(self.feed.rows.len())].iter().filter(|r| r.shown()).count()
     }
 
@@ -1460,8 +1460,9 @@ impl Browse {
     }
 
     /// The titles one key away from the focused one on the home screen, and
-    /// the one after the next: their pictures are fetched ahead.
-    pub fn home_neighbours(&self) -> Vec<&Item> {
+    /// the one after the next, each with whether it is on the first row:
+    /// their pictures are fetched ahead.
+    pub fn home_neighbours(&self) -> Vec<(bool, &Item)> {
         let (row, col) = (self.home.row, self.home.col);
         let shown = self.shown_rows();
         let at = shown.iter().position(|&r| r == row).unwrap_or(0);
@@ -1469,7 +1470,8 @@ impl Browse {
         for r in [shown.get(at + 1), at.checked_sub(1).and_then(|i| shown.get(i))].into_iter().flatten() {
             near.push((*r, Some(self.col_beside(*r))));
         }
-        near.into_iter().filter_map(|(r, c)| self.feed.rows.get(r)?.items.get(c?)).collect()
+        let first = shown.first().copied();
+        near.into_iter().filter_map(|(r, c)| Some((first == Some(r), self.feed.rows.get(r)?.items.get(c?)?))).collect()
     }
 
     /// Up or Down: the card of `row` nearest on screen to the focused one.

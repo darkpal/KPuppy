@@ -490,6 +490,13 @@ pub struct Player {
     pub stuck: std::cell::Cell<(f32, f32)>,
     pub last_panel: std::cell::Cell<Panel>,
     pub first_row: std::cell::Cell<usize>,
+    /// How far the row of episodes has been moved, and what moves it.
+    pub strip: std::cell::Cell<f32>,
+    pub follow: Follow,
+    /// Whether the pointer leads in a panel: since the last key, the wheel or
+    /// the panel's opening it has to move first, from where it was then.
+    pointer_active: bool,
+    pointer_anchor: Option<(f32, f32)>,
     pub cues: Vec<Cue>,
     pub cues_for: Option<String>,
     pub cues_loading: bool,
@@ -575,6 +582,10 @@ impl Player {
             stuck: std::cell::Cell::default(),
             last_panel: std::cell::Cell::new(Panel::None),
             first_row: std::cell::Cell::default(),
+            strip: std::cell::Cell::default(),
+            follow: Follow::default(),
+            pointer_active: false,
+            pointer_anchor: None,
             cues: Vec::new(),
             cues_for: None,
             cues_loading: false,
@@ -1489,6 +1500,7 @@ impl Player {
             return;
         }
         self.panel = panel;
+        self.follow = Follow::Place;
         match panel {
             Panel::Quality => {
                 let current = self.playback.quality.as_deref();
@@ -1522,6 +1534,7 @@ impl Player {
 
     /// A remote button.
     pub fn press(&mut self, b: Button, repeat: bool, store: &mut Store, open: &Opener, now: f64) -> Outcome {
+        self.rest_pointer();
         // A held arrow repeats: the hold grows its step instead.
         if repeat && self.hold.is_some_and(|h| h.button == b) {
             return Outcome::None;
@@ -1807,6 +1820,9 @@ impl Player {
                     Button::Ok => return self.choose(store, open, now),
                     _ => {}
                 }
+                if self.episodes_focus.0 != before.0 {
+                    self.follow = Follow::Place;
+                }
                 self.episodes_focus == before
             }
             _ => {
@@ -1952,6 +1968,7 @@ impl Player {
     /// The wheel goes through an open panel.
     pub fn wheel(&mut self, notches: i32, now: f64) {
         if self.panel != Panel::None {
+            self.rest_pointer();
             let to = self.cursor(self.panel) as i64 - notches as i64;
             self.set_cursor(to.max(0) as usize);
             self.show_controls(now);
@@ -1982,9 +1999,30 @@ impl Player {
     }
 
     /// The pointer moved: the controls show.
-    pub fn pointer_moved(&mut self, now: f64) {
+    pub fn pointer_moved(&mut self, x: f32, y: f32, now: f64) {
         if self.phase == Phase::Playing {
             self.show_controls(now);
+        }
+        let (ax, ay) = *self.pointer_anchor.get_or_insert((x, y));
+        self.pointer_active |= (x - ax).hypot(y - ay) >= crate::browse::POINTER_WAKE;
+    }
+
+    /// A key or the wheel leads: the pointer has to move to lead again.
+    fn rest_pointer(&mut self) {
+        self.pointer_active = false;
+        self.pointer_anchor = None;
+        if self.follow == Follow::Pointer {
+            self.follow = Follow::Sight;
+        }
+    }
+
+    /// The pointer is over a line of the open panel. A panel that opened
+    /// under it keeps its own cursor until the pointer moves, and never runs
+    /// under it (the owner, 22 Dec 2026).
+    pub fn point_line(&mut self, i: usize) {
+        if self.pointer_active {
+            self.set_cursor(i);
+            self.follow = Follow::Pointer;
         }
     }
 
@@ -2042,6 +2080,18 @@ impl Player {
             serde_json::to_string(&self.stream.as_ref().map(|s| s.raw()).unwrap_or_default()).unwrap_or_default()
         )
     }
+}
+
+/// How a panel's lines move with the cursor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Follow {
+    /// The cursor keeps its place, the lines run under it.
+    #[default]
+    Place,
+    /// The pointer leads: they stand.
+    Pointer,
+    /// Keys after the pointer: only as far as it takes to see the cursor.
+    Sight,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2422,6 +2472,50 @@ mod tests {
         let mut q = ready(details::tests::SERIES, series_request(), &mut store);
         q.next = Some((2, 1));
         assert_eq!(q.event(Event::Ended, &mut store, 1.0), Some(Outcome::Episode { season: Some(2), episode: 1 }));
+    }
+
+    #[test]
+    fn a_panel_that_opens_under_the_pointer_keeps_its_cursor_until_the_pointer_moves() {
+        let mut store = Store::open(None);
+        let mut p = ready(details::tests::SERIES, series_request(), &mut store);
+        let open = opener();
+        let links = details::MediaLinks {
+            files: vec![File {
+                quality: "1080p".into(),
+                hls: "https://c/1/master-v1a1.m3u8".into(),
+                ..Default::default()
+            }],
+            subtitles: Vec::new(),
+        };
+        finish_preparing(&mut p, &mut store, links, None);
+        p.attach("w", &open, 0.0);
+        p.update(&mut store, &open, 0.0);
+        // The pointer has been all over the screen; a click opens the row.
+        p.pointer_moved(200.0, 300.0, 1.0);
+        p.pointer_moved(1700.0, 1000.0, 1.1);
+        p.press(Button::Blue, false, &mut store, &open, 1.2);
+        let current = p.episodes_focus;
+        assert_eq!((p.panel, p.follow), (Panel::Episodes, Follow::Place));
+        // The hand's tremor over the first tile changes nothing, and a click
+        // there would choose the line with the cursor.
+        p.pointer_moved(1702.0, 1001.0, 1.3);
+        p.pointer_moved(1710.0, 990.0, 1.4);
+        p.point_line(0);
+        assert_eq!((p.episodes_focus, p.follow), (current, Follow::Place));
+        // Moved for good: the cursor goes there, and the row stands.
+        p.pointer_moved(1760.0, 990.0, 1.5);
+        p.point_line(0);
+        assert_eq!((p.episodes_focus.1, p.follow), (0, Follow::Pointer));
+        // A key goes on from there; the row runs only as far as it must.
+        p.press(Button::Right, false, &mut store, &open, 2.0);
+        assert_eq!((p.episodes_focus.1, p.follow), (1, Follow::Sight));
+        p.point_line(0);
+        assert_eq!(p.episodes_focus.1, 1, "the pointer has to move again");
+        // The wheel leads too.
+        p.wheel(1, 3.0);
+        p.pointer_moved(1760.0, 992.0, 3.1);
+        p.point_line(2);
+        assert_eq!(p.episodes_focus.1, 0);
     }
 
     #[test]

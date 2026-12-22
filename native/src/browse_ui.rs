@@ -232,8 +232,8 @@ fn home_item(b: &Browse) -> Option<&Item> {
     b.feed.rows.get(b.home.row)?.items.get(b.home.col)
 }
 
-/// The place of the wide picture on the home screen. With the story gone
-/// (`gone` 1) its middle is seen above the rows.
+/// The place of the wide picture on the home screen; it goes up with the
+/// story (`gone`).
 fn home_frame(view_w: f32, gone: f32) -> [f32; 4] {
     let [_, y, w, h] = crate::light::HOME_FRAME;
     let k = if view_w < 1700.0 { 0.72 } else { 1.0 };
@@ -246,25 +246,34 @@ pub fn backdrop(p: &mut Painter, b: &Browse) -> Backdrop {
     match b.menu.selected {
         MenuId::Home => {
             let Some(item) = home_item(b) else { return Backdrop::default() };
-            // A title without a wide frame gets the quiet light of its poster.
-            let (picture, lamp) =
-                if item.wide.is_empty() { (&item.poster, Kind::Deep) } else { (&item.wide, Kind::Home) };
+            // The frame belongs to the story of the first row. Further down,
+            // and for a title without one, there is the quiet light of the
+            // poster, which is here already.
+            let lit = |first: bool, item: &Item| match first && !item.wide.is_empty() {
+                true => stage::light_of(&item.wide, Kind::Home),
+                false => stage::light_of(&item.poster, Kind::Deep),
+            };
+            let first = b.row_slot(b.home.row) == 0;
             let rect = home_frame(b.view.0, b.story_gone(p.now));
             let (w, h) = (p.px(crate::light::HOME_FRAME[2]) as u32, p.px(crate::light::HOME_FRAME[3]) as u32);
             // Once the focus rests, the pictures it may come to next: after
             // the posters in sight.
             if p.now - b.focus_since > 0.1 {
-                for (i, near) in b.home_neighbours().into_iter().enumerate() {
-                    for picture in [stage::light_of(&near.wide, Kind::Home), stage::wide(&near.wide, w, h)] {
-                        let Some(picture) = picture else { continue };
+                for (i, (first, near)) in b.home_neighbours().into_iter().enumerate() {
+                    let frame = stage::wide(&near.wide, w, h).filter(|_| first);
+                    for picture in [lit(first, near), frame].into_iter().flatten() {
                         p.images.prefetch(picture.key, 120 + i as i32, || picture.source.clone());
                     }
                 }
             }
             Backdrop {
-                light: stage::light_of(picture, lamp),
-                wide: stage::wide(&item.wide, w, h),
-                place: Place { rect: Some([rect[0] + shift, rect[1], rect[2], rect[3]]), soft: 1.0, alpha: 1.0 },
+                light: lit(first, item),
+                wide: stage::wide(&item.wide, w, h).filter(|_| first),
+                place: Place {
+                    rect: Some([rect[0] + shift, rect[1], rect[2], rect[3]]),
+                    soft: 1.0,
+                    alpha: if first { 1.0 } else { 0.0 },
+                },
                 ..Backdrop::default()
             }
         }
@@ -657,7 +666,8 @@ pub(crate) fn draw_spinner(p: &mut Painter, cx: f32, cy: f32, radius: f32) {
 
 // ---------- Tabs ----------
 
-/// The pages of a section side by side at the top; the open one is white.
+/// The pages of a section side by side at the top; the open one is white
+/// and has a line under it.
 fn draw_tabs(p: &mut Painter, b: &Browse) {
     let page = b.menu.selected;
     let group = page.group();
@@ -697,6 +707,11 @@ fn draw_tab_names(p: &mut Painter, b: &Browse) {
         let rect = [x - 18.0, TABS_TOP - 2.0, w + 36.0, TABS_H + 4.0];
         if m == page && b.on_tabs && b.area == Area::Content {
             look::focus_button(p, look::name_of("tab", m.index() as u64, 0), rect, theme::BUTTON_RADIUS);
+        }
+        if m == page {
+            let on = b.on_tabs && b.area == Area::Content;
+            let id = look::name_of("tabs", group.pages()[0].index() as u64, 0);
+            look::tab_mark(p, id, [x, TABS_TOP + TABS_H, w], 0.0, on);
         }
         tabs.push((m, [x - gap / 2.0, TABS_TOP - 10.0, w + gap, TABS_H + 20.0]));
         x += w + gap;

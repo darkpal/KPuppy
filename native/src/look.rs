@@ -9,7 +9,7 @@ use crate::i18n::{self, Lang};
 use crate::icons::Icon;
 use crate::images::{ImageKey, Source};
 use crate::kinopub::Item;
-use crate::motion::{Around, FADE, FOCUS, Key, Way, mix};
+use crate::motion::{Around, FADE, FOCUS, Key, LAYER, Way, mix};
 use crate::stage::Poster;
 use crate::text::{BOLD, MEDIUM, NARROW, NARROW_BOLD, REGULAR};
 use crate::theme::{self, TEXT, TEXT_2, TEXT_BODY};
@@ -141,6 +141,17 @@ pub fn focus_button(p: &mut Painter, id: u64, rect: [f32; 4], radius: f32) {
         let rect = seen(p, rect);
         p.motion.focus(id, rect, radius, Around::Button);
     }
+}
+
+/// The line under the open one of several tabs, `at`: its left, the lower
+/// edge of the names, its width; `dx`: how far the row of tabs has moved. It
+/// slides from tab to tab; the frame of the focus takes its place.
+pub fn tab_mark(p: &mut Painter, id: u64, at: [f32; 3], dx: f32, focused: bool) {
+    let part = |i| Key("tab-mark", id, i);
+    let x = p.motion.to(part(0), at[0], LAYER);
+    let w = p.motion.to(part(1), at[2], LAYER);
+    let a = p.motion.to(part(2), if focused { 0.0 } else { 1.0 }, FADE).clamp(0.0, 1.0);
+    p.round_rect(x + dx, at[1] + 4.0, w, 5.0, 2.5, alpha(theme::TEXT, a));
 }
 
 /// Where a box is on the screen, without what the soft edges of the page

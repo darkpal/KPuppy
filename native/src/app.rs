@@ -1263,12 +1263,12 @@ impl App {
             }
             Screen::Player => {
                 if let Some(p) = &mut self.player {
-                    p.pointer_moved(now);
+                    p.pointer_moved(x, y, now);
                     // Over a panel's line: the cursor goes there; over the
                     // bar: the time there shows.
                     let hit = crate::player_ui::hit_at(x, y).map(|(h, _)| h);
                     if let Some(crate::player_ui::Hit::Item(i)) = hit {
-                        p.set_cursor(i);
+                        p.point_line(i);
                     }
                     p.bar_hover = (hit == Some(crate::player_ui::Hit::Bar)).then_some(x);
                     p.point_at(hit);
@@ -1373,8 +1373,9 @@ impl App {
                 p.press(b, false, &mut self.store, opener, now)
             }
             Hit::Item(i) => {
-                // A click chooses the line, as OK on it.
-                p.set_cursor(i);
+                // A click chooses the line, as OK on it; the one with the
+                // cursor while keys or the wheel lead.
+                p.point_line(i);
                 p.press(Button::Ok, false, &mut self.store, opener, now)
             }
             Hit::List => crate::player::Outcome::None,

@@ -987,6 +987,10 @@ fn draw_season_tabs(p: &mut Painter, page: &SeasonsPage, live: bool, view: (f32,
         };
         let light = p.motion.to(Key("season-tab", page.id, i as u64), light, FADE);
         p.text_box(MEDIUM, 32.0, 52.0, x, Y, name, alpha(WHITE, light * edge), widths[i] + 4.0);
+        if i == page.row && names.len() > 1 {
+            let id = look::name_of("seasons", page.id, 0);
+            look::tab_mark(p, id, [LEFT + place(i), Y + 52.0, widths[i]], -scroll, page.on_tabs && live);
+        }
         if i == page.row && page.on_tabs && live {
             look::focus_button(p, look::name_of("season-tab", page.id, i as u64), rect, theme::BUTTON_RADIUS);
         }

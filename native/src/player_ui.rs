@@ -13,7 +13,7 @@ use crate::i18n::{tr, tr_with};
 use crate::icons::Icon;
 use crate::look::{self, Frame, Kind, Label, alpha};
 use crate::motion::{FADE, FOCUS, Key, LAYER, SCROLL, mix};
-use crate::player::{ErrorAction, Lines, Panel, Phase, Player, Primary, Problem, ROWS};
+use crate::player::{ErrorAction, Follow, Lines, Panel, Phase, Player, Primary, Problem, ROWS};
 use crate::text::{BOLD, MEDIUM, REGULAR, even_digits};
 use crate::theme;
 
@@ -581,9 +581,17 @@ fn draw_list(p: &mut Painter, pl: &Player, l: &List, v: f32, live: bool) {
     let row = l.shape.place(focus.min(count.saturating_sub(1))).0;
     let last = l.shape.rows - l.seen;
     let edge = usize::from(l.seen > 4);
-    let first = pl.first_row.get().min(row.saturating_sub(edge)).max((row + 1 + edge).saturating_sub(l.seen)).min(last);
+    let mut first = pl.first_row.get();
+    if pl.follow != Follow::Pointer {
+        first = first.min(row.saturating_sub(edge)).max((row + 1 + edge).saturating_sub(l.seen));
+    }
+    let first = first.min(last);
     pl.first_row.set(first);
-    let scroll = p.motion.from(Key("list", dots(l.panel) as u64, 0), first as f32, first as f32, SCROLL);
+    let key = Key("list", dots(l.panel) as u64, 0);
+    if live && v < 0.2 {
+        p.motion.put(key, first as f32, SCROLL);
+    }
+    let scroll = p.motion.to(key, first as f32, SCROLL);
     let top = y + LIST_HEAD;
     if last > 0 {
         p.clip(x, top - 8.0, w, l.seen as f32 * LINE_H + 12.0);
@@ -746,12 +754,21 @@ fn draw_episodes(p: &mut Painter, pl: &Player, view: (f32, f32), a: f32, down: f
     let step = EPISODE_W + 22.0;
     let room = view.0 - STRIP_X - LEFT;
     let last = (season.entries.len() as f32 * step - 22.0 - room).max(0.0);
-    let to = ((fe as f32 - 2.0) * step).clamp(0.0, last);
+    let (at, left) = (pl.strip.get(), fe as f32 * step);
+    let to = match pl.follow {
+        Follow::Place => left - 2.0 * step,
+        Follow::Pointer => at,
+        Follow::Sight => at.min(left).max(left + EPISODE_W - room),
+    };
+    let to = to.clamp(0.0, last);
+    pl.strip.set(to);
     let key = Key("strip", 4, 0);
-    // Another season starts at its own place.
+    // Another season starts at its own place, a row that opens is there.
     if p.stage.season != (0, fs) {
         p.stage.season = (0, fs);
         p.motion.put(key, to + 60.0, SCROLL);
+    } else if live && a < 0.2 {
+        p.motion.put(key, to, SCROLL);
     }
     let scroll = p.motion.to(key, to, SCROLL);
     let frames = pl.details.as_ref().and_then(|d| d.seasons.iter().find(|s| s.number == season.number));
