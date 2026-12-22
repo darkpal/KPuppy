@@ -23,8 +23,8 @@ TV's own keyboard for voice input (proposal 16).
         --code-file ~/.local/share/KPuppy/native/control-code --kinopub fake
 
 --parts picks some of: menu, watching, history, bookmarks, collections, search,
-settings, live, voice (all by default), and tvplayer — only when named,
-with the owner's leave: «Native (webOS)» in the settings hands a made-up
+settings, live, voice, moves (all by default), and tvplayer — only when
+named, with the owner's leave: «Native (webOS)» in the settings hands a made-up
 film to the TV's «Photo & Video» app, which is closed after. The same
 guards as player.py: no
 other app in front, 500 MB free to start, a stop below 300 MB. Snapshots,
@@ -46,7 +46,7 @@ from player import FREE_TO_USE, START_FREE_MB, STOP_FREE_MB, Stop, element, pair
 from smoke import Scenario  # noqa: E402
 from tv import APP_ID, TV, TV_PLAYER  # noqa: E402
 
-PARTS = ("menu", "watching", "history", "bookmarks", "collections", "search", "settings", "live", "voice", "tvplayer")
+PARTS = ("menu", "watching", "history", "bookmarks", "collections", "search", "settings", "live", "voice", "moves", "tvplayer")
 # tvplayer opens another app: only when asked for by name.
 DEFAULT_PARTS = PARTS[:-1]
 
@@ -107,6 +107,70 @@ class PagesRun(Scenario):
             self.check("picture " + name, size > 0, path)
         except (RuntimeError, ControlError) as e:
             self.check("picture " + name, False, str(e)[:200])
+
+    # ---- Movements ----
+
+    def move(self, name, keys, pause=0.9):
+        """Presses the keys and counts the frames that came late on the way."""
+        time.sleep(0.5)
+        before = self.c.stats()
+        for key in keys:
+            self.c.press(key, pause=pause)
+        after = self.c.stats()
+        frames = after["frames"] - before["frames"]
+        held = after["held_frames_total"] - before["held_frames_total"]
+        late = after["slow_frames_total"] - before["slow_frames_total"] - held
+        painted = after.get("overdraw_max")
+        self.extra.setdefault("moves", []).append(
+            {"name": name, "frames": frames, "late": late, "held": held, "painted": painted, "slowest_ms": after["frame_max_ms_2s"]}
+        )
+        # A computer without a video chip is late with every frame.
+        self.check(
+            "moves: " + name,
+            late == 0 or not self.tv,
+            "{} of {} frames late by the app, {} held by the TV, slowest {} ms, painted {} screens at most".format(
+                late, frames, held, after["frame_max_ms_2s"], painted
+            ),
+        )
+
+    def moves(self):
+        """What moves in the interface, each thing three times: with the
+        made-up KinoPub only."""
+        if self.real:
+            print("  only with --kinopub fake")
+            return
+        there_and_back = ["Ok", "Back"] * 3
+        self.c.screen("home", pause=1.5)
+        self.move("along a row", ["Right"] * 6 + ["Left"] * 6, pause=0.3)
+        self.move("down the rows", ["Down", "Down", "Up", "Up"] * 2, pause=0.4)
+        self.move("a card from the home screen", there_and_back)
+        self.c.screen("movies", pause=1.5)
+        self.move("a card from a grid", there_and_back)
+        self.c.press("Ok", pause=1.2)
+        self.move("the full information", ["Down", "Back"] * 3)
+        self.c.press("Back", pause=1.0)
+        self.c.press("Up", pause=0.6)
+        self.move("the list of a filter", there_and_back)
+        self.c.press("Up", pause=0.6)
+        self.move("from tab to tab", ["Right", "Left"] * 3)
+        self.c.press("Down", pause=0.6)
+        self.c.screen("series", pause=1.5)
+        self.c.press("Ok", pause=1.2)
+        self.c.press("Right", pause=0.5)
+        self.move("the episodes of a series", there_and_back)
+        self.c.press("Back", pause=1.0)
+        self.c.screen("collections", pause=2.0)
+        self.move("a collection", there_and_back)
+        self.c.press("Ok", pause=1.5)
+        self.move("a collection sorted", ["Yellow"] * 4)
+        self.c.press("Back", pause=1.0)
+        self.move("the menu", ["Back", "Right"] * 3)
+        self.c.screen("bookmarks", pause=2.0)
+        self.move("a folder of bookmarks", there_and_back)
+        self.move("a dialog", ["Red", "Back"] * 3)
+        self.c.screen("history", pause=1.5)
+        self.c.press("Up", pause=0.6)
+        self.move("the full list of the history", ["Ok", "Back", "Up"] * 3)
 
     # ---- Pages ----
 

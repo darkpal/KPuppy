@@ -109,7 +109,7 @@ The rules the screens follow (the owner chose the direction on 21 December
 
 - **The picture first.** The film's frame fills the card; text stands on a
   shade at the bottom and takes about a fifth of the screen. Behind lists
-  lies the light of a picture: 64 × 36 pixels made of it (`light.rs`),
+  lies the light of a picture: a small blurred one made of it (`light.rs`),
   spread over the screen with a little noise against bands.
 - **One focus frame.** Red around pictures, white around buttons. It flies
   from one target to the next and changes its size and colour on the way
@@ -121,17 +121,23 @@ The rules the screens follow (the owner chose the direction on 21 December
   `Motion::to(key, target, way)` gives the value of a named thing in this
   frame; a value not asked for in a frame is forgotten.
 - **Nothing is cut.** A page goes while the next one comes: a poster grows
-  into the film's frame and returns to its place, the title travels to the
-  top, rows dissolve at the edges (`Painter::under`, `Painter::beside`), and
-  the page a film was started from stays until there is a picture.
+  into the film's frame and returns to its place, the three posters of a
+  collection fly to their places in its grid and back (`covers::fly`), the
+  title travels to the top, rows dissolve at the edges (`Painter::under`,
+  `Painter::beside`), cards go to their new places when a list is sorted,
+  and the page a film was started from stays until there is a picture.
+  `scripts/film.sh` shows a change frame by frame.
 - **Type.** Fira Sans, Regular for titles and text, Medium for what can be
   pressed; the condensed cut under posters; digits of one width where they
   change.
 - **Units.** All numbers are in base units, 1920 × 1080 to the screen.
 
-A frame is painted 1.4 to 2.7 times over at rest (`overdraw` in `STATS`):
-layers that something opaque covers are not drawn, and the few quads that
-fill the screen have short shader programs of their own.
+A frame is painted 1.4 to 2.1 times over at rest and 4.7 times at most, while
+a card opens from the home screen (`overdraw`, `overdraw_max` in `STATS`).
+Layers that something opaque covers, or that cannot be seen, are not drawn;
+the few quads that fill the screen have short shader programs of their own;
+and at most two lights fade over one another, however fast a row is run
+through.
 
 ## Running on a computer
 
@@ -522,7 +528,9 @@ director and an actor and back, the search remembered), settings (a device setti
 a channel plays) and the TV's keyboard (the microphone key opens it; the
 TV's own screen picture shows it). `--kinopub real` only looks: nothing is
 removed, made, changed or played, and the owner's own lists are not
-photographed. `--parts` picks pages; on the TV run a few at a time (the
+photographed. The part `moves` (made-up KinoPub only) goes through what moves
+in the interface, each thing three times, and counts the frames that came
+late and how often the screen was painted. `--parts` picks pages; on the TV run a few at a time (the
 180 s limit of the bridge's shell).
 
 Two runs need the owner's leave each time. `--play-live N` with

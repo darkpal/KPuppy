@@ -56,6 +56,8 @@ pub struct View {
     /// How many times over the last frame painted the screen, and its draw
     /// calls.
     pub painted: (f32, u32),
+    /// The most of any frame since the last STATS of the control channel.
+    pub most_painted: std::cell::Cell<f32>,
     /// Test builds: the text of the yellow banner shown on every screen
     /// (build marking and control-channel pairing code). None in releases.
     pub test_banner: Option<String>,

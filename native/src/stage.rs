@@ -11,6 +11,12 @@ use crate::theme;
 
 /// A picture that is not ready lets the one before it go after this long.
 const PATIENCE: f64 = 0.25;
+/// Shown more than this, a picture hides what is under it.
+const HIDES: f32 = 0.985;
+/// Pictures over one another at most: each of the lights paints the whole
+/// screen, the film's frame a corner of the home screen.
+const LIGHTS: usize = 2;
+const FRAMES: usize = 4;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picture {
@@ -42,16 +48,29 @@ impl Change {
         self.layers.retain(|l| Some(&l.picture) == want.as_ref());
     }
 
-    /// What to draw in this frame, bottom first, with its opacity.
+    /// What to draw in this frame, bottom first, with its opacity. With
+    /// `most` pictures over one another the next waits for its turn, and
+    /// what is asked for in between is never seen: a row run through does
+    /// not paint the screen a dozen times.
     pub fn show(
         &mut self,
-        want: Option<Picture>,
-        way: Way,
+        mut want: Option<Picture>,
+        mut way: Way,
+        most: usize,
         images: &mut Images,
         now: f64,
         dt: f32,
     ) -> Vec<(ImageTexture, f32)> {
         self.asked = true;
+        let coming = self.layers.last().filter(|l| l.ready && l.shown.value < HIDES).map(|l| l.picture.clone());
+        if let (Some(next), Some(coming)) = (&want, coming)
+            && *next != coming
+            && self.layers.len() >= most
+        {
+            images.prefetch(next.key, 1, || next.source.clone());
+            want = Some(coming);
+            way = FADE;
+        }
         if self.layers.last().map(|l| &l.picture) != want.as_ref() {
             self.since = now;
             // A layer that never came to be seen leaves no trace.
@@ -72,22 +91,23 @@ impl Change {
             top_ready |= top && l.ready;
             // Covered layers stay as they are until the new one hides them;
             // without a new one they go.
-            l.shown.target = if top {
+            let target = if top {
                 if l.ready { 1.0 } else { 0.0 }
             } else if !wanted || (!top_ready && Some(l.picture.subject) != subject && now - self.since > PATIENCE) {
                 0.0
             } else {
                 l.shown.target
             };
+            l.shown.go(target, way);
             l.shown.step(dt);
             if let Some((t, _)) = texture {
                 out.push((t, l.shown.value.clamp(0.0, 1.0)));
             }
         }
         out.reverse();
-        // Hidden behind the new one, or gone.
-        if wanted && self.layers.last().is_some_and(|l| l.ready && l.shown.value > 0.995) {
-            self.layers.drain(..last);
+        // Hidden behind another one, or gone.
+        if let Some(i) = self.layers.iter().rposition(|l| wanted && l.ready && l.shown.value > HIDES) {
+            self.layers.drain(..i);
         }
         self.layers.retain(|l| l.shown.value > 0.002 || l.shown.target > 0.0 || (wanted && !l.ready));
         out
@@ -212,7 +232,7 @@ pub fn covers(p: &Painter, view: (f32, f32)) -> bool {
 /// it, the picture is only kept.
 pub fn draw_light(p: &mut Painter, picture: Option<Picture>, alpha: f32, hidden: bool) {
     let (now, dt) = (p.now, p.motion.dt());
-    let layers = p.stage.light.show(picture, LIGHT, p.images, now, dt);
+    let layers = p.stage.light.show(picture, LIGHT, LIGHTS, p.images, now, dt);
     let alpha = p.motion.to(Key("light", 0, 0), alpha, LIGHT).clamp(0.0, 1.0);
     if hidden {
         return;
@@ -234,7 +254,7 @@ pub fn draw_wide(p: &mut Painter, picture: Option<Picture>, place: Place) {
     if hidden && first {
         p.stage.wide.start_with(&picture);
     }
-    let layers = p.stage.wide.show(picture, LIGHT, p.images, now, dt);
+    let layers = p.stage.wide.show(picture, LIGHT, FRAMES, p.images, now, dt);
     let ready = !layers.is_empty();
     if let Some([x, y, w, h]) = place.rect.filter(|_| hidden && first) {
         // It was not there: it grows out of the poster it belongs to, or
@@ -347,11 +367,28 @@ mod tests {
         let mut images = Images::new(1, 1 << 20, None);
         let mut c = Change::default();
         for id in 1..5 {
-            assert!(c.show(Some(picture(id)), LIGHT, &mut images, id as f64, 0.016).is_empty());
+            assert!(c.show(Some(picture(id)), LIGHT, 2, &mut images, id as f64, 0.016).is_empty());
             assert_eq!(c.layers.len(), 1, "only the last one waits");
         }
-        c.show(None, LIGHT, &mut images, 9.0, 0.016);
+        c.show(None, LIGHT, 2, &mut images, 9.0, 0.016);
         assert!(c.layers.is_empty());
+        images.shutdown();
+    }
+
+    #[test]
+    fn the_next_picture_waits_for_its_turn() {
+        let mut images = Images::new(1, 1 << 20, None);
+        let layer = |id: u64, shown: f32| Layer { picture: picture(id), shown: Spring::new(shown, LIGHT), ready: true };
+        let seen = |c: &Change| c.layers.iter().map(|l| l.picture.key.id).collect::<Vec<_>>();
+        let mut c = Change { layers: vec![layer(1, 1.0), layer(2, 0.5)], ..Change::default() };
+        c.show(Some(picture(3)), LIGHT, 2, &mut images, 1.0, 0.0);
+        assert_eq!(seen(&c), [1, 2], "the second is still coming in");
+        let mut c = Change { layers: vec![layer(1, 1.0), layer(2, 0.99)], ..Change::default() };
+        c.show(Some(picture(3)), LIGHT, 2, &mut images, 1.0, 0.0);
+        assert_eq!(seen(&c).last(), Some(&3), "it is there: the next comes");
+        let mut c = Change { layers: vec![layer(1, 1.0), layer(2, 0.5)], ..Change::default() };
+        c.show(None, LIGHT, 2, &mut images, 1.0, 0.0);
+        assert!(c.layers.iter().all(|l| l.shown.target == 0.0), "no picture: they go, whatever comes in");
         images.shutdown();
     }
 }

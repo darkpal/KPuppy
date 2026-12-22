@@ -794,6 +794,7 @@ fn main() {
         images: Vec::new(),
         atlas: (0, false),
         painted: (0.0, 0),
+        most_painted: std::cell::Cell::default(),
         test_banner: None,
     };
     let mut hud = browse_ui::Hud::default();
@@ -958,6 +959,7 @@ fn main() {
         view.atlas = (text.atlas_used_rows(), text.atlas_full);
         // Before the new frame starts these are the last one's.
         view.painted = (gfx.overdraw(), gfx.draw_calls);
+        view.most_painted.set(view.most_painted.get().max(view.painted.0));
         if *app.top() == Screen::Diagnostics && now - images_text_at >= 0.25 {
             images_text_at = now;
             view.images = images_lines(&images);
@@ -1709,7 +1711,7 @@ mod test_build {
              \"work_avg_ms_2s\":{work_avg:.2},\"work_max_ms_2s\":{work_max:.2},\"work_avg_ms_10s\":{work_avg10:.2},\
              \"work_max_ms_10s\":{work_max10:.2},\
              \"slow_frames_10s\":{},\"slow_frames_total\":{},\"held_frames_10s\":{},\"held_frames_total\":{},\"texture_bytes\":{},\"rss_kb\":{},\"rss_peak_kb\":{},\
-             \"journal_entries\":{},\"atlas_rows\":{},\"atlas_full\":{},\"overdraw\":{:.2},\"draw_calls\":{},\"posters\":{{\"textures\":{},\"bytes\":{},\"decoded\":{},\"decode_ms_avg\":{:.2},\
+             \"journal_entries\":{},\"atlas_rows\":{},\"atlas_full\":{},\"overdraw\":{:.2},\"overdraw_max\":{:.2},\"draw_calls\":{},\"posters\":{{\"textures\":{},\"bytes\":{},\"decoded\":{},\"decode_ms_avg\":{:.2},\
              \"decode_ms_max\":{:.2},\"uploaded\":{},\"reused\":{},\"upload_ms_avg\":{:.3},\"upload_ms_max\":{:.2},\"evicted\":{},\
              \"dropped\":{},\"failed\":{},\"waiting\":{},\"downloaded\":{},\"from_disk\":{},\"download_failed\":{},\"download_ms_avg\":{:.1}}},\
              \"requests_waiting\":{},\"signed_in\":{}}}",
@@ -1726,6 +1728,7 @@ mod test_build {
             view.atlas.0,
             view.atlas.1,
             view.painted.0,
+            view.most_painted.take(),
             view.painted.1,
             images.textures,
             images.bytes,

@@ -43,6 +43,12 @@ impl Spring {
         Spring { value, speed: 0.0, target: value, way }
     }
 
+    /// Goes to `target` in this way from where it is.
+    pub fn go(&mut self, target: f32, way: Way) {
+        self.target = target;
+        self.way = way;
+    }
+
     pub fn step(&mut self, dt: f32) {
         if self.at_rest() || dt <= 0.0 {
             return;
