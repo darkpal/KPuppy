@@ -1119,7 +1119,7 @@ fn draw_profile(p: &mut Painter, b: &Browse) {
         }
     }
     let ix = ax + side + 44.0;
-    let name = if user.username.is_empty() { "KinoPub" } else { &user.username };
+    let name = if user.username.is_empty() { "Kino.watch" } else { &user.username };
     p.text_box(REGULAR, 44.0, 53.0, ix, ay + 32.0, name, WHITE, 1200.0);
     let y = ay + 92.0;
     if user.active {

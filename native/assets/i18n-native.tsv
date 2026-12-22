@@ -20,7 +20,7 @@ back	Back	Назад	Назад	Zurück
 remaining	{time} left	Осталось {time}	Залишилося {time}	Noch {time}
 playFailed	Playback failed	Не удалось воспроизвести	Не вдалося відтворити	Wiedergabe fehlgeschlagen
 problemUnplayable	The TV could not play this stream	Телевизор не смог воспроизвести этот поток	Телевізор не зміг відтворити цей потік	Der Fernseher konnte diesen Stream nicht abspielen
-problemNoStream	KinoPub has no stream for this video	У KinoPub нет потока для этого видео	У KinoPub немає потоку для цього відео	KinoPub hat keinen Stream für dieses Video
+problemNoStream	Kino.watch has no stream for this video	У Kino.watch нет потока для этого видео	У Kino.watch немає потоку для цього відео	Kino.watch hat keinen Stream für dieses Video
 problemChannel	The channel does not answer. Try again later or choose another one.	Канал сейчас не отвечает. Попробуйте позже или выберите другой.	Канал зараз не відповідає. Спробуйте пізніше або виберіть інший.	Der Sender antwortet gerade nicht. Später noch einmal versuchen oder einen anderen wählen.
 channelStarting	Starting the channel…	Канал запускается…	Канал запускається…	Sender startet…
 otherQuality	Choose another quality	Выбрать другое качество	Вибрати іншу якість	Andere Qualität wählen
@@ -39,8 +39,8 @@ menuMine	Mine	Моё	Моє	Meins
 leftStoppedAt	{time} left, stopped at {at}	Осталось {time}, остановились на {at}	Залишилося {time}, зупинилися на {at}	Noch {time}, angehalten bei {at}
 subscriptionUntil	The subscription is active until {date} ({days})	Подписка активна до {date} ({days})	Підписка активна до {date} ({days})	Das Abo läuft bis {date} ({days})
 subscriptionEnded	The subscription has ended	Подписка закончилась	Підписка закінчилася	Das Abo ist abgelaufen
-logoutKeeps	History and bookmarks are kept in KinoPub and stay there. To sign in again you will need a code from the screen.	История и закладки хранятся в KinoPub и никуда не денутся. Чтобы войти снова, понадобится код с экрана.	Історія та закладки зберігаються в KinoPub і нікуди не дінуться. Щоб увійти знову, знадобиться код з екрана.	Verlauf und Lesezeichen liegen bei KinoPub und bleiben dort. Für die nächste Anmeldung brauchen Sie einen Code vom Bildschirm.
-loadingFailedHint	KinoPub did not answer as it should. This usually passes in a few minutes.	KinoPub не ответил как надо. Обычно это проходит за несколько минут.	KinoPub не відповів як слід. Зазвичай це минає за кілька хвилин.	KinoPub hat nicht richtig geantwortet. Meist vergeht das in ein paar Minuten.
+logoutKeeps	History and bookmarks are kept in Kino.watch and stay there. To sign in again you will need a code from the screen.	История и закладки хранятся в Kino.watch и никуда не денутся. Чтобы войти снова, понадобится код с экрана.	Історія та закладки зберігаються в Kino.watch і нікуди не дінуться. Щоб увійти знову, знадобиться код з екрана.	Verlauf und Lesezeichen liegen bei Kino.watch und bleiben dort. Für die nächste Anmeldung brauchen Sie einen Code vom Bildschirm.
+loadingFailedHint	Kino.watch did not answer as it should. This usually passes in a few minutes.	Kino.watch не ответил как надо. Обычно это проходит за несколько минут.	Kino.watch не відповів як слід. Зазвичай це минає за кілька хвилин.	Kino.watch hat nicht richtig geantwortet. Meist vergeht das in ein paar Minuten.
 byYear	By year	По году	За роком	Nach Jahr
 byRating	By rating	По оценке	За оцінкою	Nach Bewertung
 byAlphabet	A to Z	По алфавиту	За абеткою	A bis Z
@@ -60,7 +60,7 @@ aboutPlayer	The built-in player shows voices, subtitles and episodes over the fi
 aboutContinue	The first row of the home screen: what you started and did not finish.	Первый ряд на главной: то, что вы начали и не досмотрели.	Перший ряд на головній: те, що ви почали й не додивилися.	Die erste Reihe der Startseite: was Sie begonnen und nicht zu Ende gesehen haben.
 aboutPin	The names of the sections stay beside the signs. Fewer posters fit on the screen.	Названия разделов всегда видны рядом со значками. Постеров на экране помещается меньше.	Назви розділів завжди видно поруч зі значками. Постерів на екрані вміщується менше.	Die Namen der Bereiche stehen immer neben den Zeichen. Es passen weniger Poster auf den Bildschirm.
 aboutLanguage	The language of the app. Films have voices and subtitles of their own.	Язык приложения. Озвучка и субтитры у фильмов свои.	Мова застосунку. Озвучення й субтитри у фільмів свої.	Die Sprache der App. Filme haben eigene Tonspuren und Untertitel.
-aboutKeptInKinoPub	Kept in KinoPub, for this TV.	Настройка хранится в KinoPub и действует для этого телевизора.	Налаштування зберігається в KinoPub і діє для цього телевізора.	Liegt bei KinoPub und gilt für diesen Fernseher.
+aboutKeptInKinoPub	Kept in Kino.watch, for this TV.	Настройка хранится в Kino.watch и действует для этого телевизора.	Налаштування зберігається в Kino.watch і діє для цього телевізора.	Liegt bei Kino.watch und gilt für diesen Fernseher.
 recentSearches	Searched lately	Недавно искали	Нещодавно шукали	Zuletzt gesucht
 clearRecent	Clear the list	Очистить список	Очистити список	Liste leeren
 foundTitles	Found {n}	Нашлось {n}	Знайдено {n}	{n} gefunden

@@ -5,6 +5,8 @@ see README.md, Releasing. Only what users see, in Russian, against the last vers
 
 ## Следующая версия
 
+Сервис теперь называется Kino.watch, раньше — KinoPub: новое имя стоит в приложении и в его описании.
+
 ## 0.6.0 — 22 декабря 2026
 
 Первый выпуск для всех. KPuppy Native — это KPuppy, написанный заново как обычное приложение телевизора, а не страница
