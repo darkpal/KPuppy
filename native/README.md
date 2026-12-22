@@ -5,8 +5,8 @@ app in this repository and installed side by side with it as
 `com.kpuppy.native`. The specification is in [`SPEC.md`](SPEC.md) (in
 Russian); progress reports for the owner are in [`STATUS.md`](STATUS.md).
 
-Status: **stage 6** — the release. What users get is in
-[`CHANGELOG.md`](CHANGELOG.md). Since stage 4 a title's
+Status: released to everybody since 0.6.0 (22 December 2026). What users get
+is in [`CHANGELOG.md`](CHANGELOG.md). Since stage 4 a title's
 card, its seasons and the player play KinoPub's streams through the TV's
 media server. Stage 5 adds the side menu's other pages, as the web app has
 them: search (words on an on-screen keyboard or the TV's own keyboard, with
