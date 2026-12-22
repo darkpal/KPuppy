@@ -22,9 +22,7 @@ use std::time::Instant;
 use crate::net::{NetError, Request, Transport};
 
 use zune_core::bytestream::ZCursor;
-use zune_core::colorspace::ColorSpace;
-use zune_core::options::{DecoderOptions, JpegScale};
-use zune_jpeg::JpegDecoder;
+use zune_core::options::DecoderOptions;
 
 use crate::gfx::{Gfx, ImageTexture};
 
@@ -759,7 +757,7 @@ pub fn decode(data: &[u8], width: u32, height: u32, timing: &mut Timing) -> Resu
     let (rgb, dw, dh) = if data.starts_with(b"\x89PNG") {
         decode_png(data)?
     } else if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
-        decode_webp(data)?
+        decode_webp(data, width, height, timing)?
     } else {
         decode_jpeg(data, width, height, timing)?
     };
@@ -787,8 +785,7 @@ pub fn decode_contain(data: &[u8], width: u32, height: u32, timing: &mut Timing)
         let (pixels, channels, w, h) = png_pixels(data)?;
         (to_rgba(&pixels, channels, w * h)?, w, h)
     } else if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
-        let (pixels, channels, w, h) = webp_pixels(data)?;
-        (to_rgba(&pixels, channels, w * h)?, w, h)
+        webp(data, None, true, timing)?
     } else {
         let (rgb, w, h) = decode_jpeg(data, width, height, timing)?;
         (to_rgba(&rgb, 3, w * h)?, w, h)
@@ -830,23 +827,51 @@ pub fn decode_contain(data: &[u8], width: u32, height: u32, timing: &mut Timing)
     Ok(out)
 }
 
+unsafe extern "C" {
+    /// csrc/jpeg.c
+    fn kpuppy_jpeg(
+        data: *const u8,
+        length: libc::c_ulong,
+        cover_w: libc::c_uint,
+        cover_h: libc::c_uint,
+        max_pixels: libc::c_ulong,
+        pixels: *mut *mut u8,
+        size: *mut libc::c_uint,
+        why: *mut libc::c_char,
+        why_length: usize,
+    ) -> libc::c_int;
+}
+
+// The library behind csrc/jpeg.c.
+use mozjpeg_sys as _;
+
+/// A JPEG's RGB pixels, at the smallest scale the decoder has that still
+/// covers `width` × `height`. By libjpeg-turbo: KinoPub's wide frames come in
+/// 4K, and the decoder in Rust took 1.5 s for one on the TV.
 fn decode_jpeg(data: &[u8], width: u32, height: u32, timing: &mut Timing) -> Result<(Vec<u8>, usize, usize), String> {
-    let mut headers = JpegDecoder::new(ZCursor::new(data));
-    headers.decode_headers().map_err(|e| format!("jpeg: {e:?}"))?;
-    let (sw, sh) = headers.dimensions().ok_or("jpeg: no dimensions")?;
-    timing.source = (sw as u32, sh as u32);
-    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB).jpeg_set_scale(dct_scale(
-        sw,
-        sh,
-        width as usize,
-        height as usize,
-    ));
-    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(data), options);
-    let rgb = decoder.decode().map_err(|e| format!("jpeg: {e:?}"))?;
-    let (dw, dh) = decoder.output_dimensions().ok_or("jpeg: no output size")?;
-    if dw == 0 || dh == 0 || rgb.len() < dw * dh * 3 {
-        return Err(format!("jpeg: {} bytes for {dw}×{dh}", rgb.len()));
+    let mut pixels = std::ptr::null_mut();
+    let mut size = [0; 4];
+    let mut why = [0 as libc::c_char; 200];
+    let failed = unsafe {
+        kpuppy_jpeg(
+            data.as_ptr(),
+            data.len() as libc::c_ulong,
+            width,
+            height,
+            MAX_PIXELS as libc::c_ulong,
+            &mut pixels,
+            size.as_mut_ptr(),
+            why.as_mut_ptr(),
+            why.len(),
+        )
+    };
+    timing.source = (size[0], size[1]);
+    if failed != 0 {
+        return Err(format!("jpeg: {}", unsafe { std::ffi::CStr::from_ptr(why.as_ptr()) }.to_string_lossy()));
     }
+    let (dw, dh) = (size[2] as usize, size[3] as usize);
+    let rgb = unsafe { std::slice::from_raw_parts(pixels, dw * dh * 3) }.to_vec();
+    unsafe { libc::free(pixels.cast()) };
     Ok((rgb, dw, dh))
 }
 
@@ -855,9 +880,11 @@ fn decode_png(data: &[u8]) -> Result<(Vec<u8>, usize, usize), String> {
     Ok((to_rgb(&pixels, channels, w * h)?, w, h))
 }
 
-fn decode_webp(data: &[u8]) -> Result<(Vec<u8>, usize, usize), String> {
-    let (pixels, channels, w, h) = webp_pixels(data)?;
-    Ok((to_rgb(&pixels, channels, w * h)?, w, h))
+/// A WebP's RGB pixels, already scaled to cover `width` × `height` if it is
+/// larger.
+fn decode_webp(data: &[u8], width: u32, height: u32, timing: &mut Timing) -> Result<(Vec<u8>, usize, usize), String> {
+    let (pixels, w, h) = webp(data, Some((width as usize, height as usize)), false, timing)?;
+    Ok((pixels, w, h))
 }
 
 /// A PNG's pixels: 1 to 4 channels, 8 bits each.
@@ -874,18 +901,54 @@ fn png_pixels(data: &[u8]) -> Result<(Vec<u8>, usize, usize, usize), String> {
     Ok((pixels, channels, w, h))
 }
 
-/// A WebP's pixels: RGB, or RGBA when it has alpha.
-fn webp_pixels(data: &[u8]) -> Result<(Vec<u8>, usize, usize, usize), String> {
-    let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(data)).map_err(|e| format!("webp: {e}"))?;
-    let (w, h) = decoder.dimensions();
-    let (w, h) = (w as usize, h as usize);
-    if w == 0 || h == 0 || w * h > MAX_PIXELS {
-        return Err(format!("webp: {w}×{h}"));
+/// A WebP's pixels, RGB or RGBA, by libwebp; with `cover` scaled down while
+/// they are decoded, so that they still cover that box.
+fn webp(
+    data: &[u8],
+    cover: Option<(usize, usize)>,
+    alpha: bool,
+    timing: &mut Timing,
+) -> Result<(Vec<u8>, usize, usize), String> {
+    use libwebp_sys as lib;
+    let mut config: lib::WebPDecoderConfig = unsafe { std::mem::zeroed() };
+    if !unsafe { lib::WebPInitDecoderConfig(&mut config) } {
+        return Err("webp: another version of the library".into());
     }
-    let channels = if decoder.has_alpha() { 4 } else { 3 };
-    let mut pixels = vec![0; decoder.output_buffer_size().ok_or("webp: no output size")?];
-    decoder.read_image(&mut pixels).map_err(|e| format!("webp: {e}"))?;
-    Ok((pixels, channels, w, h))
+    let status = unsafe { lib::WebPGetFeatures(data.as_ptr(), data.len(), &mut config.input) };
+    if status != lib::VP8StatusCode::VP8_STATUS_OK {
+        return Err(format!("webp: {status:?}"));
+    }
+    let (sw, sh) = (config.input.width.max(0) as usize, config.input.height.max(0) as usize);
+    timing.source = (sw as u32, sh as u32);
+    if sw == 0 || sh == 0 || sw * sh > MAX_PIXELS || config.input.has_animation != 0 {
+        return Err(format!("webp: {sw}×{sh}"));
+    }
+    let (mut w, mut h) = (sw, sh);
+    if let Some((cw, ch)) = cover {
+        let k = (cw as f64 / sw as f64).max(ch as f64 / sh as f64);
+        if k < 1.0 {
+            (w, h) = (((sw as f64 * k).round() as usize).max(cw), ((sh as f64 * k).round() as usize).max(ch));
+            config.options.use_scaling = 1;
+            config.options.scaled_width = w as i32;
+            config.options.scaled_height = h as i32;
+            // What these smooth is far below a pixel at half the size.
+            let fast = i32::from(k <= 0.5);
+            config.options.bypass_filtering = fast;
+            config.options.no_fancy_upsampling = fast;
+        }
+    }
+    let channels = if alpha { 4 } else { 3 };
+    let mut pixels = vec![0u8; w * h * channels];
+    config.output.colorspace = if alpha { lib::WEBP_CSP_MODE::MODE_RGBA } else { lib::WEBP_CSP_MODE::MODE_RGB };
+    config.output.is_external_memory = 1;
+    config.output.u.RGBA =
+        lib::WebPRGBABuffer { rgba: pixels.as_mut_ptr(), stride: (w * channels) as i32, size: pixels.len() };
+    let status = unsafe { lib::WebPDecode(data.as_ptr(), data.len(), &mut config) };
+    unsafe { lib::WebPFreeDecBuffer(&mut config.output) };
+    match status {
+        lib::VP8StatusCode::VP8_STATUS_OK => Ok((pixels, w, h)),
+        other => Err(format!("webp: {other:?}")),
+    }
 }
 
 /// Gray, gray with alpha, RGB or RGBA pixels as RGBA.
@@ -924,24 +987,6 @@ fn to_rgb(pixels: &[u8], channels: usize, count: usize) -> Result<Vec<u8>, Strin
         }
     }
     Ok(rgb)
-}
-
-/// The smallest DCT scaling that still decodes at least the size the poster
-/// is drawn at: decoding at half or a quarter size costs a fraction of a full
-/// decode.
-fn dct_scale(sw: usize, sh: usize, width: usize, height: usize) -> Option<JpegScale> {
-    let need = (width as f64 / sw as f64).max(height as f64 / sh as f64);
-    [
-        JpegScale::Eighth,
-        JpegScale::Quarter,
-        JpegScale::ThreeEighths,
-        JpegScale::Half,
-        JpegScale::FiveEighths,
-        JpegScale::ThreeQuarters,
-        JpegScale::SevenEighths,
-    ]
-    .into_iter()
-    .find(|s| s.numerator() as f64 / s.denominator() as f64 >= need)
 }
 
 /// Part of the source that fills the target, as CSS `object-fit: cover`
@@ -1115,15 +1160,6 @@ mod tests {
         let rgba = decode_contain(&data, 220, 120, &mut Timing::default()).unwrap();
         assert_eq!(rgba[(220 + 110) * 4 + 3], 0);
         assert!(rgba[(110 * 220 + 110) * 4 + 3] > 200);
-    }
-
-    #[test]
-    fn picks_dct_scaling_that_still_covers_the_target() {
-        assert_eq!(dct_scale(270, 405, 236, 360), None);
-        assert_eq!(dct_scale(1000, 1500, 236, 360), Some(JpegScale::Quarter));
-        assert_eq!(dct_scale(700, 1050, 236, 360), Some(JpegScale::ThreeEighths));
-        assert_eq!(dct_scale(2000, 3000, 236, 360), Some(JpegScale::Eighth));
-        assert_eq!(dct_scale(472, 720, 236, 360), Some(JpegScale::Half));
     }
 
     #[test]

@@ -1,9 +1,9 @@
 //! Speech recognition by the TV: the service that its own keyboard asks
-//! (com.webos.service.voiceconductor), with the remote's microphone. An app
-//! needs the right to call it, which the owner gave this one on 22 Dec 2026
-//! (scripts/voice-rights.sh); without it the TV refuses at once, and the
-//! app opens the TV's keyboard instead. The words go to the search field
-//! and nowhere else: never into the journal.
+//! (com.webos.service.voiceconductor), with the remote's microphone. The
+//! service is not among those LG documents for apps, but webOS 5.4.1 answers
+//! the app (checked on the owner's TV, 22 Dec 2026). A TV that refuses does
+//! so at once, and the app opens the TV's keyboard instead. The words go to
+//! the search field and nowhere else: never into the journal.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -109,26 +109,12 @@ fn code(lang: Lang) -> &'static str {
     }
 }
 
-/// The bus gives rights by a connection's name: the app's own, or none.
+/// The connection has no name: SDL holds the app's own.
 fn listen(lang: Lang, out: &Sender<Heard>, stop: &AtomicBool) {
-    let note = |text: String| {
-        let _ = out.send(Heard::Note(text));
-    };
-    for name in [Some(crate::APP_ID), None] {
-        let shown = name.unwrap_or("no name");
-        let luna = match Luna::start(name) {
-            Ok(luna) => luna,
-            Err(e) => {
-                note(format!("voice: no connection as {shown}: {e}"));
-                continue;
-            }
-        };
-        match session(&luna, lang, out, stop) {
-            Err(why) => note(format!("voice: refused as {shown}: {why}")),
-            Ok(()) => return,
-        }
+    if let Err(why) = Luna::start(None).and_then(|luna| session(&luna, lang, out, stop)) {
+        let _ = out.send(Heard::Note(format!("voice: refused: {why}")));
+        let _ = out.send(Heard::Refused);
     }
-    let _ = out.send(Heard::Refused);
 }
 
 /// Listens over one connection; an error is the TV's refusal.
@@ -196,21 +182,15 @@ fn session(luna: &Luna, lang: Lang, out: &Sender<Heard>, stop: &AtomicBool) -> R
     Ok(())
 }
 
-/// Whether the TV would listen, without turning the microphone on: under
-/// which name it answers, and what it says to the others (test builds).
+/// Whether the TV would listen, without turning the microphone on (test
+/// builds).
 #[cfg(feature = "test-channel")]
 pub fn probe() -> String {
-    let mut out = Vec::new();
-    for name in [Some(crate::APP_ID), None] {
-        let answer = Luna::start(name).and_then(|luna| {
-            luna.call_wait(&format!("{SERVICE}/system/getSupportedLanguages"), "{}", Duration::from_secs(4))
-        });
-        let shown = name.unwrap_or("no name");
-        out.push(
-            json!({ "name": shown, "answer": answer.unwrap_or_else(|e| e).chars().take(400).collect::<String>() }),
-        );
-    }
-    json!({ "ok": true, "ears": out }).to_string()
+    let answer = Luna::start(None).and_then(|luna| {
+        luna.call_wait(&format!("{SERVICE}/system/getSupportedLanguages"), "{}", Duration::from_secs(4))
+    });
+    let answer: String = answer.unwrap_or_else(|e| e).chars().take(300).collect();
+    json!({ "ok": true, "answer": answer }).to_string()
 }
 
 #[derive(Debug, PartialEq)]

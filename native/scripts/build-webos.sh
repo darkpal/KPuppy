@@ -69,13 +69,15 @@ done
 # are unstable; check-elf.py verifies the ABI stays soft-float.
 rustflags+=" -C target-feature=-soft-float,+vfp3,+d32,+neon"
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_RUSTFLAGS="${rustflags# }"
-# C code (ring's, under rustls) is compiled against the sysroot's glibc
-# 2.12 headers, like the binary is linked against its libraries (the cross
+# C code (ring's, under rustls, and the picture decoders') is compiled
+# against the sysroot's glibc 2.12 headers, like the binary is linked against its libraries (the cross
 # compiler's own libc headers are not needed then), and without the stack
 # protector: on 32-bit ARM its canary is a symbol of the dynamic loader,
 # which would make ld-linux.so.3 a library the binary names (check-elf.py
-# refuses that).
-export CFLAGS_armv7_unknown_linux_gnueabi="--sysroot=$SYSROOT -isystem $SYSROOT/usr/include -fno-stack-protector"
+# refuses that). For the same reason variables of a thread are reached as an
+# executable's own. The decoders use NEON, with the same calling convention.
+export CFLAGS_armv7_unknown_linux_gnueabi="--sysroot=$SYSROOT -isystem $SYSROOT/usr/include -fno-stack-protector \
+  -ftls-model=initial-exec -march=armv7-a -mfpu=neon -mfloat-abi=softfp"
 commit="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 if ! git diff --quiet HEAD -- . 2>/dev/null; then
   commit="$commit-dirty"

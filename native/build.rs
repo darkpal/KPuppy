@@ -5,8 +5,13 @@
 //! 0.1.9000 and can never be mistaken for a release. scripts/build-webos.sh
 //! computes the same value and passes it in; a plain `cargo build` gets it
 //! from here.
+//!
+//! Compiles csrc/jpeg.c against the libjpeg-turbo that mozjpeg-sys builds.
 
 fn main() {
+    println!("cargo:rerun-if-changed=csrc/jpeg.c");
+    let headers = std::env::var_os("DEP_JPEG_INCLUDE").expect("mozjpeg-sys tells where its headers are");
+    cc::Build::new().file("csrc/jpeg.c").includes(std::env::split_paths(&headers)).compile("kpuppy_jpeg");
     println!("cargo:rerun-if-env-changed=KPUPPY_PACKAGE_VERSION");
     let given = std::env::var("KPUPPY_PACKAGE_VERSION").ok().filter(|v| !v.is_empty());
     let version = given.unwrap_or_else(|| {
