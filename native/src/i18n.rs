@@ -323,7 +323,7 @@ mod tests {
             }
         }
         assert!(checked > 100, "only {checked} names were found");
-        for (key, _) in strings().iter() {
+        for key in strings().keys() {
             for lang in Lang::ALL {
                 assert!(!tr(lang, key).is_empty(), "{key} is empty in {lang:?}");
             }
