@@ -35,8 +35,14 @@ impl WatchingPage {
         match ticket {
             Ticket::WatchingPage => match answer.as_deref() {
                 Ok(Data::Items(items)) => {
-                    let list: Vec<_> =
+                    let mut list: Vec<_> =
                         items.iter().filter(|i| i.episodes.is_some_and(|e| e.new > 0)).cloned().collect();
+                    // Read again, the list keeps what its cards told.
+                    for item in &mut list {
+                        if let Some(old) = self.grid.items.iter().find(|old| old.id == item.id) {
+                            item.fill_meta(&old.meta());
+                        }
+                    }
                     let badges = list.iter().map(|i| i.episodes.map(|e| format!("{} {{new}}", e.new))).collect();
                     for item in &list {
                         if item.lacks_meta() {
@@ -60,6 +66,9 @@ impl WatchingPage {
                         // the share of a film watched.
                         item.watched = 0.0;
                     }
+                } else {
+                    // Asked for again when the page is next opened.
+                    self.stale = true;
                 }
             }
             _ => {}
@@ -133,5 +142,33 @@ impl WatchingPage {
     #[cfg_attr(not(feature = "test-channel"), allow(dead_code))]
     pub fn tree(&self) -> String {
         format!("{{\"role\":\"watching\",\"grid\":{}}}", self.grid.tree())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Failure;
+    use crate::kinopub::{Episodes, Item};
+    use std::sync::Arc;
+
+    #[test]
+    fn a_list_read_again_keeps_the_ratings() {
+        let series = |id| Item { id, episodes: Some(Episodes { total: 10, watched: 3, new: 2 }), ..Item::default() };
+        let list = Ok(Arc::new(Data::Items(vec![series(1), series(2)])));
+        let mut page = WatchingPage::default();
+        page.opened(0.0);
+        page.answer(&Ticket::WatchingPage, &list, 0.1);
+        assert_eq!(page.wanted.len(), 3, "the list and the details of both");
+        let mut details = crate::details::Details::default();
+        details.item = Item { imdb: 7.1, year: 2024, quality: 1080, ..Item::default() };
+        page.answer(&Ticket::PageMeta { id: 1 }, &Ok(Arc::new(Data::Details(Box::new(details)))), 0.2);
+        page.answer(&Ticket::PageMeta { id: 2 }, &Err(Failure::Offline("timeout".into())), 0.3);
+        page.wanted.clear();
+        page.opened(1.0);
+        page.answer(&Ticket::WatchingPage, &list, 1.1);
+        assert_eq!((page.grid.items[0].year, page.grid.items[0].imdb), (2024, 7.1));
+        let asked: Vec<&Ticket> = page.wanted.iter().map(|(_, t)| t).collect();
+        assert_eq!(asked, [&Ticket::WatchingPage, &Ticket::PageMeta { id: 2 }]);
     }
 }
