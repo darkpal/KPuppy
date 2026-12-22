@@ -39,6 +39,11 @@ enum Look {
     },
     /// With a little noise.
     Noise(f32),
+    /// A tone, this bright at the top and at the bottom, whole in a glow.
+    Tint {
+        top: f32,
+        bottom: f32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -159,6 +164,18 @@ void main() {
 }
 "#;
 
+// A page tinted by a poster: its tone, dark, and as it is in a round glow;
+// the ground and the glow in one go.
+const TINT: &str = r#"
+void main() {
+    vec3 color = v_color.rgb * mix(v_shape.x, 1.0, texture2D(u_tex, v_uv).a);
+    vec3 q = fract(vec3(gl_FragCoord.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    color += (fract((q.x + q.y) * q.z) - 0.5) * v_params.y;
+    gl_FragColor = vec4(color, v_color.a);
+}
+"#;
+
 // A picture dissolving at its left and bottom edges.
 const PICTURE: &str = r#"
 void main() {
@@ -170,13 +187,14 @@ void main() {
 }
 "#;
 
-/// Which program a quad is drawn with. The last two are for the few quads
-/// that cover much of the screen: they do no work the others need.
+/// Which program a quad is drawn with. All but the first are for the few
+/// quads that cover much of the screen: they do no work the others need.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shader {
     Shapes,
     Noisy,
     Picture,
+    Tint,
 }
 
 /// A linked program and what its uniforms are set to.
@@ -205,7 +223,7 @@ pub struct Line {
 pub struct Gfx {
     pub gl: glow::Context,
     /// By [`Shader`].
-    programs: [Program; 3],
+    programs: [Program; 4],
     shader: Shader,
     vbo: glow::Buffer,
     ibo: glow::Buffer,
@@ -257,7 +275,12 @@ pub struct Gfx {
 impl Gfx {
     pub fn new(gl: glow::Context) -> Result<Gfx, String> {
         unsafe {
-            let programs = [link_program(&gl, SHAPES)?, link_program(&gl, NOISY)?, link_program(&gl, PICTURE)?];
+            let programs = [
+                link_program(&gl, SHAPES)?,
+                link_program(&gl, NOISY)?,
+                link_program(&gl, PICTURE)?,
+                link_program(&gl, TINT)?,
+            ];
 
             let vbo = gl.create_buffer()?;
             let ibo = gl.create_buffer()?;
@@ -689,6 +712,31 @@ impl Gfx {
         if w <= 0.0 || h <= 0.0 || color.0[3] == 0 {
             return;
         }
+        if let Some(t) = self.round() {
+            self.bind(t.texture);
+            self.quad(x, y, w, h, [0.0, 0.0, 1.0, 1.0], [color; 4], Look::Noise(NOISE));
+        }
+    }
+
+    /// The whole screen in one tone: `top` and `bottom` parts of it as the
+    /// ground, all of it in the middle of the round glow over the box
+    /// `glow`.
+    pub fn tint(&mut self, tone: Color, top: f32, bottom: f32, glow: [f32; 4]) {
+        let [x, y, w, h] = glow;
+        if w <= 0.0 || h <= 0.0 || tone.0[3] == 0 {
+            return;
+        }
+        if let Some(t) = self.round() {
+            self.bind(t.texture);
+            let (sw, sh) = self.screen;
+            let uv = [-x / w, -y / h, (sw - x) / w, (sh - y) / h];
+            self.quad(0.0, 0.0, sw, sh, uv, [tone; 4], Look::Tint { top, bottom });
+        }
+    }
+
+    /// The round glow's picture: opaque in the middle, nothing at the edge
+    /// and beyond.
+    fn round(&mut self) -> Option<ImageTexture> {
         if self.round_glow.is_none() {
             const N: usize = 96;
             let mut rgba = Vec::with_capacity(N * N * 4);
@@ -701,10 +749,7 @@ impl Gfx {
             }
             self.round_glow = self.create_image(N as u32, N as u32, &rgba);
         }
-        if let Some(t) = self.round_glow {
-            self.bind(t.texture);
-            self.quad(x, y, w, h, [0.0, 0.0, 1.0, 1.0], [color; 4], Look::Noise(NOISE));
-        }
+        self.round_glow
     }
 
     /// Limits drawing to a rectangle in pixels from the top left; `None`
@@ -898,10 +943,22 @@ impl Gfx {
     /// `colors` are the corners', clockwise from the top left.
     #[allow(clippy::too_many_arguments)]
     fn quad(&mut self, x: f32, y: f32, w: f32, h: f32, uv: [f32; 4], colors: [Color; 4], look: Look) {
+        let mut c = colors.map(|c| c.0);
+        if self.alpha < 1.0 {
+            let a = self.alpha.clamp(0.0, 1.0);
+            for c in &mut c {
+                c[3] = (c[3] as f32 * a).round() as u8;
+            }
+        }
+        if c.iter().all(|c| c[3] == 0) {
+            // A layer on its way that cannot be seen costs the GPU nothing.
+            return;
+        }
         let shader = match look {
             Look::Plain | Look::Rounded { .. } | Look::Within { .. } => Shader::Shapes,
             Look::Noise(_) => Shader::Noisy,
             Look::Soft { .. } => Shader::Picture,
+            Look::Tint { .. } => Shader::Tint,
         };
         if shader != self.shader || self.vertices.len() + 4 > MAX_QUADS * 4 {
             self.flush();
@@ -919,13 +976,6 @@ impl Gfx {
             };
         }
         let [u0, v0, u1, v1] = uv;
-        let mut c = colors.map(|c| c.0);
-        if self.alpha < 1.0 {
-            let a = self.alpha.clamp(0.0, 1.0);
-            for c in &mut c {
-                c[3] = (c[3] as f32 * a).round() as u8;
-            }
-        }
         let (mut hw, mut hh) = (w / 2.0, h / 2.0);
         // Rounded shapes: the place relative to the centre; soft pictures:
         // the share of the way from the left and from the bottom edge.
@@ -954,6 +1004,10 @@ impl Gfx {
                 (-2.0, 0.0)
             }
             Look::Noise(amount) => (-3.0, amount),
+            Look::Tint { top, bottom } => {
+                corners = [(top, 0.0), (top, 0.0), (bottom, 0.0), (bottom, 0.0)];
+                (-4.0, NOISE)
+            }
             Look::Within { whole: [bx, by, bw, bh], radius } => {
                 let (cx, cy) = (bx + self.shift_x + bw / 2.0, by + self.shift_y + bh / 2.0);
                 corners = [(x - cx, y - cy), (x + w - cx, y - cy), (x + w - cx, y + h - cy), (x - cx, y + h - cy)];

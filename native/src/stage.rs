@@ -318,12 +318,9 @@ pub fn draw_tint(p: &mut Painter, tint: Option<([u8; 3], f32, f32)>, strength: f
     if on < 0.004 {
         return;
     }
-    let a = (on * 255.0).round() as u8;
-    let c = |k: f32| Color([(rgb[0] * k) as u8, (rgb[1] * k) as u8, (rgb[2] * k) as u8, a]);
-    let (w, h) = p.gfx.size();
-    let s = p.s;
-    p.gfx.gradient(0.0, 0.0, w, h, c(0.28), c(0.22));
-    p.gfx.glow((x - 1200.0) * s, (y - 820.0) * s, 2400.0 * s, 1640.0 * s, c(1.0));
+    let tone = Color([rgb[0] as u8, rgb[1] as u8, rgb[2] as u8, (on * 255.0).round() as u8]);
+    let glow = [x - 1200.0, y - 820.0, 2400.0, 1640.0].map(|v| v * p.s);
+    p.gfx.tint(tone, 0.28, 0.22, glow);
 }
 
 /// The ground under everything. The frame was cleared with it already,
