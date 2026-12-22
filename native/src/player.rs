@@ -1194,7 +1194,7 @@ impl Player {
 
     /// What the media server said of a stream that does not play, for the
     /// journal; a live channel is also asked whether it answers at all.
-    fn explain(&mut self) {
+    pub fn explain(&mut self) {
         let raw = self.stream.as_ref().map(|s| s.raw()).unwrap_or_default();
         for line in &raw[raw.len().saturating_sub(8)..] {
             self.log.push(format!("  media server: {line}"));

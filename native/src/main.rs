@@ -1890,6 +1890,12 @@ mod test_build {
                     app.handle(&crate::sdl::Event::Window { event, data1: 0, data2: 0 }, now, sdl);
                     format!("{{\"ok\":true,\"visible\":{}}}", app.visible)
                 }
+                Command::Check => {
+                    if let Some(p) = &mut app.player {
+                        p.explain();
+                    }
+                    "{\"ok\":true}".to_owned()
+                }
                 Command::Lose(n) => {
                     crate::player::TAKEN.store(n, std::sync::atomic::Ordering::Relaxed);
                     "{\"ok\":true}".to_owned()
