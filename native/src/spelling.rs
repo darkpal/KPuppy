@@ -33,7 +33,7 @@ ow: оу ау о ов; oi: уа ои; oy: ои уаи уа
 p: п|б пх; ph: ф|п пх в
 q: к ц|чх г; qu: к кв ку; ques: к
 r: р ж|л; rz: ж ш рз
-s: с з|ш ж ц; sh: ш с|сх; sch: ш ск сх; shch: ш сч; sz: ш с; szcz: ш шч; sc: ск ш с; sci: ш; sean: шон син
+s: с з|ш ж ц; sia: сиа са ша; sh: ш с|сх; sch: ш ск сх; shch: ш сч; sz: ш с; szcz: ш шч; sc: ск ш с; sci: ш; sean: шон син
 sj: ш; stl: сл
 t: т|ц ч д тх; th: т с з ф|д тх; ti: ти т ш ц; ts: ц тс; tz: ц тц; tch: ч; tsch: ч
 u: у а|и о в е; ue: у уе е; ugh: у; ui: уи у аи и; ung: он ун анг унг
@@ -279,6 +279,8 @@ mod tests {
             ("Мехмет Шахин", "Mehmet Şahin"),
             ("Пётр Шевчук", "Petro Shevchuk"),
             ("Дар’я Щербак", "Daria Shcherbak"),
+            ("Шан Уильямс", "Siân Williams"),
+            ("Рейчел Херд-Уайт", "Rachel Hurd-White"),
             ("Пак Сон-хун", "Park Sung-hoon"),
             ("Танака Кэндзи", "Kenji Tanaka"),
             ("Ли Сяо Лун", "Li Xiaolong"),

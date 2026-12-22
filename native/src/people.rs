@@ -38,6 +38,9 @@ pub const USER_AGENT: &str =
 pub const PATIENCE: Duration = Duration::from_secs(7);
 /// Days before a photo, or that there is none, is asked for again.
 const FRESH: (u32, u32) = (90, 14);
+/// How people are looked for: by the spelling of their names too. Whoever
+/// had no photo when it was done in a lesser way is asked for again.
+const WAY: u8 = 2;
 /// People remembered; the oldest go first.
 const KEPT: usize = 3000;
 /// How much nearer than the next one's the spelling of a name must be.
@@ -115,6 +118,9 @@ struct Known {
     /// Who took a photo of Wikipedia's, and its licence; none: not asked.
     #[serde(default)]
     credit: Option<String>,
+    /// `WAY` at that time.
+    #[serde(default)]
+    way: u8,
 }
 
 impl Known {
@@ -122,7 +128,12 @@ impl Known {
     /// asked about, or not today if it did not answer; and a photo whose
     /// author is unknown.
     fn stale(&self, day: u32, key: bool) -> bool {
-        if matches!(self.photo, Some((_, From::Wikipedia))) && self.credit.is_none() {
+        let lacking = match &self.photo {
+            Some((_, From::Wikipedia)) => self.credit.is_none(),
+            Some((_, From::Tmdb)) => false,
+            None => self.way < WAY,
+        };
+        if lacking {
             return true;
         }
         let unasked = match self.tmdb {
@@ -317,7 +328,7 @@ struct Wanted {
 
 impl Wanted {
     fn known(&self, photo: Option<(String, From)>) -> Known {
-        Known { photo, day: today(), tmdb: self.tmdb, credit: None }
+        Known { photo, day: today(), tmdb: self.tmdb, credit: None, way: WAY }
     }
 
     /// Those just found, each with the photo.
@@ -1202,17 +1213,20 @@ mod tests {
     #[test]
     fn with_a_key_tmdb_is_asked_about_those_found_without_it() {
         let photo = Some(("https://u/a.jpg".to_owned(), From::Wikipedia));
-        let known = |tmdb| Known { photo: photo.clone(), day: 100, tmdb, credit: Some("Она, CC0".into()) };
+        let known = |tmdb| Known { photo: photo.clone(), day: 100, tmdb, credit: Some("Она, CC0".into()), way: WAY };
         // Kept by a build without a key, or by one that did not ask who took it.
         let old: Known = serde_json::from_str(r#"{"photo":["https://u/a.jpg","Wikipedia"],"day":100}"#).unwrap();
         assert!(old.stale(100, false));
-        let old = Known { credit: Some("Она, CC0".into()), ..old };
+        let old = Known { credit: Some("Она, CC0".into()), way: WAY, ..old };
         assert_eq!(old, known(None));
         assert!(old.stale(100, true) && !old.stale(100, false));
         // TMDB did not answer (it is blocked): once a day is enough.
         assert!(!known(Some(false)).stale(100, true) && known(Some(false)).stale(101, true));
         assert!(!known(Some(true)).stale(101, true) && known(Some(true)).stale(190, true));
-        assert!(Known { photo: None, ..known(Some(true)) }.stale(114, true));
+        let nobody = Known { photo: None, ..known(Some(true)) };
+        assert!(nobody.stale(114, true) && !nobody.stale(113, true));
+        // Nobody had a photo when names were not compared by their spelling.
+        assert!(Known { way: 0, ..nobody }.stale(100, true));
     }
 
     #[test]
@@ -1229,13 +1243,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Requests by `curl`, which knows this computer's proxy and its
+    /// certificate; the key goes through its input.
+    struct Curl;
+
+    impl Transport for Curl {
+        fn send(&self, r: &Request) -> Result<Response, NetError> {
+            use std::io::Write;
+            let begun = Instant::now();
+            let failed = |e: std::io::Error| NetError::Connection(e.to_string());
+            let mut curl = std::process::Command::new("curl")
+                .args(["-sS", "-m", "10", "-A", USER_AGENT, "-w", "\n%{http_code}", "--config", "-"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .map_err(failed)?;
+            let bearer =
+                r.bearer.as_ref().map_or(String::new(), |b| format!("header = Authorization:\\ Bearer\\ {b}\n"));
+            let config = format!("url = {}\n{bearer}", r.url);
+            curl.stdin.take().expect("piped").write_all(config.as_bytes()).map_err(failed)?;
+            let mut body = curl.wait_with_output().map_err(failed)?.stdout;
+            let at = body.iter().rposition(|b| *b == b'\n').unwrap_or(0);
+            let status = String::from_utf8_lossy(&body[at..]).trim().parse().unwrap_or(0);
+            body.truncate(at);
+            Ok(Response { status, body, elapsed: begun.elapsed() })
+        }
+    }
+
     /// Asks the services themselves, for a look at how many are found: a
-    /// file of lines "tt0000000: name, name, …".
+    /// file of lines "tt0000000: name, name, …". With KPUPPY_CURL set it asks
+    /// by `curl`.
     #[test]
     #[ignore = "needs a network and a list of people in KPUPPY_PEOPLE"]
     fn how_many_are_found() {
         let list = std::fs::read_to_string(std::env::var("KPUPPY_PEOPLE").unwrap()).unwrap();
-        let http: Arc<dyn Transport> = Arc::new(crate::net::Http::within(PATIENCE, USER_AGENT.into()));
+        let http: Arc<dyn Transport> = match std::env::var_os("KPUPPY_CURL") {
+            Some(_) => Arc::new(Curl),
+            None => Arc::new(crate::net::Http::within(PATIENCE, USER_AGENT.into())),
+        };
         let mut p = People::new(None, Some(http));
         println!("{}", p.log.remove(0));
         for (imdb, names) in list.lines().filter_map(|l| l.split_once(':')) {
