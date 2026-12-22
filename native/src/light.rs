@@ -22,7 +22,7 @@ pub enum Kind {
 }
 
 /// The home screen's frame.
-pub const HOME_FRAME: [f32; 4] = [1080.0, 0.0, 840.0, 472.0];
+pub const HOME_FRAME: [f32; 4] = [1140.0, 0.0, 780.0, 439.0];
 /// The whole poster of a card without a wide frame.
 pub const POSTER_FRAME: [f32; 4] = [1350.0, 40.0, 460.0, 690.0];
 

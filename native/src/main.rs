@@ -1725,7 +1725,8 @@ mod test_build {
              \"slow_frames_10s\":{},\"slow_frames_total\":{},\"held_frames_10s\":{},\"held_frames_total\":{},\"texture_bytes\":{},\"rss_kb\":{},\"rss_peak_kb\":{},\
              \"journal_entries\":{},\"atlas_rows\":{},\"atlas_full\":{},\"overdraw\":{:.2},\"overdraw_max\":{:.2},\"draw_calls\":{},\"posters\":{{\"textures\":{},\"bytes\":{},\"decoded\":{},\"decode_ms_avg\":{:.2},\
              \"decode_ms_max\":{:.2},\"uploaded\":{},\"reused\":{},\"upload_ms_avg\":{:.3},\"upload_ms_max\":{:.2},\"evicted\":{},\
-             \"dropped\":{},\"failed\":{},\"waiting\":{},\"downloaded\":{},\"from_disk\":{},\"download_failed\":{},\"download_ms_avg\":{:.1}}},\
+             \"dropped\":{},\"failed\":{},\"waiting\":{},\"downloaded\":{},\"from_disk\":{},\"download_failed\":{},\"download_ms_avg\":{:.1},\
+             \"frames\":{},\"frame_ms_avg\":{:.0},\"frame_ms_max\":{:.0},\"frame_waits\":{},\"frame_wait_ms_avg\":{:.0},\"frame_wait_ms_max\":{:.0}}},\
              \"requests_waiting\":{},\"signed_in\":{}}}",
             view.frames,
             app.stats.fps(now),
@@ -1759,6 +1760,12 @@ mod test_build {
             images.from_disk,
             images.download_failed,
             images.download_ms.mean(),
+            images.frame_ms.count,
+            images.frame_ms.mean(),
+            images.frame_ms.max,
+            images.frame_wait_ms.count,
+            images.frame_wait_ms.mean(),
+            images.frame_wait_ms.max,
             app.api.as_ref().map_or(0, |a| a.busy()),
             app.auth.is_none() && app.api.is_some()
         )

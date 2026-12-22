@@ -328,20 +328,9 @@ fn card_facts(page: &ItemPage, item: &crate::kinopub::Item, lang: Lang) -> Vec<(
 
 /// "Ужасы, детектив": as many as given, the first with its capital.
 fn genre_line(page: &ItemPage, item: &crate::kinopub::Item, most: usize) -> String {
-    let names: Vec<String> = match &page.details {
-        Some(d) => d.genres.iter().map(|g| g.title.clone()).collect(),
-        None => item.genres.split(',').map(|g| g.trim().to_owned()).filter(|g| !g.is_empty()).collect(),
-    };
-    let lower = |(i, g): (usize, String)| if i == 0 { g } else { uncapital(&g) };
-    names.into_iter().take(most).enumerate().map(lower).collect::<Vec<_>>().join(", ")
-}
-
-/// The first letter small, unless the word is written in capitals ("3D").
-fn uncapital(word: &str) -> String {
-    let mut letters = word.chars();
-    match (letters.next(), letters.clone().next()) {
-        (Some(first), Some(second)) if second.is_lowercase() => first.to_lowercase().chain(letters).collect(),
-        _ => word.to_owned(),
+    match &page.details {
+        Some(d) => look::listed(d.genres.iter().map(|g| g.title.as_str()), most),
+        None => look::listed(item.genres.split(','), most),
     }
 }
 
@@ -640,7 +629,7 @@ fn fact_rows(page: &ItemPage, lang: Lang) -> Vec<(&'static str, String)> {
             }
         }
         let each = kinds.into_iter().enumerate().map(|(i, (name, n))| {
-            let name = if i == 0 { name } else { uncapital(&name) };
+            let name = if i == 0 { name } else { look::uncapital(&name) };
             if n > 1 { format!("{name} ×{n}") } else { name }
         });
         add("factVoices", each.collect::<Vec<_>>().join(", "));
@@ -662,7 +651,7 @@ fn genre_places(p: &mut Painter, page: &ItemPage, x: f32, right: f32) -> Vec<(St
     let (mut at, mut line) = (x, 0);
     let mut out = Vec::new();
     for (i, g) in page.genres().iter().enumerate() {
-        let name = if i == 0 { g.title.clone() } else { uncapital(&g.title) };
+        let name = if i == 0 { g.title.clone() } else { look::uncapital(&g.title) };
         let w = p.measure(REGULAR, 26.0, &name);
         if at > x && at + w > right {
             (at, line) = (x, line + 1);
@@ -1068,10 +1057,10 @@ mod tests {
 
     #[test]
     fn genres_and_titles_read_naturally() {
-        assert_eq!(uncapital("Детектив"), "детектив");
-        assert_eq!(uncapital("3D"), "3D");
-        assert_eq!(uncapital("HBO"), "HBO");
-        assert_eq!(uncapital(""), "");
+        assert_eq!(look::uncapital("Детектив"), "детектив");
+        assert_eq!(look::uncapital("3D"), "3D");
+        assert_eq!(look::uncapital("HBO"), "HBO");
+        assert_eq!(look::uncapital(""), "");
         assert_eq!(other_title("Чужой / Alien", Lang::Ru), Some("Alien"));
         assert_eq!(other_title("Чужой / Alien", Lang::En), Some("Чужой"));
         assert_eq!(other_title("Без перевода", Lang::Ru), None);

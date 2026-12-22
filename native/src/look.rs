@@ -87,6 +87,22 @@ pub fn stream_quality(q: &str, lang: Lang) -> (String, String) {
     (name.to_owned(), if name == q { String::new() } else { q.to_owned() })
 }
 
+/// Names in a sentence: the first with its capital, the others small
+/// ("Ужасы, детектив"), at most so many.
+pub fn listed<'a>(names: impl Iterator<Item = &'a str>, most: usize) -> String {
+    let names = names.map(str::trim).filter(|n| !n.is_empty()).take(most).enumerate();
+    names.map(|(i, n)| if i == 0 { n.to_owned() } else { uncapital(n) }).collect::<Vec<_>>().join(", ")
+}
+
+/// The first letter small, unless the word is written in capitals ("3D").
+pub fn uncapital(word: &str) -> String {
+    let mut letters = word.chars();
+    match (letters.next(), letters.clone().next()) {
+        (Some(first), Some(second)) if second.is_lowercase() => first.to_lowercase().chain(letters).collect(),
+        _ => word.to_owned(),
+    }
+}
+
 /// "1 h 15 min", "45 min".
 pub fn duration(minutes: u32, lang: Lang) -> String {
     let (h, m) = (minutes / 60, minutes % 60);

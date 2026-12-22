@@ -70,6 +70,8 @@ struct Job {
     key: ImageKey,
     source: Source,
     priority: i32,
+    /// The light of a wide frame, made from the same decoding.
+    light: Option<(ImageKey, crate::light::Kind)>,
 }
 
 /// Downloaded posters on disk, by a hash of their address.
@@ -198,6 +200,10 @@ pub struct ImageStats {
     pub reused: u64,
     /// Reading, decoding and scaling one poster, on a worker.
     pub decode_ms: Average,
+    /// The same of wide frames; and how long one was waited for from the
+    /// moment the focus asked for it.
+    pub frame_ms: Average,
+    pub frame_wait_ms: Average,
     pub upload_ms: Average,
     /// Waiting in the queue, being decoded, decoded and waiting for upload.
     pub queued: usize,
@@ -388,7 +394,11 @@ impl Images {
             match &d.rgba {
                 Ok(_) => {
                     self.stats.decoded += 1;
-                    self.stats.decode_ms.add(d.timing.read_ms + d.timing.decode_ms + d.timing.scale_ms);
+                    let took = d.timing.read_ms + d.timing.decode_ms + d.timing.scale_ms;
+                    self.stats.decode_ms.add(took);
+                    if d.key.width > d.key.height && d.timing.source.0 >= 1000 {
+                        self.stats.frame_ms.add(took);
+                    }
                     self.stats.last_timing = d.timing;
                     self.pending.push(d);
                 }
@@ -430,7 +440,7 @@ impl Images {
             }
             let d = self.pending.remove(0);
             let Ok(rgba) = d.rgba else { continue };
-            if d.key.bytes() > STRIP_BYTES * 2
+            if d.key.bytes() > STRIP_BYTES
                 && rgba.len() >= d.key.bytes()
                 && let Some(texture) = gfx.empty_image(d.key.width, d.key.height)
             {
@@ -483,12 +493,28 @@ impl Images {
         let coming = self.strips.iter().map(|s| s.0);
         let pending: HashSet<ImageKey> = self.pending.iter().map(|d| d.key).chain(coming).collect();
         queue.jobs.clear();
-        for (key, (priority, source)) in &self.wanted {
-            if self.slots.contains_key(key) || queue.busy.contains(key) || pending.contains(key) {
-                continue;
+        let lacking: Vec<_> = self
+            .wanted
+            .iter()
+            .filter(|(key, _)| !self.slots.contains_key(key) && !queue.busy.contains(key) && !pending.contains(key))
+            .collect();
+        // A wide frame gives its light with it: the file is decoded once.
+        let mut lights: HashMap<&str, (ImageKey, crate::light::Kind)> = HashMap::new();
+        for (key, (_, source)) in &lacking {
+            if let Source::Light(url, kind) = source {
+                lights.insert(url, (**key, *kind));
             }
-            queue.jobs.push(Job { key: *key, source: source.clone(), priority: *priority });
         }
+        let mut with = HashSet::new();
+        for (key, (priority, source)) in &lacking {
+            let light = match source {
+                Source::Url(url) if key.width > key.height => lights.get(url.as_str()).copied(),
+                _ => None,
+            };
+            with.extend(light.map(|l| l.0));
+            queue.jobs.push(Job { key: **key, source: source.clone(), priority: *priority, light });
+        }
+        queue.jobs.retain(|j| !with.contains(&j.key));
         queue.jobs.sort_by_key(|j| j.priority);
         queue.jobs.truncate(MAX_QUEUE);
         self.stats.queued = queue.jobs.len();
@@ -576,6 +602,7 @@ fn worker(shared: &Shared, results: &mpsc::Sender<Decoded>, fetcher: Option<&Fet
                     // Jobs are sorted, most urgent first.
                     let job = queue.jobs.remove(0);
                     queue.busy.insert(job.key);
+                    queue.busy.extend(job.light.map(|l| l.0));
                     break job;
                 }
                 queue = match shared.wake.wait(queue) {
@@ -610,10 +637,8 @@ fn worker(shared: &Shared, results: &mpsc::Sender<Decoded>, fetcher: Option<&Fet
                 Ok((data, read_ms)) => {
                     let mut timing = Timing { read_ms, ..Timing::default() };
                     let (w, h) = if *kind == crate::light::Kind::Poster { (160, 240) } else { (320, 180) };
-                    let light = decode(&data, w, h, &mut timing).map(|rgba| {
-                        let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-                        crate::light::light(&rgb, w as usize, h as usize, *kind)
-                    });
+                    let size = ImageKey { id: 0, width: w, height: h };
+                    let light = decode(&data, w, h, &mut timing).map(|rgba| light_of(&rgba, size, *kind));
                     (light, timing, false)
                 }
                 Err((e, retry)) => (Err(e), Timing::default(), retry),
@@ -627,10 +652,25 @@ fn worker(shared: &Shared, results: &mpsc::Sender<Decoded>, fetcher: Option<&Fet
                 Err((e, retry)) => (Err(e), Timing::default(), retry),
             },
         };
-        if results.send(Decoded { key: job.key, rgba, tone, timing, retry }).is_err() {
-            return;
+        let light = job.light.map(|(key, kind)| {
+            let light = match &rgba {
+                Ok(rgba) => Ok(light_of(rgba, job.key, kind)),
+                Err(e) => Err(e.clone()),
+            };
+            Decoded { key, rgba: light, tone: None, timing: Timing::default(), retry }
+        });
+        for done in light.into_iter().chain([Decoded { key: job.key, rgba, tone, timing, retry }]) {
+            if results.send(done).is_err() {
+                return;
+            }
         }
     }
+}
+
+/// The light of a decoded picture.
+fn light_of(rgba: &[u8], size: ImageKey, kind: crate::light::Kind) -> Vec<u8> {
+    let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    crate::light::light(&rgb, size.width as usize, size.height as usize, kind)
 }
 
 /// Decoding must never take time from the render thread: workers run at a
@@ -1157,6 +1197,7 @@ mod tests {
                     key: ImageKey { id: i as u64, width: 50, height: 75 },
                     source: Source::File(poster(name)),
                     priority: i as i32,
+                    light: None,
                 });
             }
         }

@@ -87,6 +87,9 @@ impl Change {
         for (i, l) in self.layers.iter_mut().enumerate().rev() {
             let top = wanted && i == last;
             let texture = images.get(l.picture.key, if top { 1 } else { 50 }, || l.picture.source.clone());
+            if top && !l.ready && texture.is_some() && matches!(l.picture.source, Source::Url(_)) {
+                images.stats.frame_wait_ms.add(((now - self.since) * 1000.0) as f32);
+            }
             l.ready = texture.is_some();
             top_ready |= top && l.ready;
             // Covered layers stay as they are until the new one hides them;

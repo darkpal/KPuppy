@@ -172,6 +172,12 @@ fn response(status: u16, body: Vec<u8>) -> Result<Response, NetError> {
     Ok(Response { status, body, elapsed: Duration::from_millis(5) })
 }
 
+/// The names of a showcase title's countries or genres as KinoPub has them.
+fn named(v: &Value) -> Value {
+    let names = v.as_array().into_iter().flatten().enumerate();
+    names.map(|(i, n)| json!({"id": i + 1, "title": n, "type": "movie"})).collect()
+}
+
 fn json_response(v: Value) -> Result<Response, NetError> {
     response(200, v.to_string().into_bytes())
 }
@@ -330,6 +336,7 @@ impl Fake {
                 "posters": {"small": "", "medium": t.poster, "big": t.poster, "wide": wide},
                 "imdb_rating": t.info["imdb"], "kinopoisk_rating": t.info["kp"],
                 "rating_percentage": t.info["like"], "quality": t.quality,
+                "countries": named(&t.info["countries"]), "genres": named(&t.info["genres"]),
             });
         }
         json!({
@@ -337,6 +344,8 @@ impl Fake {
             "posters": {"small": "", "medium": t.poster, "big": t.poster, "wide": t.poster},
             "imdb_rating": 3.5 + (t.id % 50) as f64 / 10.0, "kinopoisk_rating": 5.5 + (t.id % 35) as f64 / 10.0,
             "rating_percentage": 50 + t.id % 50, "quality": t.quality,
+            "countries": [{"id": 1, "title": "США"}, {"id": 2, "title": "Франция"}],
+            "genres": [{"id": 2, "title": "Драма", "type": "movie"}, {"id": 4, "title": "Фантастика", "type": "movie"}],
         })
     }
 
@@ -439,10 +448,6 @@ impl Fake {
         item["finished"] = json!(t.id % 2);
         let info = &t.info;
         if !info.is_null() {
-            let named = |v: &Value| -> Value {
-                let names = v.as_array().into_iter().flatten().enumerate();
-                names.map(|(i, n)| json!({"id": i + 1, "title": n, "type": "movie"})).collect()
-            };
             item["plot"] = info["plot"].clone();
             item["director"] = info["director"].clone();
             item["cast"] = info["cast"].clone();

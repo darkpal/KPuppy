@@ -347,6 +347,7 @@ impl Details {
             plot: self.plot.clone(),
             minutes: self.duration_minutes(default_video(&self.videos)).unwrap_or(0).min(u16::MAX as u32) as u16,
             genres: i.genres.clone(),
+            countries: i.countries.clone(),
         }
     }
 

@@ -205,7 +205,13 @@ impl Covers {
 
     /// What to keep for the next run: what the cards show, not the texts.
     pub fn save(&self) -> Vec<SavedTile> {
-        let short = |i: &Item| Item { plot: String::new(), wide: String::new(), genres: String::new(), ..i.clone() };
+        let short = |i: &Item| Item {
+            plot: String::new(),
+            wide: String::new(),
+            genres: String::new(),
+            countries: String::new(),
+            ..i.clone()
+        };
         let tiles = self.posters.iter().filter(|(_, items)| !items.is_empty());
         let tiles = tiles.filter_map(|(id, items)| {
             Some(SavedTile { id: *id, day: *self.days.get(id)?, items: items.iter().map(short).collect() })

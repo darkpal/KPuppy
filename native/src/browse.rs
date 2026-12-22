@@ -64,19 +64,25 @@ pub const SUB_STEP: f32 = 72.0;
 pub const SUB_H: f32 = 64.0;
 pub const SUB_W: f32 = 420.0;
 
-// Home: the focused title's picture and story above, rows below it. The
-// focused row always stands in the same place.
+// Home: the focused title's picture and story above, rows below it. On the
+// first row the story takes its room; further down it is a line at the top,
+// and two rows are seen (the owner, 22 Dec 2026: too few of them were).
 pub const ROW_LEFT: f32 = theme::LEFT;
-pub const ROWS_TOP: f32 = 416.0;
-pub const ROW_TITLE_H: f32 = 40.0;
+pub const ROWS_TOP: f32 = 352.0;
+/// Where the focused row stands further down.
+pub const ROWS_TOP_DOWN: f32 = 120.0;
+/// How far the story goes away on the way from the first row to the next.
+const STORY_GOES: f32 = ROWS_TOP - ROWS_TOP_DOWN;
+pub const ROW_TITLE_H: f32 = 36.0;
 pub const ROW_CARDS_Y: f32 = ROW_TITLE_H + 18.0;
-pub const ROW_PITCH: f32 = 568.0;
-pub const CARD_STEP: f32 = 272.0;
+pub const ROW_PITCH: f32 = 522.0;
+pub const CARD_STEP: f32 = 254.0;
 /// The focus runs over the first cards; from this one on the row moves.
 pub const SLOT_COL: usize = 3;
 pub const SLOT_X: f32 = ROW_LEFT + SLOT_COL as f32 * CARD_STEP;
-/// Rows above the focused one fade out below this height.
-pub const ROWS_VISIBLE_TOP: f32 = 330.0;
+/// Rows that go up dissolve so far above the focused one: their captions
+/// end higher.
+pub const ROWS_EDGE: f32 = 12.0;
 /// A card the pointer left right of the slot moves without scrolling as
 /// long as it stays this far from the right edge.
 pub const ROW_RIGHT_MARGIN: f32 = theme::RIGHT;
@@ -152,7 +158,7 @@ impl CardStyle {
 }
 
 pub const ROW_CARD: CardStyle =
-    CardStyle { poster_w: 240.0, poster_h: 360.0, title_px: 24.0, title_line: 30.0, rating_px: 23.0, wide: false };
+    CardStyle { poster_w: 224.0, poster_h: 336.0, title_px: 24.0, title_line: 30.0, rating_px: 21.5, wide: false };
 
 /// A grid card for a given width (the grid divides its width into columns).
 pub fn grid_card(width: f32) -> CardStyle {
@@ -967,13 +973,27 @@ impl Browse {
         ((col as f32 - SLOT_COL as f32) * CARD_STEP).clamp(0.0, self.row_max_scroll(row))
     }
 
+    /// The last row ends with the screen: the one before it stays in sight.
     pub fn rows_max_scroll(&self) -> f32 {
-        self.shown_rows().len().saturating_sub(1) as f32 * ROW_PITCH
+        (ROWS_TOP + self.shown_rows().len() as f32 * ROW_PITCH - self.view.1).max(0.0)
     }
 
-    /// The focused row stands right below the story.
+    /// The first row stands below the story, the others below the line it
+    /// becomes.
     pub fn rows_scroll_for(&self, row: usize) -> f32 {
-        (self.row_slot(row) as f32 * ROW_PITCH).min(self.rows_max_scroll())
+        let slot = self.row_slot(row) as f32;
+        (slot * ROW_PITCH + STORY_GOES * slot.min(1.0)).min(self.rows_max_scroll())
+    }
+
+    /// How far the story has become a line: 0 on the first row, 1 from the
+    /// second on.
+    pub fn story_gone(&self, now: f64) -> f32 {
+        (self.home.scroll_y.value(now) / (ROW_PITCH + STORY_GOES)).clamp(0.0, 1.0)
+    }
+
+    /// Where the rows begin to be seen.
+    pub fn rows_edge(&self, now: f64) -> f32 {
+        ROWS_TOP - STORY_GOES * self.story_gone(now) - ROWS_EDGE
     }
 
     /// Left edge of a card at the current scroll.
@@ -1432,19 +1452,31 @@ impl Browse {
         Outcome::None
     }
 
+    /// The card of another row that Up or Down leads to.
+    fn col_beside(&self, row: usize) -> usize {
+        let x = self.card_x_target(self.home.row, self.home.col);
+        let away = |col: usize| (self.card_x_target(row, col) - x).abs();
+        (0..self.row_len(row)).min_by(|&a, &b| away(a).total_cmp(&away(b))).unwrap_or(0)
+    }
+
+    /// The titles one key away from the focused one on the home screen, and
+    /// the one after the next: their pictures are fetched ahead.
+    pub fn home_neighbours(&self) -> Vec<&Item> {
+        let (row, col) = (self.home.row, self.home.col);
+        let shown = self.shown_rows();
+        let at = shown.iter().position(|&r| r == row).unwrap_or(0);
+        let mut near = vec![(row, Some(col + 1)), (row, Some(col + 2)), (row, col.checked_sub(1))];
+        for r in [shown.get(at + 1), at.checked_sub(1).and_then(|i| shown.get(i))].into_iter().flatten() {
+            near.push((*r, Some(self.col_beside(*r))));
+        }
+        near.into_iter().filter_map(|(r, c)| self.feed.rows.get(r)?.items.get(c?)).collect()
+    }
+
     /// Up or Down: the card of `row` nearest on screen to the focused one.
     /// When only keys were used, that is the card the row remembers (both sit
     /// in the slot); after the pointer, it is the card below or above.
     fn change_row(&mut self, row: usize, now: f64) {
-        let x = self.card_x_target(self.home.row, self.home.col);
-        let len = self.row_len(row);
-        let col = (0..len)
-            .min_by(|&a, &b| {
-                let da = (self.card_x_target(row, a) - x).abs();
-                let db = (self.card_x_target(row, b) - x).abs();
-                da.total_cmp(&db)
-            })
-            .unwrap_or(0);
+        let col = self.col_beside(row);
         let cx = self.card_x_target(row, col);
         let right_limit = self.view.0 - ROW_RIGHT_MARGIN - ROW_CARD.poster_w;
         if cx < ROW_LEFT {
@@ -1707,9 +1739,12 @@ impl Browse {
         }
         match self.menu.selected {
             MenuId::Home => {
+                if y < self.rows_edge(now) + ROWS_EDGE {
+                    return None;
+                }
                 let row = self.shown_rows().into_iter().find(|&r| {
                     let top = self.row_y(r, now) + ROW_CARDS_Y;
-                    top >= ROWS_VISIBLE_TOP && y >= top && y < top + ROW_CARD.height()
+                    y >= top && y < top + ROW_CARD.height()
                 })?;
                 let sx = self.home.scroll_x[row].value(now).round();
                 let offset = x - ROW_LEFT + sx;
@@ -2097,12 +2132,17 @@ pub mod tests {
     #[test]
     fn everything_starts_at_one_left_edge() {
         let b = browse();
-        // A row: posters 240 wide, 32 apart.
-        assert_eq!((b.card_x(0, 0, 0.0), b.card_x(0, 1, 0.0)), (144.0, 416.0));
-        assert_eq!(ROW_CARD.height(), 480.0);
+        // A row: posters 224 wide, 30 apart, seven of them whole.
+        assert_eq!((b.card_x(0, 0, 0.0), b.card_x(0, 1, 0.0)), (144.0, 398.0));
+        assert!(b.card_x(0, 6, 0.0) + ROW_CARD.poster_w <= 1920.0 - 20.0);
         // The first row and the top of the next one are on the screen.
         let next = b.row_y(1, 0.0) + ROW_CARDS_Y;
-        assert!(next + 30.0 < 1080.0 && next > 1000.0, "{next}");
+        assert!(next + 100.0 < 1080.0 && next > ROWS_TOP + ROW_CARDS_Y + ROW_CARD.height(), "{next}");
+        // Further down two rows are whole but for the captions of the lower.
+        let mut b = b;
+        b.focus_home(1, 0, 0.0, true);
+        assert_eq!(b.row_y(1, 9.0), ROWS_TOP_DOWN);
+        assert!(b.row_y(2, 9.0) + ROW_CARDS_Y + ROW_CARD.body() <= 1080.0);
         // A grid on 1920: six columns from the same edge to the margin.
         let (columns, card) = b.grid_layout();
         assert_eq!((columns, card.poster_w, card.poster_h), (6, 254.0, 381.0));
@@ -2179,18 +2219,30 @@ pub mod tests {
         for _ in 0..5 {
             b.press(Button::Right, 1.0);
         }
+        let x = b.card_x_target(0, 5);
         b.press(Button::Down, 2.0);
-        assert_eq!((b.home.row, b.home.col), (1, 3), "the poster below the one that had the focus");
+        // This row of eight ends one step after the slot.
+        assert_eq!((b.home.row, b.home.col), (1, 4), "the poster below the one that had the focus");
+        assert!((b.card_x_target(1, 4) - x).abs() < CARD_STEP / 2.0);
         b.press(Button::Right, 3.0);
-        b.press(Button::Right, 3.1);
         b.press(Button::Up, 4.0);
-        assert_eq!((b.home.row, b.home.col), (0, 5), "the first row stands where it was left");
+        assert_eq!((b.home.row, b.home.col), (0, 6), "the first row stands where it was left");
         b.press(Button::Down, 5.0);
         assert_eq!((b.home.row, b.home.col), (1, 5));
-        // Whichever row has the focus stands in the same place.
-        for row in 0..b.feed.rows.len() {
+        // The first row stands below the story, the others below the line it
+        // becomes, the last one at the bottom of the screen.
+        let last = b.feed.rows.len() - 1;
+        for row in 0..=last {
             b.focus_home(row, 0, 10.0, true);
-            assert_eq!(b.row_y(row, 20.0), ROWS_TOP);
+            let bottom = 1080.0 - ROW_PITCH;
+            let y = if row == 0 {
+                ROWS_TOP
+            } else if row == last {
+                bottom
+            } else {
+                ROWS_TOP_DOWN
+            };
+            assert_eq!((b.row_y(row, 20.0), b.story_gone(20.0) == 0.0), (y, row == 0));
         }
     }
 

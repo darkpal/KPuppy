@@ -232,11 +232,12 @@ fn home_item(b: &Browse) -> Option<&Item> {
     b.feed.rows.get(b.home.row)?.items.get(b.home.col)
 }
 
-/// The place of the wide picture on the home screen.
-fn home_frame(view_w: f32) -> [f32; 4] {
+/// The place of the wide picture on the home screen. With the story gone
+/// (`gone` 1) its middle is seen above the rows.
+fn home_frame(view_w: f32, gone: f32) -> [f32; 4] {
     let [_, y, w, h] = crate::light::HOME_FRAME;
     let k = if view_w < 1700.0 { 0.72 } else { 1.0 };
-    [view_w - w * k, y, w * k, h * k]
+    [view_w - w * k, y - 120.0 * gone, w * k, h * k]
 }
 
 /// What the open page wants behind it.
@@ -248,8 +249,18 @@ pub fn backdrop(p: &mut Painter, b: &Browse) -> Backdrop {
             // A title without a wide frame gets the quiet light of its poster.
             let (picture, lamp) =
                 if item.wide.is_empty() { (&item.poster, Kind::Deep) } else { (&item.wide, Kind::Home) };
-            let rect = home_frame(b.view.0);
+            let rect = home_frame(b.view.0, b.story_gone(p.now));
             let (w, h) = (p.px(crate::light::HOME_FRAME[2]) as u32, p.px(crate::light::HOME_FRAME[3]) as u32);
+            // Once the focus rests, the pictures it may come to next: after
+            // the posters in sight.
+            if p.now - b.focus_since > 0.1 {
+                for (i, near) in b.home_neighbours().into_iter().enumerate() {
+                    for picture in [stage::light_of(&near.wide, Kind::Home), stage::wide(&near.wide, w, h)] {
+                        let Some(picture) = picture else { continue };
+                        p.images.prefetch(picture.key, 120 + i as i32, || picture.source.clone());
+                    }
+                }
+            }
             Backdrop {
                 light: stage::light_of(picture, lamp),
                 wide: stage::wide(&item.wide, w, h),
@@ -440,7 +451,9 @@ fn draw_home(p: &mut Painter, b: &Browse, cover: f32) {
     let s = p.s;
     let left = ROW_LEFT * s + p.gfx.shift_x;
     let edge = 120.0 * cover.max(0.0);
-    p.gfx.dissolve(Some(((388.0 + edge) * s, (414.0 + edge) * s)), Some((left - 62.0 * s, left - 16.0 * s)));
+    let top = b.rows_edge(now) + edge;
+    let fade = (top * s, (top + browse::ROWS_EDGE - 2.0) * s);
+    p.gfx.dissolve(Some(fade), Some((left - 62.0 * s, left - 16.0 * s)));
     for r in b.shown_rows() {
         let row = &b.feed.rows[r];
         let y = b.row_y(r, now) + down;
@@ -448,12 +461,12 @@ fn draw_home(p: &mut Painter, b: &Browse, cover: f32) {
             continue;
         }
         let shown = gone;
-        let on_screen = y < view_h && y + ROW_PITCH > 388.0;
+        let on_screen = y < view_h && y + ROW_PITCH > top;
         let mine = r == b.home.row;
         if on_screen {
             let bright = p.motion.to(Key("row", r as u64, 0), if mine { 1.0 } else { 0.82 }, FADE);
             let c = alpha(WHITE, shown * bright);
-            p.text_box(MEDIUM, 32.0, ROW_TITLE_H, ROW_LEFT, y, tr(p.lang, row.title_key), c, view_w - ROW_LEFT - 90.0);
+            p.text_box(MEDIUM, 30.0, ROW_TITLE_H, ROW_LEFT, y, tr(p.lang, row.title_key), c, view_w - ROW_LEFT - 90.0);
         }
         let count = row.card_count();
         let sx = b.home.scroll_x[r].value(now).round();
@@ -519,30 +532,68 @@ fn draw_story(p: &mut Painter, b: &Browse) {
     let a = p.motion.to(shown, if still { 1.0 } else { 0.0 }, FADE).clamp(0.0, 1.0);
     let rise = p.motion.to(rise, 0.0, LAYER);
     let Some(item) = b.find_item(current).filter(|_| a > 0.004) else { return };
+    // Whole on the first row, a line further down; on the way one goes
+    // before the other comes.
+    let gone = b.story_gone(now);
+    let (whole, line) = ((1.0 - gone * 2.4).max(0.0), ((gone - 0.55) / 0.45).max(0.0));
+    if whole > 0.0 {
+        draw_whole_story(p, b, item, rise - 90.0 * gone, a * whole);
+    } else {
+        draw_story_line(p, b, item, rise, a * line);
+    }
+}
+
+fn draw_whole_story(p: &mut Painter, b: &Browse, item: &Item, dy: f32, a: f32) {
     let lang = p.lang;
     let left = theme::LEFT;
-    let room = home_frame(b.view.0)[0] - left - 36.0;
+    let room = home_frame(b.view.0, 0.0)[0] - left - 24.0;
     let title = i18n::card_title(&item.title, lang);
-    let mut y = 58.0 + rise;
-    let lines = p.lines(REGULAR, 56.0, title, room, 2);
+    let mut y = 42.0 + dy;
+    let lines = p.lines(REGULAR, 52.0, title, room, 2);
     for line in &lines {
-        p.text_box(REGULAR, 56.0, 64.0, left, y, line, alpha(WHITE, a), room + 40.0);
-        y += 64.0;
+        p.text_box(REGULAR, 52.0, 60.0, left, y, line, alpha(WHITE, a), room + 40.0);
+        y += 60.0;
     }
-    y += 18.0;
-    look::facts(p, item, left, y + 18.0, 30.0, &story_facts(item, lang), a);
-    y += 36.0 + 18.0;
-    let plot = p.lines(REGULAR, 28.0, item.plot.trim(), room.min(820.0), if lines.len() > 1 { 2 } else { 3 });
-    for line in &plot {
-        p.text_box(REGULAR, 28.0, 40.0, left, y, line, alpha(theme::TEXT_BODY, a * 0.96), room);
-        y += 40.0;
+    y += 12.0;
+    look::facts(p, item, left, y + 18.0, 29.0, &story_facts(item, lang), a);
+    y += 36.0 + 8.0;
+    if let Some(text) = origin(item) {
+        p.text_box(REGULAR, 28.0, 38.0, left, y, &text, alpha(theme::TEXT_BODY, a), room);
+        y += 38.0;
     }
     if let Some(text) = left_to_watch(item, lang) {
-        y += if plot.is_empty() { 0.0 } else { 18.0 };
+        y += 6.0;
         let c = alpha(theme::POSITIVE, a);
-        p.icon(Icon::Clock, left, y + 2.0, 28.0, c);
-        p.text_box(REGULAR, 24.0, 32.0, left + 40.0, y, &text, c, room);
+        p.icon(Icon::Clock, left, y + 3.0, 28.0, c);
+        p.text_box(REGULAR, 26.0, 34.0, left + 40.0, y, &text, c, room);
+        y += 34.0;
     }
+    y += 12.0;
+    // As many lines as there is room for above the rows.
+    let free = ((browse::ROWS_TOP - 8.0 + dy - y) / 38.0).max(0.0) as usize;
+    for line in p.lines(REGULAR, 27.0, item.plot.trim(), room.min(900.0), free) {
+        p.text_box(REGULAR, 27.0, 38.0, left, y, &line, alpha(theme::TEXT_BODY, a * 0.92), room);
+        y += 38.0;
+    }
+}
+
+/// The same in two lines, for the rows further down.
+fn draw_story_line(p: &mut Painter, b: &Browse, item: &Item, dy: f32, a: f32) {
+    let lang = p.lang;
+    let left = theme::LEFT;
+    let room = b.view.0 - left - theme::RIGHT - pin_shift(b);
+    let title = i18n::card_title(&item.title, lang);
+    p.text_box(REGULAR, 38.0, 46.0, left, 22.0 + dy, title, alpha(WHITE, a), room.min(1300.0));
+    let mut facts = story_facts(item, lang);
+    facts.extend(origin(item).map(|text| (text, theme::TEXT_BODY)));
+    look::facts(p, item, left, 88.0 + dy, 26.0, &facts, a);
+}
+
+/// The countries, then the genres: "США, Франция   Ужасы, детектив".
+fn origin(item: &Item) -> Option<String> {
+    let parts = [item.countries.trim().to_owned(), look::listed(item.genres.split(','), 3)];
+    let parts: Vec<String> = parts.into_iter().filter(|s| !s.is_empty()).collect();
+    (!parts.is_empty()).then(|| parts.join("   "))
 }
 
 /// Year, length and quality; how many new episodes.

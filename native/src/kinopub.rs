@@ -83,6 +83,9 @@ pub struct Item {
     pub minutes: u16,
     /// "Ужасы, Детектив".
     pub genres: String,
+    /// "США, Франция".
+    #[serde(default)]
+    pub countries: String,
     /// Which of these the list did not say, a bit for each: they came from
     /// the title's details, and newer details replace them.
     #[serde(skip)]
@@ -131,6 +134,7 @@ impl Item {
                 d => d.max(0.0) as u16,
             },
             genres: names(&v["genres"]),
+            countries: names(&v["countries"]),
             filled: 0,
         }
     }
@@ -170,9 +174,12 @@ impl Item {
                 *mine = theirs;
             }
         }
-        for (mine, theirs) in
-            [(&mut self.wide, &meta.wide), (&mut self.plot, &meta.plot), (&mut self.genres, &meta.genres)]
-        {
+        for (mine, theirs) in [
+            (&mut self.wide, &meta.wide),
+            (&mut self.plot, &meta.plot),
+            (&mut self.genres, &meta.genres),
+            (&mut self.countries, &meta.countries),
+        ] {
             if takes(mine.is_empty(), !theirs.is_empty()) {
                 mine.clone_from(theirs);
             }
@@ -198,6 +205,7 @@ impl Item {
             plot: self.plot.clone(),
             minutes: self.minutes,
             genres: self.genres.clone(),
+            countries: self.countries.clone(),
         }
     }
 
@@ -209,7 +217,7 @@ impl Item {
 }
 
 /// The titles of a list of objects, "A, B".
-fn names(v: &Value) -> String {
+pub fn names(v: &Value) -> String {
     let titles = v.as_array().into_iter().flatten().filter_map(|g| g["title"].as_str());
     titles.map(str::trim).filter(|t| !t.is_empty()).take(3).collect::<Vec<_>>().join(", ")
 }
@@ -229,6 +237,7 @@ pub struct Meta {
     pub plot: String,
     pub minutes: u16,
     pub genres: String,
+    pub countries: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
