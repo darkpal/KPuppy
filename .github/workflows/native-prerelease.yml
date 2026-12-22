@@ -82,6 +82,10 @@ jobs:
         run: npm test
 
       - name: Build the IPK
+        env:
+          # The app's key for TMDB (photos of directors and actors), a secret
+          # of the repository. Without it they come from Wikipedia.
+          KPUPPY_TMDB_KEY: ${{ secrets.TMDB_KEY }}
         run: ./scripts/build-webos.sh
 
       - name: Build the test IPK (control channel, version x.y.9xxx)

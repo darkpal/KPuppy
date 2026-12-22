@@ -1,14 +1,15 @@
 //! Photos of directors and actors, whom KinoPub knows by name only (the
-//! owner's request, 22 Dec 2026). They come from TMDB, with the owner's own
-//! key in `tmdb.txt` of the data folder; without a key, where TMDB does not
-//! answer (it is blocked in some countries) and for whom it does not know,
-//! from the Russian Wikipedia by the name, then from Wikidata, which lists
-//! the people of a title by its number on IMDb. The names go out when the
-//! full information of a title is opened, and never into the journal. Whose
-//! photo is where is kept on the TV for three months.
+//! owner's request, 22 Dec 2026). They come from TMDB, with the app's key,
+//! which the build is given (`KPUPPY_TMDB_KEY`), or with one's own in
+//! `tmdb.txt` of the data folder; without a key, where TMDB does not answer
+//! (it is blocked in some countries) and for whom it does not know, from the
+//! Russian Wikipedia by the name, then from Wikidata, which lists the people
+//! of a title by its number on IMDb. The names go out when the full
+//! information of a title is opened, and never into the journal. Whose photo
+//! is where is kept on the TV for three months.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -37,6 +38,46 @@ const KEPT: usize = 3000;
 /// TMDB is left alone so long after it did not answer.
 const TMDB_REST: Duration = Duration::from_secs(600);
 
+/// The app's key for TMDB, if the build was given one: a secret of the
+/// repository, never in the source (the owner's decision, 22 Dec 2026).
+const BUILT_IN: &str = match option_env!("KPUPPY_TMDB_KEY") {
+    Some(key) => key,
+    None => "",
+};
+/// It is not in the package as plain text: that hides it from programs that
+/// go through packages for keys, not from a person who wants it.
+static MASKED: [u8; BUILT_IN.len()] = masked(BUILT_IN);
+
+const fn mask(i: usize) -> u8 {
+    (i as u8).wrapping_mul(73) ^ 0xa5
+}
+
+const fn masked<const N: usize>(text: &str) -> [u8; N] {
+    let mut out = [0; N];
+    let mut i = 0;
+    while i < N {
+        out[i] = text.as_bytes()[i] ^ mask(i);
+        i += 1;
+    }
+    out
+}
+
+fn unmasked(masked: &[u8]) -> String {
+    masked.iter().enumerate().map(|(i, b)| (b ^ mask(i)) as char).collect()
+}
+
+/// The key to ask TMDB with, and whose it is, for the journal.
+fn key_for_tmdb(dir: Option<&Path>) -> (Option<String>, &'static str) {
+    let usable = |text: String| Some(text.trim().to_owned()).filter(|k| k.len() >= 20 && k.is_ascii());
+    if let Some(key) = dir.and_then(|d| std::fs::read_to_string(d.join(KEY_FILE)).ok()).and_then(usable) {
+        return (Some(key), "TMDB, with the key of tmdb.txt");
+    }
+    match usable(unmasked(std::hint::black_box(&MASKED))) {
+        Some(key) => (Some(key), "TMDB, with the app's key"),
+        None => (None, "Wikipedia, without a key for TMDB"),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum From {
     Tmdb,
@@ -57,6 +98,22 @@ struct Known {
     photo: Option<(String, From)>,
     /// The day it was found, since 1970.
     day: u32,
+    /// Whether TMDB answered when it was asked; none: there was no key.
+    #[serde(default)]
+    tmdb: Option<bool>,
+}
+
+impl Known {
+    /// To be asked for again. With a key, those too whom TMDB was never
+    /// asked about, or not today if it did not answer.
+    fn stale(&self, day: u32, key: bool) -> bool {
+        let unasked = match self.tmdb {
+            None => true,
+            Some(answered) => !answered && self.day != day,
+        };
+        let fresh = if self.photo.is_some() { FRESH.0 } else { FRESH.1 };
+        key && unasked || day.abs_diff(self.day) >= fresh
+    }
 }
 
 enum Job {
@@ -65,7 +122,7 @@ enum Job {
 }
 
 enum Told {
-    Person(String, Option<(String, From)>),
+    Person(String, Known),
     /// No network: asked again the next time.
     Unknown(String),
     Note(String),
@@ -79,8 +136,7 @@ pub struct People {
     jobs: Option<Sender<Job>>,
     told: Option<Receiver<Told>>,
     changed: bool,
-    /// There is a key for TMDB, whose notice must stand in the settings.
-    pub tmdb: bool,
+    key: Option<String>,
     /// Lines for the journal: how many were found, never who.
     pub log: Vec<String>,
 }
@@ -94,7 +150,7 @@ impl People {
     pub fn new(dir: Option<PathBuf>, http: Option<Arc<dyn Transport>>) -> People {
         let text = dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(FILE)).ok());
         let known = text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        let tmdb = dir.as_ref().is_some_and(|d| d.join(KEY_FILE).exists());
+        let (key, from) = key_for_tmdb(dir.as_deref());
         People {
             known,
             waiting: HashSet::new(),
@@ -103,16 +159,21 @@ impl People {
             jobs: None,
             told: None,
             changed: false,
-            tmdb,
-            log: Vec::new(),
+            key,
+            log: vec![format!("photos of people: {from}")],
         }
+    }
+
+    /// TMDB is asked: its notice must stand in the settings.
+    pub fn tmdb(&self) -> bool {
+        self.key.is_some()
     }
 
     /// The people of a title are about to be seen. `imdb`: the title's
     /// number there, 0 if unknown.
     pub fn ask(&mut self, names: &[&str], imdb: u32) {
-        let day = today();
-        let stale = |k: &Known| day.abs_diff(k.day) >= if k.photo.is_some() { FRESH.0 } else { FRESH.1 };
+        let (day, key) = (today(), self.key.is_some());
+        let stale = |k: &Known| k.stale(day, key);
         let mut wanted: Vec<String> = Vec::new();
         for name in names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
             if self.known.get(name).is_none_or(stale) && self.waiting.insert(name.to_owned()) {
@@ -129,9 +190,9 @@ impl People {
         if self.jobs.is_none() {
             let (jobs, take) = channel();
             let (tell, told) = channel();
-            let (http, dir) = (Arc::clone(http), self.dir.clone());
+            let (http, dir, key) = (Arc::clone(http), self.dir.clone(), self.key.clone());
             let thread = std::thread::Builder::new().name("people".into());
-            if thread.spawn(move || work(&take, &tell, &*http, dir)).is_ok() {
+            if thread.spawn(move || work(&take, &tell, &*http, dir, key)).is_ok() {
                 (self.jobs, self.told) = (Some(jobs), Some(told));
             }
         }
@@ -145,9 +206,9 @@ impl People {
         let Some(told) = &self.told else { return };
         for t in told.try_iter() {
             match t {
-                Told::Person(name, photo) => {
+                Told::Person(name, known) => {
                     self.waiting.remove(&name);
-                    self.known.insert(name, Known { photo, day: today() });
+                    self.known.insert(name, known);
                     self.changed = true;
                 }
                 Told::Unknown(name) => {
@@ -182,10 +243,8 @@ impl People {
 
 // ---------- On the thread that asks ----------
 
-fn work(jobs: &Receiver<Job>, tell: &Sender<Told>, http: &dyn Transport, dir: Option<PathBuf>) {
+fn work(jobs: &Receiver<Job>, tell: &Sender<Told>, http: &dyn Transport, dir: Option<PathBuf>, key: Option<String>) {
     crate::images::lower_thread_priority();
-    let key = dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(KEY_FILE)).ok());
-    let key = key.map(|k| k.trim().to_owned()).filter(|k| k.len() >= 20 && k.is_ascii());
     let mut rests_until: Option<Instant> = None;
     for job in jobs {
         let (names, imdb) = match job {
@@ -201,16 +260,21 @@ fn work(jobs: &Receiver<Job>, tell: &Sender<Told>, http: &dyn Transport, dir: Op
         let all = names.len();
         let mut left = names;
         let mut by = [0, 0];
+        let answered = std::cell::Cell::new(key.as_ref().map(|_| false));
+        let known = |photo| Known { photo, day: today(), tmdb: answered.get() };
         let mut found = |left: &mut Vec<String>, mut photos: HashMap<String, String>, from: From| {
             by[from as usize] += photos.len();
             left.retain(|name| match photos.remove(name) {
-                Some(url) => tell.send(Told::Person(name.clone(), Some((url, from)))).is_err(),
+                Some(url) => tell.send(Told::Person(name.clone(), known(Some((url, from))))).is_err(),
                 None => true,
             });
         };
         if let Some(key) = key.as_ref().filter(|_| rests_until.is_none_or(|t| Instant::now() > t)) {
             match tmdb(http, key, &left, imdb) {
-                Ok(photos) => found(&mut left, photos, From::Tmdb),
+                Ok(photos) => {
+                    answered.set(Some(true));
+                    found(&mut left, photos, From::Tmdb);
+                }
                 Err(e) => {
                     rests_until = Some(Instant::now() + TMDB_REST);
                     let _ = tell.send(Told::Note(format!("photos: TMDB does not answer: {e}")));
@@ -238,7 +302,7 @@ fn work(jobs: &Receiver<Job>, tell: &Sender<Told>, http: &dyn Transport, dir: Op
             }
         }
         for name in left {
-            let _ = tell.send(if sure { Told::Person(name, None) } else { Told::Unknown(name) });
+            let _ = tell.send(if sure { Told::Person(name, known(None)) } else { Told::Unknown(name) });
         }
         let _ = tell.send(Told::Note(format!(
             "photos of people: {} of {all} from TMDB, {} from Wikipedia, {} ms",
@@ -681,6 +745,34 @@ mod tests {
         assert_eq!(p.photo("Анна Пример"), Photo::At("https://u/a.jpg", From::Wikipedia));
         wait(&mut p);
         assert!(!p.known.contains_key("Ольга Новая"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn with_a_key_tmdb_is_asked_about_those_found_without_it() {
+        let photo = Some(("https://u/a.jpg".to_owned(), From::Wikipedia));
+        let known = |tmdb| Known { photo: photo.clone(), day: 100, tmdb };
+        // Kept by a build without a key.
+        let old: Known = serde_json::from_str(r#"{"photo":["https://u/a.jpg","Wikipedia"],"day":100}"#).unwrap();
+        assert_eq!(old, known(None));
+        assert!(old.stale(100, true) && !old.stale(100, false));
+        // TMDB did not answer (it is blocked): once a day is enough.
+        assert!(!known(Some(false)).stale(100, true) && known(Some(false)).stale(101, true));
+        assert!(!known(Some(true)).stale(101, true) && known(Some(true)).stale(190, true));
+        assert!(Known { photo: None, ..known(Some(true)) }.stale(114, true));
+    }
+
+    #[test]
+    fn the_app_s_key_is_masked_and_one_s_own_comes_first() {
+        const KEY: &str = "0123456789abcdef0123456789abcdef\n";
+        static HIDDEN: [u8; KEY.len()] = masked(KEY);
+        assert!(!HIDDEN.windows(4).any(|w| KEY.as_bytes().windows(4).any(|k| k == w)));
+        assert_eq!(unmasked(&HIDDEN), KEY);
+        assert_eq!(key_for_tmdb(None).0.is_some(), BUILT_IN.trim().len() >= 20);
+        let dir = std::env::temp_dir().join(format!("kpuppy-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(KEY_FILE), " fedcba9876543210fedcba9876543210 \n").unwrap();
+        assert_eq!(key_for_tmdb(Some(&dir)).0.as_deref(), Some("fedcba9876543210fedcba9876543210"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

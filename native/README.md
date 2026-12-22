@@ -195,7 +195,7 @@ installed in; on a computer, SDL's preference path):
 | `playback.json` | places, voices and qualities chosen, by title, mode 0600 | the app |
 | `searches.json` | recent searches, mode 0600 | the app |
 | `people.json` | whose photo is where, for three months, mode 0600 | the app |
-| `tmdb.txt` | the owner's key for TMDB, put there by hand; without it photos come from Wikipedia | the app only |
+| `tmdb.txt` | one's own key for TMDB in place of the app's, put there by hand | the app only |
 | `system-language` | the TV's menu language found last time | the next start |
 | `settings.json` | the app's own settings: default quality, player, «Continue watching», the menu kept open, the language chosen | the app |
 | `device-registration` | how the device was registered with KinoPub | the app |
@@ -285,6 +285,13 @@ The result is `native/dist/com.kpuppy.native_<version>_arm.ipk` and
 --test` builds the test build instead (next section):
 `native/dist/com.kpuppy.native_<major>.<minor>.<patch + 9000>_arm.ipk`, no
 manifest.
+
+The photos of directors and actors come from TMDB, which wants a key. The
+app's key is not in the repository: a build takes it from the environment
+(`KPUPPY_TMDB_KEY`), and the pre-release workflow gives it the repository's
+secret `TMDB_KEY`. In the package it is masked, which hides it from programs
+that look for keys, not from a person. A build without it is complete too:
+the photos then come from Wikipedia, as they do where TMDB does not answer.
 
 How the build works:
 

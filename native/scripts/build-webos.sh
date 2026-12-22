@@ -13,7 +13,9 @@
 # Needs: rustup (installs the toolchain from rust-toolchain.toml), the
 # Debian/Ubuntu package gcc-arm-linux-gnueabi, python3 and readelf, Node.js
 # (npx runs ares-package), curl and tar (sysroot download).
-# Set WEBOS_SYSROOT to use an already unpacked sysroot.
+# Set WEBOS_SYSROOT to use an already unpacked sysroot, KPUPPY_TMDB_KEY to
+# give the app its key for TMDB (photos of directors and actors); without it
+# they come from Wikipedia. The key never appears in the output.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -95,6 +97,17 @@ else
   [ "$KIND" = release ] || { echo "test binary lacks the control channel" >&2; exit 1; }
 fi
 echo "$KIND build: control channel $([ "$KIND" = test ] && echo present || echo absent)"
+if [ -n "${KPUPPY_TMDB_KEY:-}" ]; then
+  # Not as plain text (src/people.rs); the key comes through a pipe, not
+  # through grep's arguments.
+  if printf '%s' "$KPUPPY_TMDB_KEY" | LC_ALL=C grep -qaF -f - "$BIN"; then
+    echo "the binary contains the key for TMDB as plain text" >&2
+    exit 1
+  fi
+  echo "key for TMDB: built in"
+else
+  echo "key for TMDB: none, photos come from Wikipedia"
+fi
 
 stage="build/ipk/$APP_ID"
 rm -rf build/ipk
