@@ -66,6 +66,9 @@ const FACE: f32 = 144.0;
 const FACE_Y: f32 = 50.0;
 const PERSON_W: f32 = 178.0;
 const PERSON_STEP: f32 = 188.0;
+/// How many of them, and of the similar titles, are in sight at first.
+const PEOPLE_AHEAD: usize = 10;
+const SIMILAR_AHEAD: usize = 7;
 /// The genres at the end of the page.
 const GENRE_H: f32 = 56.0;
 
@@ -156,6 +159,9 @@ pub fn draw(p: &mut Painter, page: &ItemPage, episodes: Option<(&SeasonsPage, bo
         draw_plot(p, page, &item, PLOT[1] + down(come[3]), v(come[3]));
         draw_below(p, page, BELOW_Y + down(come[4]), v(come[4]), live && up < 0.5, view);
     }
+    if live && !page.expanded {
+        fetch_below(p, page);
+    }
     if more > 0.004 {
         p.gfx.shift_y = p.px((1.0 - more) * 90.0);
         p.gfx.alpha = base * (more * 1.5 - 0.5).clamp(0.0, 1.0);
@@ -173,6 +179,23 @@ pub fn draw(p: &mut Painter, page: &ItemPage, episodes: Option<(&SeasonsPage, bo
         p.gfx.alpha = base;
     }
     draw_lists(p, page, live, view);
+}
+
+/// The pictures of the full information, while the card is looked at.
+fn fetch_below(p: &mut Painter, page: &ItemPage) {
+    for (i, name) in page.people().into_iter().take(PEOPLE_AHEAD).enumerate() {
+        if let Photo::At(url, _) = p.people.photo(name) {
+            p.images.prefetch(face_key(p, url), 60 + i as i32, || Source::Face(url.to_owned()));
+        }
+    }
+    for (i, item) in page.similar.iter().take(SIMILAR_AHEAD).enumerate() {
+        p.prefetch(item, &ROW_CARD, 80 + i as i32);
+    }
+}
+
+fn face_key(p: &Painter, url: &str) -> ImageKey {
+    let px = p.px(FACE * 1.05) as u32;
+    ImageKey { id: crate::images::url_hash(url), width: px, height: px }
 }
 
 /// Nothing of the title is known yet: a ring, or why it did not come.
@@ -883,9 +906,7 @@ fn draw_person(p: &mut Painter, name: &str, id: u64, x: f32, y: f32, on: bool) {
     let mut shown = 0.0;
     let mut texture = None;
     if let Photo::At(url, _) = photo {
-        let px = p.px(FACE * 1.05) as u32;
-        let key = ImageKey { id: crate::images::url_hash(url), width: px, height: px };
-        if let Some((t, age)) = p.images.get(key, 30, || Source::Face(url.to_owned())) {
+        if let Some((t, age)) = p.images.get(face_key(p, url), 1, || Source::Face(url.to_owned())) {
             shown = (age / look::FADE_IN).min(1.0);
             texture = Some(t);
         }

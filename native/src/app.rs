@@ -1807,8 +1807,11 @@ impl App {
         self.drain_focus_events(now);
         for page in &mut self.items {
             page.update(now);
+            let imdb = page.details.as_ref().map_or(0, |d| d.imdb_id);
+            if std::mem::take(&mut page.photos_expected) {
+                self.people.expect(&page.people(), imdb);
+            }
             if std::mem::take(&mut page.photos_wanted) {
-                let imdb = page.details.as_ref().map_or(0, |d| d.imdb_id);
                 self.people.ask(&page.people(), imdb);
             }
         }

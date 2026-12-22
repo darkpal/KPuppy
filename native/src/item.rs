@@ -139,6 +139,8 @@ pub enum Hit {
 /// Seconds the details may take before the card shows an error (the web
 /// app's safety timer).
 const LOAD_TIMEOUT: f64 = 25.0;
+/// Whoever looks at a card so long, in seconds, did not only pass by.
+const STAYED: f64 = 0.7;
 const DIRECTORS_SHOWN: usize = 3;
 pub const GENRES_SHOWN: usize = 6;
 
@@ -159,6 +161,10 @@ pub struct ItemPage {
     pub dropdown: usize,
     pub similar: Vec<Item>,
     similar_requested: bool,
+    /// Somebody has looked at the card for a while.
+    stayed: bool,
+    /// Its people are known now, and may be seen soon.
+    pub photos_expected: bool,
     /// Its people come into sight: their photos are asked for.
     pub photos_wanted: bool,
     pub similar_focus: usize,
@@ -212,6 +218,8 @@ impl ItemPage {
             dropdown: 0,
             similar: Vec::new(),
             similar_requested: false,
+            stayed: false,
+            photos_expected: false,
             photos_wanted: false,
             similar_focus: 0,
             similar_scroll: crate::anim::Tween::new(0.0),
@@ -245,6 +253,17 @@ impl ItemPage {
     pub fn update(&mut self, now: f64) {
         if self.details.is_none() && self.failed.is_none() && now - self.opened_at > LOAD_TIMEOUT {
             self.failed = Some("timeout".into());
+        }
+        // Whoever stays on the card may look further: what is below is
+        // fetched by then.
+        if self.details.is_some() && now - self.opened_at > STAYED && !std::mem::replace(&mut self.stayed, true) {
+            self.want_similar();
+        }
+    }
+
+    fn want_similar(&mut self) {
+        if !std::mem::replace(&mut self.similar_requested, true) {
+            self.wanted.push((Call::Similar(self.id), Ticket::Similar { id: self.id }));
         }
     }
 
@@ -476,6 +495,7 @@ impl ItemPage {
         let keep_version = !first && d.videos.iter().any(|v| v.number == self.version);
         self.details = Some(d);
         self.photos_wanted |= self.expanded;
+        self.photos_expected |= first && !self.expanded;
         self.failed = None;
         if !keep_version {
             self.version = default_number.unwrap_or(1);
@@ -614,10 +634,7 @@ impl ItemPage {
         self.person_focus = 0;
         self.similar_scroll.snap(0.0);
         self.focus = if self.people().is_empty() { Focus::Details } else { Focus::Cast };
-        if !self.similar_requested {
-            self.similar_requested = true;
-            self.wanted.push((Call::Similar(self.id), Ticket::Similar { id: self.id }));
-        }
+        self.want_similar();
     }
 
     fn focus_person(&mut self, i: usize) {

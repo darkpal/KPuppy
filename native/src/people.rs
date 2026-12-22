@@ -7,9 +7,10 @@
 //! some countries) and for whom it has no photo, from the Russian Wikipedia
 //! by the name, then from Wikidata, which lists the people of a title by its
 //! number on IMDb; who took these photos, and under what licence, is told
-//! with them. The names go out when the full information of a title is
-//! opened, and never into the journal. Whose photo is where is kept on the
-//! TV for three months.
+//! with them. When a card opens, only the title's number goes to TMDB, so
+//! that the photos are there by the time their row is seen; names go out when
+//! the full information is opened, and never into the journal. Whose photo is
+//! where is kept on the TV for three months.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -43,6 +44,8 @@ const KEPT: usize = 3000;
 const CLEARLY: u32 = 80;
 /// The longest name of an author, in letters: some tell their whole story.
 const AUTHOR: usize = 60;
+/// Searches for names that go on at the same time.
+const SEARCHES: usize = 6;
 /// TMDB is left alone so long after it did not answer.
 const TMDB_REST: Duration = Duration::from_secs(600);
 
@@ -132,7 +135,15 @@ impl Known {
 }
 
 enum Job {
-    Find { names: Vec<String>, imdb: u32 },
+    /// By the title alone: whom TMDB lists for it.
+    Expect {
+        names: Vec<String>,
+        imdb: u32,
+    },
+    Find {
+        names: Vec<String>,
+        imdb: u32,
+    },
     Save(String),
 }
 
@@ -189,25 +200,43 @@ impl People {
         self.key.is_some()
     }
 
+    /// Those of the names nothing is known of, or not lately.
+    fn unknown(&self, names: &[&str]) -> Vec<String> {
+        let (day, key) = (today(), self.key.is_some());
+        let names = names.iter().map(|n| n.trim()).filter(|n| !n.is_empty());
+        let to_ask = |n: &&str| {
+            let asked = self.waiting.contains(*n) || self.later.contains(*n);
+            !asked && self.known.get(*n).is_none_or(|k| k.stale(day, key))
+        };
+        let mut out: Vec<String> = Vec::new();
+        for name in names.filter(to_ask) {
+            if !out.iter().any(|n| n == name) {
+                out.push(name.to_owned());
+            }
+        }
+        out
+    }
+
+    /// A title's card is open: its people may be seen soon.
+    pub fn expect(&mut self, names: &[&str], imdb: u32) {
+        let names = self.unknown(names);
+        if self.key.is_some() && imdb > 0 && !names.is_empty() {
+            self.send(Job::Expect { names, imdb });
+        }
+    }
+
     /// The people of a title are about to be seen. `imdb`: the title's
     /// number there, 0 if unknown.
     pub fn ask(&mut self, names: &[&str], imdb: u32) {
-        let (day, key) = (today(), self.key.is_some());
-        let stale = |k: &Known| k.stale(day, key);
-        let mut wanted: Vec<String> = Vec::new();
-        for name in names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
-            let asked = self.later.contains(name);
-            if !asked && self.known.get(name).is_none_or(stale) && self.waiting.insert(name.to_owned()) {
-                wanted.push(name.to_owned());
-            }
+        let names = self.unknown(names);
+        if !names.is_empty() && self.http.is_some() {
+            self.waiting.extend(names.iter().cloned());
+            self.send(Job::Find { names, imdb });
         }
-        if wanted.is_empty() {
-            return;
-        }
-        let Some(http) = &self.http else {
-            self.waiting.clear();
-            return;
-        };
+    }
+
+    fn send(&mut self, job: Job) {
+        let Some(http) = &self.http else { return };
         if self.jobs.is_none() {
             let (jobs, take) = channel();
             let (tell, told) = channel();
@@ -218,7 +247,7 @@ impl People {
             }
         }
         if let Some(jobs) = &self.jobs {
-            let _ = jobs.send(Job::Find { names: wanted, imdb });
+            let _ = jobs.send(job);
         }
     }
 
@@ -361,32 +390,47 @@ fn work(
     });
     let http = &**http;
     let mut rests_until: Option<Instant> = None;
+    // Whom TMDB lists for the last title, and who of them was told of.
+    let mut crew: (u32, Option<Vec<Listed>>) = (0, None);
+    let mut told: HashSet<String> = HashSet::new();
     for job in jobs {
-        let (names, imdb) = match job {
+        let (mut names, imdb, expected) = match job {
             Job::Save(text) => {
                 if let Some(dir) = &dir {
                     crate::app::write_private(dir, FILE, text.as_bytes());
                 }
                 continue;
             }
-            Job::Find { names, imdb } => (names, imdb),
+            Job::Expect { names, imdb } => (names, imdb, true),
+            Job::Find { names, imdb } => (names, imdb, false),
         };
         let begun = Instant::now();
+        if imdb != crew.0 || imdb == 0 {
+            told.clear();
+        }
+        names.retain(|name| !told.contains(name));
         let all = names.len();
         let tmdb_answers = key.as_ref().map(|_| false);
         let mut wanted = Wanted { left: names, imdb, tmdb: tmdb_answers, unsure: false, tell: tell.clone() };
         let mut of_tmdb = 0;
         if let Some(key) = key.as_ref().filter(|_| rests_until.is_none_or(|t| Instant::now() > t)) {
-            match tmdb(http, key, &wanted.left, imdb) {
-                Ok(photos) => {
-                    wanted.tmdb = Some(true);
-                    of_tmdb = wanted.found(photos, From::Tmdb).len();
-                }
+            let mut each = |name: &str, photo: Found, wanted: &mut Wanted| {
+                wanted.tmdb = Some(true);
+                of_tmdb += wanted.found(HashMap::from([(name.to_owned(), photo)]), From::Tmdb).len();
+                told.insert(name.to_owned());
+            };
+            match by_tmdb(http, key, &mut wanted, &mut crew, expected, &mut each) {
+                Ok(()) => wanted.tmdb = Some(true),
                 Err(e) => {
                     rests_until = Some(Instant::now() + TMDB_REST);
                     wanted.note(format!("photos: TMDB does not answer: {e}"));
                 }
             }
+        }
+        if expected {
+            let ms = begun.elapsed().as_millis();
+            wanted.note(format!("photos of people: {of_tmdb} of {all} from TMDB with the card, {ms} ms"));
+            continue;
         }
         let mut of_wikipedia = Vec::new();
         if !wanted.left.is_empty() {
@@ -468,42 +512,63 @@ fn tmdb_request(key: &str, path: &str) -> Request {
     }
 }
 
-/// Photos by name. The people TMDB lists for the title are known by the
-/// spelling of their names; the rest are searched for, and whoever is found
-/// must be among them too, if TMDB knows the title: that tells namesakes
-/// apart.
-fn tmdb(http: &dyn Transport, key: &str, names: &[String], imdb: u32) -> Result<HashMap<String, Found>, NetError> {
-    let crew = if imdb > 0 { credits(http, key, imdb)? } else { None };
-    let mut out = HashMap::new();
-    let mut names: Vec<&String> = names.iter().collect();
-    names.retain(|name| match crew.as_deref().and_then(|crew| spelt(name, crew)) {
-        Some(person) => {
-            out.extend(person.photo.clone().map(|photo| ((*name).clone(), photo)));
-            false
+/// Photos of TMDB's, each told as it is found. The people it lists for the
+/// title are known by the spelling of their names; the rest are searched for,
+/// unless the title is all that may be asked about, and whoever is found must
+/// be among them too, if TMDB knows the title: that tells namesakes apart.
+fn by_tmdb(
+    http: &dyn Transport,
+    key: &str,
+    wanted: &mut Wanted,
+    crew: &mut (u32, Option<Vec<Listed>>),
+    by_title_only: bool,
+    each: &mut dyn FnMut(&str, Found, &mut Wanted),
+) -> Result<(), NetError> {
+    if wanted.imdb != crew.0 || wanted.imdb == 0 {
+        *crew = (0, None);
+        if wanted.imdb > 0 {
+            *crew = (wanted.imdb, credits(http, key, wanted.imdb)?);
         }
-        None => true,
-    });
+    }
+    let crew = crew.1.as_deref();
+    let mut others = Vec::new();
+    for name in wanted.left.clone() {
+        match crew.and_then(|crew| spelt(&name, crew)) {
+            Some(Listed { photo: Some(photo), .. }) => each(&name, photo.clone(), wanted),
+            Some(_) => {}
+            None => others.push(name),
+        }
+    }
+    if by_title_only {
+        return Ok(());
+    }
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let one = || {
-        let mut out: Vec<Result<(String, Found), NetError>> = Vec::new();
-        while let Some(name) = names.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-            let path = format!("/search/person?include_adult=false&query={}", encode(name));
-            match json(http, &tmdb_request(key, &path)) {
-                Ok(v) => out.extend(choose(&v, crew.as_deref()).map(|photo| Ok(((*name).clone(), photo)))),
-                Err(e) => {
-                    out.push(Err(e));
-                    break;
+    let (tell, answers) = channel::<Result<(String, Found), NetError>>();
+    std::thread::scope(|s| {
+        for _ in 0..SEARCHES.min(others.len()) {
+            let (tell, next, others) = (tell.clone(), &next, &others);
+            s.spawn(move || {
+                while let Some(name) = others.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let path = format!("/search/person?include_adult=false&query={}", encode(name));
+                    let answer = json(http, &tmdb_request(key, &path));
+                    let failed = answer.is_err();
+                    let found = answer.map(|v| choose(&v, crew).map(|photo| (name.clone(), photo))).transpose();
+                    if found.is_some_and(|f| tell.send(f).is_err()) || failed {
+                        break;
+                    }
                 }
+            });
+        }
+        drop(tell);
+        let mut all = Ok(());
+        for answer in answers {
+            match answer {
+                Ok((name, photo)) => each(&name, photo, wanted),
+                Err(e) => all = Err(e),
             }
         }
-        out
-    };
-    let searched: Result<Vec<(String, Found)>, NetError> = std::thread::scope(|s| {
-        let threads: Vec<_> = (0..4.min(names.len())).map(|_| s.spawn(one)).collect();
-        threads.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect()
-    });
-    out.extend(searched?);
-    Ok(out)
+        all
+    })
 }
 
 /// Somebody TMDB lists for a title.
@@ -860,6 +925,25 @@ mod tests {
         Service { answers, asked: Mutex::default(), held: Mutex::default() }
     }
 
+    /// All that TMDB has, by name.
+    fn tmdb(http: &Service, key: &str, names: &[String], imdb: u32) -> Result<HashMap<String, Found>, NetError> {
+        let mut wanted = Wanted { left: names.to_vec(), imdb, tmdb: None, unsure: false, tell: channel().0 };
+        let mut out = HashMap::new();
+        let mut each = |name: &str, photo: Found, _: &mut Wanted| drop(out.insert(name.to_owned(), photo));
+        by_tmdb(http, key, &mut wanted, &mut (0, None), false, &mut each)?;
+        Ok(out)
+    }
+
+    /// Waits for the thread that asks.
+    fn until(p: &mut People, done: &dyn Fn(&People) -> bool) {
+        let begun = Instant::now();
+        while !done(p) {
+            assert!(begun.elapsed().as_secs() < 5, "{:?}", p.log);
+            p.update();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     const TWO: &str = r#"{"results":[{"id":5,"profile_path":"/five.jpg"},{"id":9,"profile_path":"/nine.jpg"}]}"#;
 
     #[test]
@@ -1020,20 +1104,47 @@ mod tests {
     }
 
     #[test]
+    fn with_the_card_only_the_title_is_asked_about() {
+        let list = r#"{"cast":[{"id":1,"name":"Anna Primer","profile_path":"/anna.jpg"}],"crew":[]}"#;
+        let s = Arc::new(service(&[
+            ("/find/tt0000123", 200, r#"{"movie_results":[{"id":77}],"tv_results":[]}"#),
+            ("/movie/77/credits", 200, list),
+            ("/search/person", 200, r#"{"results":[]}"#),
+            ("ru.wikipedia.org", 200, r#"{"query":{"pages":[]}}"#),
+            ("query.wikidata.org", 200, r#"{"results":{"bindings":[]}}"#),
+        ]));
+        let asked = || s.asked.lock().unwrap().iter().map(|r| r.url.clone()).collect::<Vec<_>>();
+        let mut p = People::new(None, Some(Arc::clone(&s) as Arc<dyn Transport>));
+        p.key = None;
+        p.expect(&["Анна Пример"], 123);
+        assert!(p.jobs.is_none(), "without a key there is nobody to ask by the title");
+        p.key = Some("0123456789abcdef0123".into());
+        p.expect(&["Анна Пример"], 0);
+        assert!(p.jobs.is_none(), "nor without its number");
+        p.expect(&["Анна Пример", "Иван Тестов", "Анна Пример"], 123);
+        assert!(p.waiting.is_empty(), "nobody waits yet");
+        until(&mut p, &|p| p.log.iter().any(|l| l.contains("1 of 2 from TMDB with the card")));
+        assert_eq!(p.photo("Анна Пример"), Photo::At("https://image.tmdb.org/t/p/w185/anna.jpg", From::Tmdb));
+        assert_eq!(p.photo("Иван Тестов"), Photo::Nowhere);
+        assert_eq!(asked().len(), 2, "{:?}", asked());
+        assert!(asked().iter().all(|u| !u.contains('%')), "no name went out");
+        // Then their row is seen: who was found is not asked for again, nor
+        // is whom TMDB lists.
+        p.ask(&["Анна Пример", "Иван Тестов"], 123);
+        assert_eq!(p.photo("Иван Тестов"), Photo::Waiting);
+        until(&mut p, &|p| p.waiting.is_empty() && p.later.is_empty());
+        let now = asked();
+        assert_eq!(now.iter().filter(|u| u.contains("/find/") || u.contains("/credits")).count(), 2);
+        assert_eq!(now.iter().filter(|u| u.contains("/search/person")).count(), 1, "{now:?}");
+    }
+
+    #[test]
     fn nobody_waits_for_wikidata() {
         let people = r#"{"query":{"pages":[{"title":"Пример, Анна","description":"актриса","pageimage":"A.jpg","thumbnail":{"source":"https://u/a.jpg"}}]}}"#;
         let others = r#"{"results":{"bindings":[{"n":{"value":"Иван Тестов"},"img":{"value":"http://c/wiki/Special:FilePath/b.jpg"}}]}}"#;
         let s = Arc::new(service(&[("query.wikidata.org", 200, others), ("ru.wikipedia.org", 200, people)]));
         let mut p = People::new(None, Some(Arc::clone(&s) as Arc<dyn Transport>));
         p.key = None;
-        let until = |p: &mut People, done: &dyn Fn(&People) -> bool| {
-            let begun = Instant::now();
-            while !done(p) {
-                assert!(begun.elapsed().as_secs() < 5, "{:?}", p.log);
-                p.update();
-                std::thread::sleep(Duration::from_millis(2));
-            }
-        };
         let held = s.held.lock().unwrap();
         p.ask(&["Иван Тестов"], 1);
         until(&mut p, &|p| p.waiting.is_empty());
