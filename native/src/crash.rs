@@ -296,11 +296,14 @@ b6f00000-b6f01000 r-xp 00000000 00:00 0          [sigpage]
         assert!(program.file_name().unwrap().to_str().unwrap().starts_with(name), "{name}");
         assert!(place.at > 0 && place.at < here);
         // The whole line of a signal without anything known but the time.
-        STARTED.store(clock() - 62_045, Ordering::Relaxed);
+        // A machine that has just been switched on may not run for long yet.
+        let ago = clock().min(62_045);
+        STARTED.store(clock() - ago, Ordering::Relaxed);
         let line = line(6, std::ptr::null_mut(), std::ptr::null_mut());
         let text = std::str::from_utf8(line.bytes()).unwrap();
         let (time, rest) = text.split_once(' ').unwrap();
         assert_eq!(rest, "fatal signal 6 in 0x0\n");
-        assert!((62.04..63.0).contains(&time.parse::<f64>().unwrap()), "{time}");
+        let past = time.parse::<f64>().unwrap() - ago as f64 / 1000.0;
+        assert!((-0.002..1.0).contains(&past), "{time}");
     }
 }
