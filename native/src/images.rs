@@ -59,7 +59,7 @@ pub enum Source {
     Url(String),
     /// A logo (live TV): fitted whole into the box, see-through around it.
     Logo(String),
-    /// A portrait (src/people.rs): its upper part, where the face is.
+    /// A photo of a person (src/people.rs): a square around the face (faces.rs).
     Face(String),
     /// The light of a picture (light.rs), from the same file.
     Light(String, crate::light::Kind),
