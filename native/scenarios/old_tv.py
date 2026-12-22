@@ -60,6 +60,10 @@ class OldTv:
             OLD_TV_LOG=self.log_path,
             OLD_TV_REGISTRY=self.registry,
             OLD_TV_WANTS=wants,
+            # The smallest TVs of webOS 4 have a Mali-4xx: OpenGL ES 2.0,
+            # and half precision for every pixel.
+            KPUPPY_HALF_FLOATS="1",
+            MESA_GLES_VERSION_OVERRIDE="2.0",
             **env
         )
         self.output = open(os.path.join(out, "app.log"), "a")

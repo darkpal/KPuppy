@@ -585,18 +585,22 @@ pub fn notify_request(base: &str, hardware: &str) -> Request {
 }
 
 /// The Chromium build of the webOS web engine, by webOS version (the web
-/// app's user agent on that TV): webOS 5 is the owner's TV, the web app's
-/// test has its user agent.
+/// app's user agent on that TV): LG's list, «Web API and Web Engine» on
+/// webostv.developer.lge.com. webOS 5 is the owner's TV, the web app's test
+/// has its user agent.
 fn web_engine_chrome(webos: Option<&str>) -> Option<&'static str> {
     let version = webos?.split_whitespace().nth(1)?;
     let major: u32 = version.split('.').next()?.parse().ok()?;
     Some(match major {
+        3 => "38.0.2125.122",
         4 => "53.0.2785.34",
         5 => "68.0.3440.106",
         6 => "79.0.3945.79",
         7 => "87.0.4280.88",
         8 => "94.0.4606.128",
         9 => "108.0.5359.211",
+        10 => "120.0.6099.270",
+        11 => "132.0.6834.207",
         _ => return None,
     })
 }
@@ -607,12 +611,16 @@ fn web_engine_chrome(webos: Option<&str>) -> Option<&'static str> {
 /// `webos` is `probe::webos_release()` ("webOS 5.4.1 (…)").
 pub fn web_identity(webos: Option<&str>) -> (String, String) {
     match web_engine_chrome(webos) {
-        Some(chrome) => (
-            format!("Chrome {chrome}"),
-            format!(
-                "Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{chrome} Safari/537.36 WebAppManager"
-            ),
-        ),
+        Some(chrome) => {
+            // webOS 3 names the engine's Qt as well.
+            let qt = if chrome.starts_with("38.") { "QtWebEngine/5.2.1 " } else { "" };
+            (
+                format!("Chrome {chrome}"),
+                format!(
+                    "Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) {qt}Chrome/{chrome} Safari/537.36 WebAppManager"
+                ),
+            )
+        }
         None => (
             "Chrome".to_owned(),
             "Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 WebAppManager"
@@ -718,6 +726,9 @@ mod tests {
         let (hardware, agent) = web_identity(Some("webOS 5.4.1 (goldilocks2-hawaiian) build 1234"));
         assert_eq!(hardware, "Chrome 68.0.3440.106");
         assert!(agent.contains("Chrome/68.0.3440.106") && agent.starts_with("Mozilla/5.0 (Web0S; Linux/SmartTV)"));
+        let (hardware, agent) = web_identity(Some("webOS 3.9.3 (dreadlocks2-x)"));
+        assert_eq!(hardware, "Chrome 38.0.2125.122");
+        assert!(agent.contains("(KHTML, like Gecko) QtWebEngine/5.2.1 Chrome/38.0.2125.122 Safari/537.36"));
         assert_eq!(web_identity(None).0, "Chrome");
         assert_eq!(web_identity(Some("webOS ?")).0, "Chrome");
         let r = notify_request(BASE_URL, &hardware);

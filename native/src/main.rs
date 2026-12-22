@@ -241,6 +241,11 @@ static ASKED_TO_END: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_term(_signal: libc::c_int) {
     ASKED_TO_END.store(true, Ordering::Relaxed);
+    // Longer than the way out ever takes: a loop that hangs ends all the same.
+    unsafe {
+        libc::signal(libc::SIGALRM, libc::SIG_DFL);
+        libc::alarm(10);
+    }
 }
 
 /// What SDL looks for in the environment and a native app is not always

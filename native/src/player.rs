@@ -882,8 +882,9 @@ impl Player {
             _ => None,
         };
         self.log.push(format!(
-            "stream: {} · {} qualities, {} · voice {} of {} ({}) · subtitles {} of {} · start {} s",
+            "stream: {}{} · {} qualities, {} · voice {} of {} ({}) · subtitles {} of {} · start {} s",
             stream_kind(&url),
+            if url.starts_with("https:") { " over https" } else { "" },
             qualities.len(),
             quality.as_deref().unwrap_or("—"),
             audio + 1,
@@ -1803,6 +1804,15 @@ impl Player {
             _ => {}
         }
         Outcome::None
+    }
+
+    /// Before webOS 5 the media server knows few of today's certificates,
+    /// Let's Encrypt's only after an update of the TV (LG, «TLS and Root
+    /// Certificates»): such a stream may open without encryption.
+    pub fn encrypted_on_an_old_tv(&self, problem: Problem) -> bool {
+        matches!(problem, Problem::Unplayable | Problem::Channel)
+            && self.playback.url.starts_with("https:")
+            && crate::acb::here()
     }
 
     /// What the error box offers (proposal 15).

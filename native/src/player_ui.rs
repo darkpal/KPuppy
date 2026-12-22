@@ -968,6 +968,11 @@ fn draw_error(p: &mut Painter, pl: &Player, problem: Problem, view: (f32, f32)) 
         hit(rect, Hit::Error(i));
         bx += rect[2] + 24.0;
     }
+    if pl.encrypted_on_an_old_tv(problem) {
+        for (i, line) in p.lines(REGULAR, 26.0, tr(lang, "problemSsl"), 1180.0, 3).iter().enumerate() {
+            p.text_box(REGULAR, 26.0, 38.0, x, 672.0 + i as f32 * 38.0, line, theme::TEXT_2, 1300.0);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1208,7 +1208,12 @@ unsafe fn link_program(gl: &glow::Context, main: &str) -> Result<Program, String
     unsafe {
         let program = gl.create_program()?;
         let mut shaders = Vec::new();
-        let fragment = format!("{FRAGMENT_HEAD}{main}");
+        let mut fragment = format!("{FRAGMENT_HEAD}{main}");
+        // Test builds: in half precision, as the smallest TVs of webOS 4 (a
+        // Mali-4xx) run every fragment program.
+        if cfg!(feature = "test-channel") && std::env::var_os("KPUPPY_HALF_FLOATS").is_some() {
+            fragment = fragment.replace("GL_FRAGMENT_PRECISION_HIGH", "NOT_ON_THIS_TV");
+        }
         for (kind, source) in [(glow::VERTEX_SHADER, VERTEX_SHADER), (glow::FRAGMENT_SHADER, &fragment)] {
             let shader = gl.create_shader(kind)?;
             gl.shader_source(shader, source);

@@ -172,9 +172,18 @@ pub fn webos_release() -> Option<String> {
             return Some(s);
         }
     }
-    read_small("/etc/starfish-release")
-        .and_then(|t| t.lines().next().map(|l| l.trim().to_owned()))
-        .filter(|l| !l.is_empty())
+    read_small("/etc/starfish-release").and_then(|t| starfish_release(&t))
+}
+
+/// "Rockhopper release 4.10.2-31 (goldilocks2-gorongosa)", in the words of
+/// [`webos_release`].
+fn starfish_release(text: &str) -> Option<String> {
+    let rest = text.lines().find_map(|l| l.split_once("release "))?.1.trim();
+    let version = rest.split([' ', '-']).next()?;
+    let codename = rest.split_once(' ').map_or("", |(_, c)| c);
+    version
+        .starts_with(|c: char| c.is_ascii_digit())
+        .then(|| format!("webOS {version} {codename}").trim_end().to_owned())
 }
 
 /// Whether the TV has a 4K screen, once it has said so.
@@ -399,6 +408,15 @@ Hardware\t: LG Electronics DTV SoC\n";
         let m = parse_meminfo("MemTotal:        1504052 kB\nMemFree:  10 kB\nMemAvailable:     612000 kB\n");
         assert_eq!(m, MemInfo { total_kb: 1_504_052, available_kb: Some(612_000) });
         assert_eq!(parse_meminfo("MemTotal: 5 kB").available_kb, None);
+    }
+
+    #[test]
+    fn the_older_file_tells_the_release_too() {
+        let of = |t| starfish_release(t);
+        assert_eq!(of("Rockhopper release 4.10.2-31 (goldilocks2-x)\n").unwrap(), "webOS 4.10.2 (goldilocks2-x)");
+        assert_eq!(of("Rockhopper release 3.4.0").unwrap(), "webOS 3.4.0");
+        assert_eq!(of("release notes"), None);
+        assert_eq!(of(""), None);
     }
 
     #[test]

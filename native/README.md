@@ -74,6 +74,7 @@ native/
     seasons.rs                the episodes of a series, seasons as tabs
     player.rs, player_ui.rs   the player: state and keys; what stands over the video
     media.rs, luna.rs         playback through the TV's media server over the system bus
+    acb.rs                    the picture before webOS 5: the TV's video plane, through libAcbAPI
     live.rs                   live channels whose playlists the TV cannot play as they are
     voice.rs                  speech recognition by the TV, in one press
     sysplayer.rs              handing a title to the TV's own player
@@ -107,6 +108,7 @@ native/
     build-webos.sh            ARM build, ELF check, IPK and Homebrew manifest
     fetch-webos-sysroot.sh    downloads the webOS sysroot (checksum pinned)
     check-elf.py              verifies the binary can load on the TV
+    firmwares.py              whether the TVs' own libraries have what it needs, by webOS version
     import-translations.py    copies the web app's strings to assets/i18n.tsv
     cut-fonts.py              makes assets/fonts from the whole Fira Sans families
     licenses.py               the notices of the libraries inside, for the package
@@ -620,6 +622,9 @@ python3 scenarios/player.py --host <tv address> --tv-ssh root@<tv address> \
     --tv-key <key> --code-path <app folder>/control-code --kinopub fake --parts film
 ```
 
+`old_tv.py` runs on a computer only: the player as on a TV before webOS 5,
+with a made-up media server and libAcbAPI (see [webOS 3 and 4](#webos-3-and-4)).
+
 `watch_player.py` presses nothing: while the owner plays something himself
 it writes down each second the phase, the position, the buffer and the
 media server's events, without titles or addresses.
@@ -722,8 +727,8 @@ Facts the probe and the scenarios found on the OLED55GX3LA (webOS 5.4.1):
   OpenGL ES 3.2, a 1920×1080 GUI plane on a 3840×2160 panel.
 - **Key events.** LG's SDL adds an `inputSource` field to
   `SDL_KeyboardEvent` (also in the sysroot's `SDL_events.h`), so key data
-  sits 4 bytes later than upstream; `sdl.rs` reads that layout when the
-  library has LG's extensions. Magic Remote keys arrive with
+  sits 4 bytes later than upstream; `sdl.rs` reads that layout on any TV.
+  Magic Remote keys arrive with
   `inputSource` 2.
 - **Remote (MR20GA).** Colours 486–489, digits 30–39, CH+ 480, CH− 481,
   arrows 79–82, Back 482, Play 450 (not in `SDL_webOS.h`), Pause 72. The
@@ -737,13 +742,96 @@ Facts the probe and the scenarios found on the OLED55GX3LA (webOS 5.4.1):
   setup; laying out text is slow in the soft-float build (the first opening
   of diagnostics, 52 layouts and 208 glyphs, takes one 42–45 ms frame).
 
+## webOS 3 and 4
+
+Trial support, and none of it has run on such a TV yet: the owner's has
+webOS 5.4.1, and volunteers will try it. It rests on what others measured and
+published (22 December 2026). Only the facts are used; their licences differ
+from this repository's, and no code of theirs is in it.
+
+| Where | What it tells |
+| --- | --- |
+| [iqui27/nuvio-native-legacy](https://github.com/iqui27/nuvio-native-legacy), `src/video.c` | measured on an LG C9 with webOS 4.10; testers report the same package working on webOS 3.4.3 |
+| [webosbrew/samples](https://github.com/webosbrew/samples), `media/smp/acb` | the order of the calls and the pauses between them, on a 43UH6100 with webOS 3.4.0 |
+| [xbmc/xbmc](https://github.com/xbmc/xbmc), `MediaPipelineWebOS.cpp`; [mariotaku/ss4s](https://github.com/mariotaku/ss4s), `modules/webos/smp` | the same calls in Kodi and Moonlight |
+| [webosbrew/dev-toolbox-cli](https://github.com/webosbrew/dev-toolbox-cli), `common/data` | libraries and symbols of 14 firmwares, webOS 1.2 to 11.2 |
+| LG: [streaming protocols](https://webostv.developer.lge.com/develop/specifications/streaming-protocol-drm), [TLS and root certificates](https://webostv.developer.lge.com/develop/specifications/tls) | HLS by version; Let's Encrypt's root is known from webOS 5 on, before that only after an update of the TV |
+
+What is different there, and what the app does about it:
+
+- **The picture.** The media server is the same (`com.webos.media`), but SDL
+  has no `SDL_webOSCreateExportedWindow`. The film goes to one video plane
+  under the surfaces of all apps, and `libAcbAPI.so.1` (webOS 2 to 4) says
+  whose stream is on it. `acb.rs` registers the app when a stream is asked
+  for, and once it is loaded tells the TV its name, that it is loaded, to
+  connect it, what its picture and sound are, where they go, and that it
+  plays, with 200 to 300 ms after each step. The calls return at once and are
+  carried out later: one that comes too soon is lost, and the film has sound
+  and no picture. The library is slow and has a thread of its own.
+- **Giving it back.** What is registered outlives the process, and the next
+  run is refused. So the plane is given back when the stream ends, when the
+  app ends by SIGTERM, and in the crash handler. After a SIGKILL the next run
+  registers twice.
+- **Asking for a stream.** `windowId` has to be `window_id_dummy`: with none
+  the stream gets a name and is never fetched. With `mediaTransportType`,
+  which webOS 5 insists on, webOS 4.10 does the same. So the first load
+  leaves it out; if the server refuses, or says nothing for 10 s, the stream
+  is asked for once more with it, and the way that worked is remembered for
+  the run.
+- **The window.** SDL calls its whole surface opaque, and the compositor may
+  then leave out what is under it. `Sdl::let_the_plane_through` takes that
+  back (`wl_surface.set_opaque_region` with none), and the GL configuration
+  is asked for with alpha.
+- **Another app in front.** There is one plane for all, so the stream is let
+  go at once and loads again, paused at its place, when the app is back. SDL
+  tells of it by the app's own events there, not only the window's.
+- **Graphics.** The smallest TVs of webOS 4 have a Mali-4xx: OpenGL ES 2.0
+  and half precision in every fragment program. Nothing but the noise over
+  dark gradients is lost (`KPUPPY_HALF_FLOATS=1` with
+  `MESA_GLES_VERSION_OVERRIDE=2.0` shows it on a computer).
+- **Encrypted streams.** The media server takes them by the TV's own
+  certificates, and a TV that was never updated may refuse. The error screen
+  then says to switch off SSL/HTTPS in the settings.
+- **4K and HDR** stay off in a new sign-in on any TV that says it is not 4K.
+- **Voice search.** Where the TV does not know the service, its own keyboard
+  opens, as on any TV that refuses.
+
+A report from such a TV tells how far a film came. The journal has the lines
+«Picture of a film: on the TV's video plane (ACB)», «media server: …» for
+each thing the server said of the stream with the seconds after it was asked,
+«video plane: stream 1, loaded 1, connect 1, picture 1 (…), sound 1, window 1
+(…), Playing 1» with what each call returned (0 is a no), and «video plane
+answers: …» for what the TV said later. The first refusal, and a stream that
+neither way of asking starts, also go to Sentry by themselves.
+
+Checked without such a TV:
+
+- `scenarios/old_tv.py` plays films on a computer through the app's real
+  path. `old_tv/bus.c` stands in for the bus and the media server,
+  `old_tv/acb.c` for libAcbAPI, and both behave as measured, down to a call
+  that comes too soon and a plane that was not given back. Its parts: a film,
+  the next episode, another app in front, SIGTERM, a crash, a SIGKILL, a
+  server that wants the transport named, one that says nothing, and a plane
+  that refuses. `--player` runs `player.py` on the same stand-ins.
+- `cargo test -- --ignored a_stream_through_the_library` with the stand-in
+  in `LD_LIBRARY_PATH`, also built for ARM and run by `qemu-arm`: the calls
+  have the right shape on that processor.
+- `scripts/firmwares.py`: every library and function the app needs is in
+  each firmware on the list from webOS 2.2.3 on.
+
+```bash
+cargo build --release --features test-channel
+python3 scenarios/old_tv.py                 # gcc, the headers of GLib 2, Xvfb
+python3 scripts/firmwares.py <the TV's executable> dev-toolbox-cli/common/data
+```
+
 ## Dependencies and why
 
 - **SDL2, loaded at run time.** The TV has a system libSDL2 built by LG with
   webOS extensions (`SDL_webOS.h`): 2.0.10 on webOS 5 and 6. The sysroot's
   libSDL2 is only a link stub (no Wayland backend) and must not be shipped.
-  `src/sdl.rs` opens the system library with `dlopen` and resolves only
-  functions that exist in SDL 2.0.10; the webOS extensions are optional. A
+  `src/sdl.rs` opens the system library with `dlopen` and requires only
+  functions LG's SDL has had since webOS 2; the webOS extensions are optional. A
   missing function therefore cannot stop the app from starting, which a
   normal link (resolved at load time) would. A libSDL2 placed in `lib/` next
   to the executable would win, should bundling become necessary.
