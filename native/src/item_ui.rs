@@ -905,11 +905,11 @@ fn draw_person(p: &mut Painter, name: &str, id: u64, x: f32, y: f32, on: bool) {
     let photo = p.people.photo(name);
     let mut shown = 0.0;
     let mut texture = None;
-    if let Photo::At(url, _) = photo {
-        if let Some((t, age)) = p.images.get(face_key(p, url), 1, || Source::Face(url.to_owned())) {
-            shown = (age / look::FADE_IN).min(1.0);
-            texture = Some(t);
-        }
+    if let Photo::At(url, _) = photo
+        && let Some((t, age)) = p.images.get(face_key(p, url), 1, || Source::Face(url.to_owned()))
+    {
+        shown = (age / look::FADE_IN).min(1.0);
+        texture = Some(t);
     }
     if shown < 1.0 {
         let c = look::blend(theme::RAISED, theme::RAISED_HI, held.clamp(0.0, 1.0));
