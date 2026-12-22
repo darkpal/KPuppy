@@ -153,9 +153,12 @@ pub struct Stage {
     pub over: bool,
     /// It grows out of the poster in `origin`, drawn under it meanwhile.
     grows: bool,
-    /// The series and the season whose episodes were drawn last: another
-    /// season comes in from its side.
+    /// The series and the season whose episodes were drawn last, and how
+    /// far they were scrolled: another season comes in from its side.
     pub season: (u64, usize),
+    pub season_scroll: f32,
+    /// The season before it and its scroll, while it goes out.
+    pub season_before: Option<(usize, f32)>,
 }
 
 /// A poster on the screen: its picture and its box. The film's card grows

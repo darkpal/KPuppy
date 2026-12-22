@@ -813,32 +813,62 @@ fn draw_episodes(p: &mut Painter, page: &SeasonsPage, live: bool, view: (f32, f3
     p.motion.nudge(stuck.0 * 300.0, stuck.1 * 260.0);
     draw_season_tabs(p, page, live, view);
 
-    // Another season comes in from its side.
-    let slide = Key("season", page.id, 0);
-    let came = Key("season", page.id, 1);
+    // Another season comes in from its side and pushes the last one out.
+    const WAY: f32 = 120.0;
+    let [slide, came, side] = [0, 1, 4].map(|i| Key("season", page.id, i));
     if p.stage.season.0 != page.id {
         p.stage.season = (page.id, page.row);
+        p.stage.season_before = None;
     } else if p.stage.season.1 != page.row {
         let from = if page.row > p.stage.season.1 { 1.0 } else { -1.0 };
+        p.stage.season_before = Some((p.stage.season.1, p.stage.season_scroll));
         p.stage.season.1 = page.row;
         p.motion.put(slide, from, LAYER);
+        p.motion.put(side, from, LAYER);
         p.motion.put(came, 0.0, FADE);
     }
-    let dx = p.motion.to(slide, 0.0, LAYER) * 120.0;
+    let at = p.motion.to(slide, 0.0, LAYER);
+    let from = p.motion.peek(side).unwrap_or(0.0);
+    p.motion.to(side, from, LAYER);
     let came = p.motion.to(came, 1.0, FADE).clamp(0.0, 1.0);
+    let left = (1.0 - came * 1.7).max(0.0);
+    if left <= 0.0 {
+        p.stage.season_before = None;
+    }
 
-    let season = &d.seasons[page.row];
-    let (columns, w) = seasons::layout(view.0);
-    let h = (w * 0.5625).round();
-    let scroll = page.scroll.value(p.now).round();
-    let mut last = None;
     // Rows that leave dissolve under the seasons.
     let edge = (seasons::TOP * p.s + p.gfx.shift_y, p.s);
     p.gfx.dissolve(Some((edge.0 - 42.0 * edge.1, edge.0 - 14.0 * edge.1)), None);
+    if let Some((old, scroll)) = p.stage.season_before {
+        let moved = ((at - from) * WAY, scroll);
+        draw_season(p, page, d, old, moved, left, false, view, Default::default());
+    }
+    let scroll = page.scroll.value(p.now).round();
+    p.stage.season_scroll = scroll;
+    draw_season(p, page, d, page.row, (at * WAY, scroll), came, live, view, went);
+    p.whole();
+}
+
+/// The episodes of season `row`, moved to the right and scrolled.
+#[allow(clippy::too_many_arguments)]
+fn draw_season(
+    p: &mut Painter,
+    page: &SeasonsPage,
+    d: &details::Details,
+    row: usize,
+    (dx, scroll): (f32, f32),
+    shown: f32,
+    live: bool,
+    view: (f32, f32),
+    went: (f32, f32),
+) {
+    let Some(season) = d.seasons.get(row) else { return };
+    let (columns, w) = seasons::layout(view.0);
+    let h = (w * 0.5625).round();
+    let mut last = None;
     for (i, e) in season.episodes.iter().enumerate() {
         let x = LEFT + (i % columns) as f32 * (w + seasons::GAP) + dx;
         let y = seasons::TOP + (i / columns) as f32 * page.pitch() - scroll;
-        let shown = came;
         if y > view.1 || y + page.pitch() < seasons::TOP - 60.0 {
             continue;
         }
@@ -856,7 +886,6 @@ fn draw_episodes(p: &mut Painter, page: &SeasonsPage, live: bool, view: (f32, f3
     if let Some(tile) = last {
         draw_tile(p, page, d, &tile, went);
     }
-    p.whole();
 }
 
 struct Tile<'a> {

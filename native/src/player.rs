@@ -509,9 +509,14 @@ impl Player {
         self.plot = old.plot.clone();
         self.poster = old.poster.clone();
         self.list = old.list.clone();
+        // Until its own come: the pictures of the episodes are in them.
+        self.details = old.details.clone();
         (self.previous, self.next) = (old.previous, old.next);
         (self.position, self.duration) = (old.position, old.duration);
         self.playback = Playback { url: String::new(), ..old.playback.clone() };
+        // Its open list of episodes goes out as it was.
+        self.last_panel.set(old.last_panel.get());
+        self.episodes_focus = old.episodes_focus;
         let (season, number) = (self.request.season, self.request.episode.unwrap_or(0));
         let entry = |l: &ListSeason| l.entries.iter().find(|x| x.number == number).map(|x| x.title.clone());
         let title = self.list.iter().find(|l| l.number == season.unwrap_or(0)).and_then(entry).unwrap_or_default();

@@ -21,3 +21,5 @@ export HOME="$work" XDG_DATA_HOME="$work" KPUPPY_FAKE=1 KPUPPY_FILM="$script" KP
 xvfb-run -a -s "-screen 0 1920x1080x24" "${KPUPPY_BIN:-target/release/kpuppy-native}" --windowed --size 1920x1080 \
     > "$work/app.log" 2>&1 || { tail -5 "$work/app.log"; kill $encoder; exit 1; }
 wait $encoder
+# Lines of the script the app did not understand.
+grep "film: " "$work/app.log" >&2 || true
