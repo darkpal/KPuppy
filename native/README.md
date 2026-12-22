@@ -226,8 +226,8 @@ only a server that refuses the refresh ends it.
   version, journal place, previous run, the journal itself, and three
   buttons: "Send report", the frame counter switch and "Remote and system"
   (stage 0's probe screen: remote codes, pointer, platform facts).
-- **Frame counter.** Drawn over the menu, rows and grids (on by default in
-  stage 1): frames per second against the measured presentation rate, the
+- **Frame counter.** Drawn over the menu, rows and grids (on from the start
+  in a test build, off in an ordinary one): frames per second against the measured presentation rate, the
   average and worst frame time, the app's work per frame, slow frames in
   the last 10 s and in total, the last 120 frame times as bars (red: a
   missed vsync) and the poster memory.

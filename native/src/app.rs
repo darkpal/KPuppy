@@ -296,7 +296,7 @@ impl App {
             exit: None,
             stats: FrameStats::default(),
             browse: Browse::new(crate::probe::unix_now() as i64, Lang::Ru),
-            hud: true,
+            hud: cfg!(feature = "test-channel"),
             diag_focus: DIAG_REPORT,
             pointer_scale: (1.0, 1.0),
             lang: Lang::Ru,
@@ -1931,10 +1931,11 @@ mod tests {
         let mut app = App::default();
         open_diagnostics(&mut app, 0.0);
         assert_eq!(app.diag_focus, DIAG_REPORT);
-        assert!(app.hud);
+        assert_eq!(app.hud, cfg!(feature = "test-channel"), "an ordinary build starts without the counter");
+        let shown = app.hud;
         press(&mut app, SC_DOWN, 3.0);
         press(&mut app, SC_RETURN, 3.1);
-        assert!(!app.hud, "OK on the second button switches the counter off");
+        assert_eq!(app.hud, !shown, "OK on the second button switches the counter");
         assert!(!app.report_requested);
         press(&mut app, SC_DOWN, 3.2);
         press(&mut app, SC_DOWN, 3.3);
