@@ -64,7 +64,10 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Install the ARM cross linker
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi
+        # A mirror that hangs costs seconds, not a quarter of an hour.
+        run: |
+          printf 'Acquire::Retries "5";\nAcquire::http::Timeout "20";\n' | sudo tee /etc/apt/apt.conf.d/99patience
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi
 
       - name: Install the pinned Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
