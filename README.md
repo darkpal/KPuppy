@@ -23,6 +23,8 @@ https://raw.githubusercontent.com/darkpal/KPuppy/main/homebrew/apps.json
 
 Packages of both apps are published via [GitHub Releases](https://github.com/darkpal/KPuppy/releases).
 
+Подробная инструкция на русском (root, установка, частые проблемы): [docs/INSTALL.md](docs/INSTALL.md).
+
 ## Features
 
 - Catalogs: movies, series, concerts, documentaries, TV shows, 3D
