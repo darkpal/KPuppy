@@ -27,6 +27,9 @@ const WIKIDATA: &str = "https://query.wikidata.org/sparql";
 /// Both services want to know who asks.
 pub const USER_AGENT: &str =
     concat!("KPuppyNative/", env!("CARGO_PKG_VERSION"), " (https://github.com/darkpal/KPuppy)");
+/// How long an answer may take. Wikidata's comes within a second, now and
+/// then not at all: asking again is quicker than waiting on.
+pub const PATIENCE: Duration = Duration::from_secs(7);
 /// Days before a photo, or that there is none, is asked for again.
 const FRESH: (u32, u32) = (90, 14);
 /// People remembered; the oldest go first.
@@ -482,7 +485,9 @@ fn wikidata(http: &dyn Transport, names: &[String], imdb: u32) -> Result<HashMap
         "SELECT ?n ?img WHERE {{ ?f wdt:P345 \"tt{imdb:07}\"; wdt:P161|wdt:P57|wdt:P170|wdt:P58 ?p . \
          ?p wdt:P18 ?img ; rdfs:label|skos:altLabel ?n . FILTER(LANG(?n) IN ({languages})) }}"
     );
-    let v = json(http, &Request::get(format!("{WIKIDATA}?format=json&query={}", encode(&query))))?;
+    let ask = Request::get(format!("{WIKIDATA}?format=json&query={}", encode(&query)));
+    let again = |r| if matches!(r, Err(NetError::Timeout)) { json(http, &ask) } else { r };
+    let v = again(again(json(http, &ask)))?;
     let rows = v["results"]["bindings"].as_array().map_or(&[][..], Vec::as_slice);
     let known: Vec<(Vec<char>, &str)> =
         rows.iter().filter_map(|r| Some((letters(r["n"]["value"].as_str()?), r["img"]["value"].as_str()?))).collect();

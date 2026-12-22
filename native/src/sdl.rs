@@ -673,6 +673,11 @@ impl Sdl {
         unsafe { libc::dlsym(self.gles_handle, name.as_ptr()) }
     }
 
+    /// Whether an event waits to be taken.
+    pub fn has_event(&self) -> bool {
+        unsafe { (self.fns.poll_event)(std::ptr::null_mut()) != 0 }
+    }
+
     pub fn poll_event(&self) -> Option<Event> {
         let mut raw = RawEvent { padding: [0; 56] };
         if unsafe { (self.fns.poll_event)(&mut raw) } == 0 {

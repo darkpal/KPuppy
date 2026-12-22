@@ -188,7 +188,10 @@ def run(args):
         warm = control.stats()
         summary["stats_start"] = warm
 
-        # Row 2 to its end and back, one card at a time.
+        # Row 2 to its end and back, one card at a time; from the first row,
+        # wherever another scenario has left the focus.
+        for _ in range(element(s.settle(), "rows").get("row", 0)):
+            control.press("Up", pause=0.3)
         control.press("Down", pause=0.3)
         tree = s.settle()
         rows = element(tree, "rows")

@@ -29,13 +29,13 @@ use crate::pages::PageOut;
 use crate::people::People;
 use crate::player::{Opener, Player, Stream};
 use crate::sdl::{Event, event_type_name, window_event, window_event_name};
-use crate::search_page::{Ears, SearchPage};
+use crate::search_page::SearchPage;
 use crate::seasons::SeasonsPage;
 use crate::session::Session;
 use crate::settings::Local;
 use crate::stats::FrameStats;
 use crate::store::Store;
-use crate::voice::{Heard, Voice};
+use crate::voice::{Ears, Heard, Voice};
 
 /// The home screen of the last run, in the app's data folder (proposal 4).
 pub const HOME_FILE: &str = "home.json";
@@ -734,41 +734,40 @@ impl App {
     /// The search page's words are spoken: the TV listens for it. True if
     /// it does not let the app, and its keyboard is wanted instead.
     fn listen(&mut self, now: f64) -> bool {
-        let searching = *self.top() == Screen::Browse && self.browse.menu.selected == MenuId::Search;
-        if !searching || !self.visible {
-            self.browse.pages.search.stop_listening();
-        }
-        let page = &mut self.browse.pages.search;
-        match page.ears.take() {
-            Some(Ears::Listen) if self.no_voice => {
-                page.heard(Heard::Refused, now);
-                return true;
+        let shown = (*self.top() == Screen::Browse && self.visible).then_some(self.browse.menu.selected);
+        for (id, page) in self.browse.pages.listeners() {
+            if shown != Some(id) {
+                page.stop();
             }
-            Some(Ears::Listen) => {
-                self.journal.log(ms(now), "info", "voice: the TV is asked to listen");
-                self.voice = Some((self.listener)(page.spoken()));
+            match page.take_ears() {
+                Some(Ears::Listen) if self.no_voice => {
+                    page.heard(Heard::Refused, now);
+                    return true;
+                }
+                Some(Ears::Listen) => {
+                    self.journal.log(ms(now), "info", "voice: the TV is asked to listen");
+                    self.voice = Some((self.listener)(page.spoken()));
+                }
+                Some(Ears::Stop) => self.voice = None,
+                None => {}
             }
-            Some(Ears::Stop) => self.voice = None,
-            None => {}
         }
         let Some(voice) = &self.voice else { return false };
         for heard in voice.poll() {
-            match &heard {
-                Heard::Note(line) => {
-                    self.journal.log(ms(now), "info", line);
-                    continue;
-                }
-                Heard::Refused => self.no_voice = true,
-                Heard::Said(_) | Heard::Nothing(_) => {}
-                _ => {
-                    page.heard(heard, now);
-                    continue;
-                }
+            if let Heard::Note(line) = &heard {
+                self.journal.log(ms(now), "info", line);
+                continue;
+            }
+            // Only the page that asked takes it.
+            for (_, page) in self.browse.pages.listeners() {
+                page.heard(heard.clone(), now);
             }
             let refused = heard == Heard::Refused;
-            page.heard(heard, now);
-            self.voice = None;
-            return refused;
+            self.no_voice |= refused;
+            if refused || matches!(heard, Heard::Said(_) | Heard::Nothing(_)) {
+                self.voice = None;
+                return refused;
+            }
         }
         false
     }
@@ -1725,8 +1724,7 @@ impl App {
         // The TV's keyboard (proposal 16): opened by the microphone key
         // where the TV does not let the app listen by itself, closed once no
         // field takes its text.
-        let refused = self.listen(now);
-        if self.browse.pages.take_system_keyboard() | refused {
+        if self.listen(now) {
             self.text_input = Some(true);
             self.text_input_on = true;
             self.journal.log(ms(now), "info", "the TV's keyboard asked for");
@@ -2170,6 +2168,34 @@ mod tests {
         }
         assert_eq!(app.cursor, Some((102, 50)));
         assert_eq!(app.log.lines.back().unwrap().repeats, 3);
+    }
+
+    #[test]
+    fn a_new_folder_s_name_can_be_spoken() {
+        let mut app = with_data();
+        app.listener = Box::new(|_| Voice::pretend("на выходные", std::time::Duration::ZERO));
+        app.browse.select(MenuId::Bookmarks, 0.5);
+        app.update(0.6);
+        let dialog = |app: &App| match &app.browse.pages.bookmarks.dialog {
+            Some(crate::bookmarks_page::Dialog::Create { keyboard, name, .. }) => (keyboard.is_some(), name.clone()),
+            d => panic!("{d:?}"),
+        };
+        let naming = crate::keyboard::Keyboard::new(crate::i18n::Lang::Ru, "", 60);
+        app.browse.pages.bookmarks.dialog =
+            Some(crate::bookmarks_page::Dialog::Create { focus: 0, keyboard: Some(naming), name: String::new() });
+        press(&mut app, SC_WEBOS_GREEN, 1.0);
+        assert!(app.browse.pages.bookmarks.hearing.is_some());
+        let begun = std::time::Instant::now();
+        while app.browse.pages.bookmarks.hearing.is_some() && begun.elapsed().as_secs() < 5 {
+            app.update(1.1);
+        }
+        assert_eq!(dialog(&app), (true, "На выходные".to_owned()));
+        assert!(app.voice.is_none() && app.text_input.is_none() && app.browse.pages.search.query.is_empty());
+        // Where the TV does not let the app listen, its keyboard opens.
+        app.listener = Box::new(|_| Voice::refused());
+        press(&mut app, SC_WEBOS_GREEN, 2.0);
+        app.update(2.1);
+        assert_eq!(app.text_input, Some(true));
     }
 
     #[test]

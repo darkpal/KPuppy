@@ -110,6 +110,16 @@ impl Keyboard {
         Keyboard { layouts: Layout::cycle(lang), layout: 0, row: 0, col: 0, text: text.to_owned(), max }
     }
 
+    /// The language it types, for the words to be spoken.
+    pub fn spoken(&self, app: Lang) -> Lang {
+        match self.layouts[self.layout] {
+            Layout::Ru => Lang::Ru,
+            Layout::Uk => Lang::Uk,
+            Layout::En if app == Lang::De => Lang::De,
+            Layout::En => Lang::En,
+        }
+    }
+
     fn row_keys(&self, row: usize) -> Vec<char> {
         match row {
             0..=2 => self.layouts[self.layout].rows()[row].chars().collect(),

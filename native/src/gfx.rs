@@ -279,6 +279,11 @@ pub struct Gfx {
     zoom: Option<(f32, f32, f32)>,
     /// The line letters run along now (see [`Gfx::run`]).
     line: Option<Line>,
+    /// Everything the current frame has drawn, in one number, that of the
+    /// frame before, and how many frames in a row were the same.
+    mark: u64,
+    last_mark: u64,
+    same: u32,
 }
 
 /// An empty texture for letters, bound.
@@ -373,6 +378,9 @@ impl Gfx {
                 alpha: 1.0,
                 zoom: None,
                 line: None,
+                mark: 0,
+                last_mark: 1,
+                same: 0,
                 quads: 0,
                 painted: 0.0,
                 image_bytes: 0,
@@ -411,6 +419,7 @@ impl Gfx {
     /// Starts drawing a frame, clearing it unless [`Gfx::acquire`] did.
     pub fn begin(&mut self, width: i32, height: i32, clear: Color) {
         self.screen = (width.max(1) as f32, height.max(1) as f32);
+        self.mark = self.transparent as u64;
         self.draw_calls = 0;
         self.quads = 0;
         self.uploads = 0;
@@ -1110,6 +1119,13 @@ impl Gfx {
             return;
         }
         let quads = self.vertices.len() / 4;
+        self.mark = fingerprint(self.mark, as_bytes(&self.vertices));
+        let state = (self.bound.0.get(), self.shader as u32, self.clip, self.edge.map(f32::to_bits));
+        self.mark = fingerprint(self.mark, as_bytes(&[state.0, state.1]));
+        self.mark = fingerprint(self.mark, as_bytes(&state.3));
+        if let Some((x, y, w, h)) = state.2 {
+            self.mark = fingerprint(self.mark, as_bytes(&[x, y, w, h]));
+        }
         let started = std::time::Instant::now();
         unsafe {
             self.gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, as_bytes(&self.vertices), glow::STREAM_DRAW);
@@ -1122,6 +1138,13 @@ impl Gfx {
 
     pub fn end(&mut self) {
         self.flush();
+        self.same = if self.mark == self.last_mark { self.same.saturating_add(1) } else { 0 };
+        self.last_mark = self.mark;
+    }
+
+    /// How many frames in a row have shown the same picture.
+    pub fn same_frames(&self) -> u32 {
+        self.same
     }
 
     /// The current frame as bottom-up RGBA rows (control channel snapshots
@@ -1161,6 +1184,19 @@ impl Gfx {
             }
         }
     }
+}
+
+/// `bytes` folded into `mark`, eight at a time.
+fn fingerprint(mark: u64, bytes: &[u8]) -> u64 {
+    const K: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut h = mark ^ (bytes.len() as u64).wrapping_mul(K);
+    let words = bytes.chunks_exact(8);
+    let mut rest = [0u8; 8];
+    rest[..words.remainder().len()].copy_from_slice(words.remainder());
+    for w in words.map(|w| u64::from_le_bytes(w.try_into().unwrap())).chain([u64::from_le_bytes(rest)]) {
+        h = (h.rotate_left(23) ^ w).wrapping_mul(K);
+    }
+    h
 }
 
 fn as_bytes<T: Copy>(items: &[T]) -> &[u8] {
@@ -1210,6 +1246,21 @@ unsafe fn link_program(gl: &glow::Context, main: &str) -> Result<Program, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fingerprint_tells_one_picture_from_another() {
+        let of = |parts: &[&[u8]]| parts.iter().fold(0, |m, p| fingerprint(m, p));
+        let picture: Vec<u8> = (0..=255).collect();
+        assert_eq!(of(&[&picture]), of(&[&picture]));
+        for i in 0..picture.len() {
+            let mut other = picture.clone();
+            other[i] ^= 1;
+            assert_ne!(of(&[&picture]), of(&[&other]), "byte {i}");
+        }
+        assert_ne!(of(&[&picture[..9]]), of(&[&picture[..10]]));
+        assert_ne!(of(&[b"one", b"two"]), of(&[b"two", b"one"]));
+        assert_ne!(of(&[&[0; 8]]), of(&[&[0; 16]]));
+    }
 
     #[test]
     fn vertex_has_no_padding() {

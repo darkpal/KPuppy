@@ -21,6 +21,7 @@ use crate::motion::{FADE, Key as MotionKey, LAYER};
 use crate::pages::{PageOut, UNDER_TITLE, empty_note, heading, hint_line, inside, layer, outside, retry_note, spinner};
 use crate::text::REGULAR;
 use crate::theme;
+use crate::voice::{Ears, Heard, Hearing, Listener};
 
 /// Where the dialog was drawn last, for the pointer: its box, its keyboard,
 /// and what can be chosen, by the focus it takes.
@@ -64,8 +65,9 @@ pub struct BookmarksPage {
     busy: bool,
     /// The app's language: the new folder's name and the keyboard.
     pub lang: crate::i18n::Lang,
-    /// The microphone key was pressed: the app opens the TV's keyboard.
-    pub system_keyboard: bool,
+    /// The new folder's name is being spoken, and what the app is asked for.
+    pub hearing: Option<Hearing>,
+    ears: Option<Ears>,
     pub wanted: Vec<(Call, Ticket)>,
     top: Cell<f32>,
 }
@@ -237,13 +239,18 @@ impl BookmarksPage {
     }
 
     fn press_dialog(&mut self, d: Dialog, b: Button, _view: (f32, f32)) -> Option<Dialog> {
+        if self.hearing.is_some() {
+            // Whichever key: enough heard.
+            self.stop();
+            return Some(d);
+        }
         match d {
             Dialog::Create { focus, keyboard: Some(mut k), name } => match k.press(b) {
                 KeyOut::Done | KeyOut::Down => Some(Dialog::Create { focus: 2, keyboard: None, name: k.text }),
                 KeyOut::Up | KeyOut::Left => Some(Dialog::Create { focus, keyboard: Some(k), name }),
                 KeyOut::System => {
-                    self.system_keyboard = true;
-                    k.focus_done();
+                    self.hearing = Some(Hearing::default());
+                    self.ears = Some(Ears::Listen);
                     Some(Dialog::Create { focus, keyboard: Some(k), name })
                 }
                 _ => {
@@ -488,8 +495,21 @@ impl BookmarksPage {
                 let held = look::held(p, id, on).clamp(0.0, 1.0);
                 let fill = look::blend(theme::CHIP, theme::RAISED_HI, held);
                 p.round_rect(rect[0], rect[1], rect[2], rect[3], theme::BUTTON_RADIUS, alpha(fill, v));
-                let tw = p.text_box(REGULAR, 36.0, 84.0, rect[0] + 26.0, at, name, white, rect[2] - 60.0);
-                if keyboard.is_some() {
+                let ears = if self.hearing.is_some() { 1.0 } else { 0.0 };
+                let ears = p.motion.to(MotionKey("dialog", 2, 0), ears, LAYER).clamp(0.0, 1.0);
+                if ears > 0.01 {
+                    let (on, level) = self.hearing.as_ref().map_or((true, 0.0), |h| (h.on, h.level));
+                    let on = p.motion.to(MotionKey("dialog", 3, 0), if on { 1.0 } else { 0.35 }, FADE);
+                    let level = p.motion.to(MotionKey("dialog", 4, 0), level, FADE).clamp(0.0, 1.0);
+                    look::microphone(p, rect[0] + rect[2] - 50.0, at + 42.0, ears * v, on, level);
+                }
+                let (text, color) = match &self.hearing {
+                    Some(h) if h.words.is_empty() => (tr(lang, "voiceSpeak"), alpha(theme::TEXT_BODY, v)),
+                    Some(h) => (h.words.as_str(), white),
+                    None => (name.as_str(), white),
+                };
+                let tw = p.text_box(REGULAR, 36.0, 84.0, rect[0] + 26.0, at, text, color, rect[2] - 60.0 - 80.0 * ears);
+                if keyboard.is_some() && self.hearing.is_none() {
                     p.rect(rect[0] + 30.0 + tw, at + 20.0, 4.0, 44.0, alpha(theme::ACCENT, v));
                 }
                 if on {
@@ -545,6 +565,51 @@ impl BookmarksPage {
             self.open.is_some(),
             self.grid.tree()
         )
+    }
+}
+
+impl Listener for BookmarksPage {
+    fn take_ears(&mut self) -> Option<Ears> {
+        self.ears.take()
+    }
+
+    fn spoken(&self) -> crate::i18n::Lang {
+        match &self.dialog {
+            Some(Dialog::Create { keyboard: Some(k), .. }) => k.spoken(self.lang),
+            _ => self.lang,
+        }
+    }
+
+    fn stop(&mut self) {
+        if self.hearing.take().is_some() {
+            self.ears = Some(Ears::Stop);
+        }
+    }
+
+    fn heard(&mut self, what: Heard, _now: f64) {
+        let Some(h) = &mut self.hearing else { return };
+        match what {
+            Heard::Listening => h.on = true,
+            Heard::Level(level) => h.level = level,
+            Heard::Words(words) => h.words = words,
+            Heard::Said(words) => {
+                self.hearing = None;
+                // A name begins with a capital letter.
+                let mut rest = words.chars();
+                let first: String = rest.next().into_iter().flat_map(char::to_uppercase).collect();
+                self.typed(&(first + rest.as_str()));
+            }
+            Heard::Nothing(_) => self.hearing = None,
+            // The TV's keyboard ends with Enter, which comes here as OK: on
+            // «Done» it leaves for the dialog's button.
+            Heard::Refused => {
+                self.hearing = None;
+                if let Some(Dialog::Create { keyboard: Some(k), .. }) = &mut self.dialog {
+                    k.focus_done();
+                }
+            }
+            Heard::Note(_) => {}
+        }
     }
 }
 

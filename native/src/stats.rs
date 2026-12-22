@@ -76,6 +76,11 @@ impl FrameStats {
         measured
     }
 
+    /// The app lets the next frame wait: the time until it is not a frame's.
+    pub fn pause(&mut self) {
+        self.last = None;
+    }
+
     /// Whether the frame of the last [`FrameStats::tick`] was long.
     pub fn last_was_long(&self) -> bool {
         self.last_long
@@ -192,6 +197,22 @@ mod tests {
         assert!((avg - 16.67).abs() < 0.1 && max < 17.0, "{avg} {max}");
         assert_eq!(s.long_frames, 0);
         assert_eq!(s.frames, 240);
+    }
+
+    #[test]
+    fn a_rest_is_not_a_long_frame() {
+        let mut s = FrameStats::default();
+        let mut t = 0.0;
+        run(&mut s, &mut t, 240, 1.0 / 60.0);
+        s.pause();
+        t += 0.1;
+        s.tick(t);
+        assert!(!s.last_was_long());
+        run(&mut s, &mut t, 10, 1.0 / 60.0);
+        assert_eq!(s.long_frames, 0);
+        t += 0.1;
+        s.tick(t);
+        assert!(s.last_was_long(), "without a rest it is one");
     }
 
     #[test]

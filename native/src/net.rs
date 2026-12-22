@@ -95,10 +95,15 @@ pub struct Http {
 
 impl Http {
     pub fn new(user_agent: String) -> Http {
+        // As the web app's authFetch: 20 s for the whole answer.
+        Http::within(Duration::from_secs(20), user_agent)
+    }
+
+    /// `limit`: for a whole answer.
+    pub fn within(limit: Duration, user_agent: String) -> Http {
         let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(10))
-            // As the web app's authFetch: 20 s for the whole answer.
-            .timeout(Duration::from_secs(20))
+            .timeout_connect(limit.min(Duration::from_secs(10)))
+            .timeout(limit)
             .max_idle_connections_per_host(4)
             .build();
         let long = ureq::AgentBuilder::new()

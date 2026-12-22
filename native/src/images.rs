@@ -42,9 +42,8 @@ impl ImageKey {
 
 /// Decoding jobs waiting at most; the rest is asked for again next frame.
 const MAX_QUEUE: usize = 64;
-/// Frames before a poster that failed for lack of network is tried again
-/// (about ten seconds).
-const RETRY_FRAMES: u64 = 600;
+/// Seconds before a poster that failed for lack of network is tried again.
+const RETRY: f64 = 10.0;
 
 /// Pictures over this size go to the GPU in strips, one a frame, so that the
 /// frame they arrive in is not a long one.
@@ -227,8 +226,8 @@ enum Slot {
         ready_at: f64,
     },
     Failed,
-    /// No network: asked for again from this frame on.
-    Retry(u64),
+    /// No network: asked for again from this time on.
+    Retry(f64),
 }
 
 pub struct Images {
@@ -325,7 +324,7 @@ impl Images {
                 Some((*texture, (self.now - *ready_at).max(0.0) as f32))
             }
             Some(Slot::Failed) => None,
-            Some(Slot::Retry(from)) if self.frame < *from => None,
+            Some(Slot::Retry(from)) if self.now < *from => None,
             Some(Slot::Retry(_)) | None => {
                 self.slots.remove(&key);
                 self.want(key, priority, source);
@@ -379,6 +378,11 @@ impl Images {
         self.frame += 1;
     }
 
+    /// Nothing is being loaded, decoded or handed to the GPU.
+    pub fn idle(&self) -> bool {
+        self.pending.is_empty() && self.strips.is_none() && self.stats.queued == 0 && self.stats.busy == 0
+    }
+
     fn receive(&mut self) {
         let arrived: Vec<Decoded> = self.results.try_iter().collect();
         if arrived.is_empty() {
@@ -407,7 +411,7 @@ impl Images {
                 Err(e) => {
                     self.stats.failed += 1;
                     self.stats.last_error = Some(e.clone());
-                    let slot = if d.retry { Slot::Retry(self.frame + RETRY_FRAMES) } else { Slot::Failed };
+                    let slot = if d.retry { Slot::Retry(self.now + RETRY) } else { Slot::Failed };
                     self.slots.insert(d.key, slot);
                 }
             }

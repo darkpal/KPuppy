@@ -68,6 +68,8 @@ pub struct Painter<'a> {
     pub pointer: Option<(f32, f32)>,
     /// Whose photo is where.
     pub people: &'a crate::people::People,
+    /// See [`Painter::over_the_top`].
+    pub top_edge: Option<(f32, f32)>,
 }
 
 impl Painter<'_> {
@@ -180,12 +182,19 @@ impl Painter<'_> {
     /// units from the screen's, where a row runs out of sight.
     pub(crate) fn beside(&mut self, x: f32) {
         let x = x * self.s + self.gfx.shift_x;
-        self.gfx.dissolve(None, Some((x - 62.0 * self.s, x - 16.0 * self.s)));
+        self.gfx.dissolve(self.top_edge, Some((x - 62.0 * self.s, x - 16.0 * self.s)));
     }
 
     /// The end of [`Painter::under`] and [`Painter::beside`].
     pub(crate) fn whole(&mut self) {
-        self.gfx.dissolve(None, None);
+        self.gfx.dissolve(self.top_edge, None);
+    }
+
+    /// Between the two calls everything dissolves towards the top of the
+    /// screen, which a page without a header scrolls over.
+    pub(crate) fn over_the_top(&mut self, on: bool) {
+        self.top_edge = on.then_some((0.0, 64.0 * self.s));
+        self.whole();
     }
 
     pub(crate) fn poster_key(&self, item: &Item, style: &CardStyle) -> ImageKey {

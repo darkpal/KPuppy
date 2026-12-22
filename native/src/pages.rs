@@ -14,6 +14,7 @@ use crate::look;
 use crate::motion::{Key, LAYER};
 use crate::text::REGULAR;
 use crate::theme;
+use crate::voice::Listener;
 
 pub use crate::bookmarks_page::BookmarksPage;
 pub use crate::collections_page::CollectionsPage;
@@ -405,9 +406,9 @@ impl Pages {
         }
     }
 
-    /// The microphone key was pressed on a page's keyboard.
-    pub fn take_system_keyboard(&mut self) -> bool {
-        std::mem::take(&mut self.bookmarks.system_keyboard)
+    /// The pages that can be spoken to.
+    pub fn listeners(&mut self) -> [(MenuId, &mut dyn Listener); 2] {
+        [(MenuId::Search, &mut self.search), (MenuId::Bookmarks, &mut self.bookmarks)]
     }
 
     /// What was shown has changed on the server (after watching): lists

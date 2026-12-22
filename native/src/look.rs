@@ -713,6 +713,16 @@ pub fn starting(p: &mut Painter, body: [f32; 4]) {
     waiting(p, cx, cy, 24.0, alpha(TEXT, a));
 }
 
+/// The microphone in a red ring that grows with the voice: `a` how visible,
+/// `on` whether it hears yet, `level` how loud, all 0 to 1.
+pub fn microphone(p: &mut Painter, x: f32, y: f32, a: f32, on: f32, level: f32) {
+    let halo = 32.0 + 30.0 * level;
+    p.round_rect(x - halo, y - halo, 2.0 * halo, 2.0 * halo, halo, alpha(theme::ACCENT, 0.32 * a * on));
+    let r = 30.0 * (0.7 + 0.3 * a);
+    p.round_rect(x - r, y - r, 2.0 * r, 2.0 * r, r, alpha(theme::ACCENT, a * on));
+    p.icon(crate::icons::Icon::Mic, x - 20.0, y - 20.0, 40.0, alpha(TEXT, a));
+}
+
 // ---------- The remote's colour keys ----------
 
 pub const KEY_W: f32 = 40.0;

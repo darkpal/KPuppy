@@ -84,6 +84,12 @@ use std::time::{Duration, Instant};
 use app::{App, ReportView, Screen};
 use sdl::{Sdl, gl_attr};
 
+/// So many frames without a change before the drawing rests, and how long
+/// until the next look: in the player, whose subtitles keep time, and
+/// elsewhere.
+const STILL: u32 = 20;
+const REST: (Duration, Duration) = (Duration::from_millis(40), Duration::from_millis(100));
+
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Downloaded posters kept on disk at most.
 const POSTER_CACHE_BYTES: u64 = 150 << 20;
@@ -592,7 +598,8 @@ fn main() {
     }
     // The photos of people are not KinoPub's: their services are told who asks.
     #[cfg_attr(not(feature = "test-channel"), allow(unused_mut))]
-    let mut portraits: Arc<dyn net::Transport> = Arc::new(net::Http::new(people::USER_AGENT.to_owned()));
+    let mut portraits: Arc<dyn net::Transport> =
+        Arc::new(net::Http::within(people::PATIENCE, people::USER_AGENT.to_owned()));
     #[cfg(feature = "test-channel")]
     if fake.is_some() {
         portraits = Arc::new(fake::Portraits);
@@ -1039,6 +1046,7 @@ fn main() {
                 live: true,
                 pointer: app.pointer(now),
                 people: &app.people,
+                top_edge: None,
             };
             painter.motion.begin(now);
             #[cfg(feature = "test-channel")]
@@ -1189,6 +1197,21 @@ fn main() {
         let target = Duration::from_secs_f64(1.0 / refresh_hz as f64);
         if frame < target * 3 / 4 {
             std::thread::sleep(target - frame);
+        }
+        // The picture stands still: frames as before would only warm the TV
+        // and take its memory from a film. A look now and then will do until
+        // something changes; a key ends the rest at once.
+        #[cfg(feature = "test-channel")]
+        let resting = film.is_none();
+        #[cfg(not(feature = "test-channel"))]
+        let resting = true;
+        if resting && warmed && gfx.same_frames() >= STILL && app.stats.presented_hz().is_some() && images.idle() {
+            let rest = if app.player.is_some() { REST.0 } else { REST.1 };
+            let until = Instant::now() + rest;
+            while Instant::now() < until && !sdl.has_event() {
+                std::thread::sleep(Duration::from_millis(8));
+            }
+            app.stats.pause();
         }
         last_frame_end = Instant::now();
         if view.frames == test_crash_frame {

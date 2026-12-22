@@ -20,6 +20,33 @@ const SERVICE: &str = "luna://com.webos.service.voiceconductor";
 const START: Duration = Duration::from_secs(6);
 const LISTEN: Duration = Duration::from_secs(20);
 
+/// The words are being spoken: what the TV hears of them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hearing {
+    /// The microphone is on.
+    pub on: bool,
+    pub level: f32,
+    pub words: String,
+}
+
+/// What a page asks the app of the TV's ears.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ears {
+    Listen,
+    Stop,
+}
+
+/// A page with a field that takes spoken words.
+pub trait Listener {
+    fn take_ears(&mut self) -> Option<Ears>;
+    /// The language of the words: the one its keyboard types.
+    fn spoken(&self) -> Lang;
+    /// The page is left, or another app comes in front.
+    fn stop(&mut self);
+    /// What the TV has heard.
+    fn heard(&mut self, what: Heard, now: f64);
+}
+
 /// What comes of listening.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Heard {

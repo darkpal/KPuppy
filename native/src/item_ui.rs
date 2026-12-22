@@ -630,6 +630,7 @@ fn draw_details(p: &mut Painter, page: &ItemPage, more: f32, live: bool, view: (
     let scroll = p.motion.to(Key("card", page.serial, 3), (below - view.1).max(0.0), SCROLL);
     let base_shift = p.gfx.shift_y;
     p.gfx.shift_y = base_shift - p.px(scroll);
+    p.over_the_top(true);
 
     p.gfx.alpha = base * text_a;
     for (i, line) in lines.iter().enumerate() {
@@ -647,6 +648,7 @@ fn draw_details(p: &mut Painter, page: &ItemPage, more: f32, live: bool, view: (
     draw_people(p, page, people_y, live, view);
     draw_similar(p, page, similar_y, more, live, view);
     draw_genres(p, page, genres_y, live);
+    p.over_the_top(false);
     p.gfx.shift_y = base_shift;
 }
 
