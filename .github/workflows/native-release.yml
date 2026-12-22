@@ -68,6 +68,14 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # Told before there is anything to release; `build` looks at them closer.
+      - name: Are the keys there
+        if: always()
+        env:
+          TMDB: ${{ secrets.TMDB_KEY != '' }}
+          SENTRY: ${{ secrets.SENTRY_DSN != '' }}
+        run: echo "TMDB_KEY is there - $TMDB, SENTRY_DSN is there - $SENTRY"
+
   build:
     needs: check
     if: needs.check.outputs.version != '' && needs.check.outputs.exists == 'false'
