@@ -83,6 +83,10 @@ pub struct Item {
     pub minutes: u16,
     /// "Ужасы, Детектив".
     pub genres: String,
+    /// Which of these the list did not say, a bit for each: they came from
+    /// the title's details, and newer details replace them.
+    #[serde(skip)]
+    pub filled: u16,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -127,6 +131,7 @@ impl Item {
                 d => d.max(0.0) as u16,
             },
             genres: names(&v["genres"]),
+            filled: 0,
         }
     }
 
@@ -136,34 +141,61 @@ impl Item {
         self.quality == 0 || self.year == 0 || (self.imdb <= 0.0 && self.kinopoisk <= 0.0 && self.percent == 0)
     }
 
-    /// Fills what this card lacks from the title's details.
+    /// Fills what the list did not say about this title from its details,
+    /// and replaces what older details said.
     pub fn fill_meta(&mut self, meta: &Meta) {
-        if self.imdb <= 0.0 {
-            self.imdb = meta.imdb;
+        let mut bit = 1;
+        let mut filled = self.filled;
+        let mut takes = |lacks: bool, told: bool| {
+            let takes = told && (lacks || filled & bit != 0);
+            if takes {
+                filled |= bit;
+            }
+            bit <<= 1;
+            takes
+        };
+        for (mine, theirs) in [(&mut self.imdb, meta.imdb), (&mut self.kinopoisk, meta.kinopoisk)] {
+            if takes(*mine <= 0.0, theirs > 0.0) {
+                *mine = theirs;
+            }
         }
-        if self.kinopoisk <= 0.0 {
-            self.kinopoisk = meta.kinopoisk;
-        }
-        if self.percent == 0 {
+        if takes(self.percent == 0, meta.percent > 0) {
             self.percent = meta.percent;
         }
-        if self.quality == 0 {
-            self.quality = meta.quality;
-        }
-        if self.year == 0 {
-            self.year = meta.year;
-        }
-        self.watched = meta.watched;
-        self.position = meta.position;
-        if self.minutes == 0 {
-            self.minutes = meta.minutes;
+        for (mine, theirs) in
+            [(&mut self.quality, meta.quality), (&mut self.year, meta.year), (&mut self.minutes, meta.minutes)]
+        {
+            if takes(*mine == 0, theirs > 0) {
+                *mine = theirs;
+            }
         }
         for (mine, theirs) in
             [(&mut self.wide, &meta.wide), (&mut self.plot, &meta.plot), (&mut self.genres, &meta.genres)]
         {
-            if mine.is_empty() {
+            if takes(mine.is_empty(), !theirs.is_empty()) {
                 mine.clone_from(theirs);
             }
+        }
+        self.filled = filled;
+        self.watched = meta.watched;
+        self.position = meta.position;
+    }
+
+    /// What this card tells, for another answer about the title that says
+    /// less.
+    pub fn meta(&self) -> Meta {
+        Meta {
+            imdb: self.imdb,
+            kinopoisk: self.kinopoisk,
+            percent: self.percent,
+            quality: self.quality,
+            year: self.year,
+            watched: self.watched,
+            position: self.position,
+            wide: self.wide.clone(),
+            plot: self.plot.clone(),
+            minutes: self.minutes,
+            genres: self.genres.clone(),
         }
     }
 
@@ -677,6 +709,11 @@ mod tests {
         let mut item = items[0].clone();
         item.fill_meta(&meta);
         assert_eq!((item.year, item.quality, item.percent), (2021, 1080, 80));
+        // Newer details replace what older ones said, not what the list did.
+        let mut listed = Item { year: 2020, ..items[0].clone() };
+        listed.fill_meta(&Meta { imdb: 6.5, plot: "A".into(), ..meta.clone() });
+        listed.fill_meta(&Meta { imdb: 6.7, percent: 0, ..meta.clone() });
+        assert_eq!((listed.year, listed.imdb, listed.percent, listed.plot.as_str()), (2020, 6.7, 80, "A"));
     }
 
     #[test]

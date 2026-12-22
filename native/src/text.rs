@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::atlas::ShelfPacker;
-use crate::gfx::{ATLAS_H, ATLAS_W, Color, Gfx, WHITE_BLOCK};
+use crate::gfx::{ATLAS_H, ATLAS_W, Color, Gfx, LATE_H, LATE_W, WHITE_BLOCK};
 use crate::icons::{self, Icon};
 
 pub const REGULAR: usize = 0;
@@ -144,6 +144,9 @@ pub struct Text {
     fonts: Vec<fontdue::Font>,
     glyphs: FxMap<GlyphKey, Glyph>,
     packer: ShelfPacker,
+    /// The small atlas, where letters go once the first ones are made.
+    late: ShelfPacker,
+    started: bool,
     layouts: LayoutCache,
     widths: WidthCache,
     wraps: WrapCache,
@@ -173,6 +176,8 @@ impl Text {
             fonts,
             glyphs: FxMap::default(),
             packer: Self::empty_atlas(),
+            late: ShelfPacker::new(LATE_W, LATE_H, 1),
+            started: false,
             layouts: HashMap::new(),
             widths: HashMap::new(),
             wraps: HashMap::new(),
@@ -193,6 +198,14 @@ impl Text {
         let white = packer.alloc(WHITE_BLOCK, WHITE_BLOCK);
         debug_assert_eq!(white, Some((0, 0)));
         packer
+    }
+
+    /// Room for a letter or an icon.
+    fn place(&mut self, w: i32, h: i32) -> Option<(i32, i32)> {
+        let late = if self.started { self.late.alloc(w, h) } else { None };
+        let place = late.map(|(x, y)| (x, ATLAS_H + y)).or_else(|| self.packer.alloc(w, h));
+        self.atlas_full |= place.is_none();
+        place
     }
 
     pub fn atlas_used_rows(&self) -> i32 {
@@ -226,7 +239,8 @@ impl Text {
                 break;
             }
         }
-        warmup.next >= warmup.queue.len()
+        self.started = warmup.next >= warmup.queue.len();
+        self.started
     }
 
     /// Ascent (above the baseline) and line height for a style.
@@ -266,10 +280,9 @@ impl Text {
             return *texel;
         }
         let rgba = icons::rasterize(icon, px as usize);
-        let place = self.packer.alloc(px as i32, px as i32);
-        match place {
-            Some((tx, ty)) => gfx.upload_atlas(tx, ty, px as i32, px as i32, &rgba),
-            None => self.atlas_full = true,
+        let place = self.place(px as i32, px as i32);
+        if let Some((tx, ty)) = place {
+            gfx.upload_atlas(tx, ty, px as i32, px as i32, &rgba);
         }
         self.rasterized += 1;
         self.icons.insert((icon, px), place);
@@ -337,19 +350,13 @@ impl Text {
         let (m, coverage) = font.rasterize_indexed(key.index, px);
         self.rasterized += 1;
         let (w, h) = (m.width as i32, m.height as i32);
-        let mut texel = None;
-        if w > 0 && h > 0 {
-            match self.packer.alloc(w, h) {
-                Some((x, y)) => {
-                    let mut rgba = Vec::with_capacity(coverage.len() * 4);
-                    for c in coverage {
-                        rgba.extend_from_slice(&[255, 255, 255, c]);
-                    }
-                    gfx.upload_atlas(x, y, w, h, &rgba);
-                    texel = Some((x, y));
-                }
-                None => self.atlas_full = true,
+        let texel = if w > 0 && h > 0 { self.place(w, h) } else { None };
+        if let Some((x, y)) = texel {
+            let mut rgba = Vec::with_capacity(coverage.len() * 4);
+            for c in coverage {
+                rgba.extend_from_slice(&[255, 255, 255, c]);
             }
+            gfx.upload_atlas(x, y, w, h, &rgba);
         }
         let glyph = Glyph { texel, width: w, height: h, xmin: m.xmin, ymin: m.ymin, advance: m.advance_width };
         // Cache misses caused by a full atlas are retried next time.
@@ -401,6 +408,7 @@ impl Text {
             // Letters of sizes long gone took the room: only what the
             // screens draw now is made again.
             self.packer = Self::empty_atlas();
+            self.late = ShelfPacker::new(LATE_W, LATE_H, 1);
             self.glyphs.clear();
             self.icons.clear();
             self.layouts.clear();
@@ -628,7 +636,8 @@ pub struct Warmup {
 const LETTERS: &str = "абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ\
                        abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,:;!?-–—«»()'\"…/&";
 /// With the digits of one width (see [`even_digits`]).
-const DIGITS: &str = "0123456789.,%+— \u{e000}\u{e001}\u{e002}\u{e003}\u{e004}\u{e005}\u{e006}\u{e007}\u{e008}\u{e009}";
+const DIGITS: &str =
+    "0123456789.,:%+-−— \u{e000}\u{e001}\u{e002}\u{e003}\u{e004}\u{e005}\u{e006}\u{e007}\u{e008}\u{e009}";
 
 #[derive(Clone, Copy)]
 enum Warm {
@@ -658,6 +667,25 @@ impl Warmup {
                 queue.push(Warm::Icon(icon, (side * scale).round().max(1.0) as u32));
             }
         }
+        let others = [
+            (Icon::Play, 36.0),
+            (Icon::Trailer, 36.0),
+            (Icon::Bookmark, 36.0),
+            (Icon::Plus, 36.0),
+            (Icon::Check, 36.0),
+            (Icon::ChevronDown, 36.0),
+            (Icon::Play, 44.0),
+            (Icon::Pause, 44.0),
+            (Icon::ChevronDown, 28.0),
+            (Icon::ChevronRight, 28.0),
+            (Icon::Sort, 28.0),
+            (Icon::ImdbWord, 46.0),
+            (Icon::Kinopoisk, 28.0),
+            (Icon::Check, 34.0),
+        ];
+        for (icon, side) in others {
+            queue.push(Warm::Icon(icon, (side * scale).round().max(1.0) as u32));
+        }
         let mut add = |s: Style, chars: &str| queue.extend(chars.chars().map(|c| Warm::Glyph(s, c)));
         add(style(NARROW, 24.0), &letters); // titles under posters of a row
         add(style(NARROW, 22.0), &letters); // year and quality, new episodes
@@ -679,6 +707,8 @@ impl Warmup {
         add(style(MEDIUM, 34.0), &letters); // the menu
         add(style(REGULAR, 48.0), &letters); // titles of pages
         add(style(MEDIUM, 28.0), &letters); // the player's buttons, history
+        add(style(MEDIUM, 28.0), DIGITS);
+        add(style(MEDIUM, 32.0), DIGITS);
         add(style(REGULAR, 44.0), &letters); // the player's title
         add(style(REGULAR, 26.0), DIGITS);
         add(style(REGULAR, 30.0), DIGITS); // the player's time

@@ -9,6 +9,12 @@ use glow::HasContext;
 /// The glyph and icon atlas, pixels.
 pub const ATLAS_W: i32 = 2048;
 pub const ATLAS_H: i32 = 1024;
+/// A small atlas for letters made after the start, "below" the first one:
+/// its rows count from [`ATLAS_H`]. A texture that is changed while the GPU
+/// still draws from it is copied by the driver, which for the large one
+/// takes the TV 11 ms.
+pub const LATE_W: i32 = 512;
+pub const LATE_H: i32 = 512;
 /// Top-left atlas block kept opaque white; solid rectangles sample it.
 pub const WHITE_BLOCK: i32 = 4;
 const MAX_QUADS: usize = 8192;
@@ -228,6 +234,7 @@ pub struct Gfx {
     vbo: glow::Buffer,
     ibo: glow::Buffer,
     atlas: glow::Texture,
+    late: glow::Texture,
     edge: [f32; 4],
     whole: (f32, f32),
     vertices: Vec<Vertex>,
@@ -272,6 +279,36 @@ pub struct Gfx {
     line: Option<Line>,
 }
 
+/// An empty texture for letters, bound.
+///
+/// # Safety
+/// The context of `gl` must be current.
+unsafe fn empty_atlas(gl: &glow::Context, w: i32, h: i32) -> Result<glow::Texture, String> {
+    unsafe {
+        let atlas = gl.create_texture()?;
+        gl.bind_texture(glow::TEXTURE_2D, Some(atlas));
+        // Glyphs are drawn at whole pixels with 1:1 texels, so nearest
+        // sampling keeps them crisp.
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+        let clear = vec![0u8; (w * h * 4) as usize];
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::RGBA as i32,
+            w,
+            h,
+            0,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelUnpackData::Slice(Some(&clear)),
+        );
+        Ok(atlas)
+    }
+}
+
 impl Gfx {
     pub fn new(gl: glow::Context) -> Result<Gfx, String> {
         unsafe {
@@ -292,28 +329,10 @@ impl Gfx {
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ibo));
             gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, as_bytes(&indices), glow::STATIC_DRAW);
 
-            let atlas = gl.create_texture()?;
             gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(atlas));
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
-            // Glyphs are drawn at whole pixels with 1:1 texels, so nearest
-            // sampling keeps them crisp.
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
-            let clear = vec![0u8; (ATLAS_W * ATLAS_H * 4) as usize];
-            gl.tex_image_2d(
-                glow::TEXTURE_2D,
-                0,
-                glow::RGBA as i32,
-                ATLAS_W,
-                ATLAS_H,
-                0,
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(Some(&clear)),
-            );
+            let late = empty_atlas(&gl, LATE_W, LATE_H)?;
+            let atlas = empty_atlas(&gl, ATLAS_W, ATLAS_H)?;
             let white = vec![255u8; (WHITE_BLOCK * WHITE_BLOCK * 4) as usize];
             gl.tex_sub_image_2d(
                 glow::TEXTURE_2D,
@@ -335,6 +354,7 @@ impl Gfx {
                 vbo,
                 ibo,
                 atlas,
+                late,
                 edge: NO_EDGE,
                 whole: (f32::MIN, f32::MIN),
                 vertices: Vec::with_capacity(MAX_QUADS * 4),
@@ -925,9 +945,11 @@ impl Gfx {
 
     /// Quad with atlas texels `uv` = [u0, v0, u1, v1] in atlas pixels.
     pub fn atlas_quad(&mut self, x: f32, y: f32, w: f32, h: f32, texels: [i32; 4], color: Color) {
-        self.bind(self.atlas);
-        let (w0, h0) = (ATLAS_W as f32, ATLAS_H as f32);
-        let uv = [texels[0] as f32 / w0, texels[1] as f32 / h0, texels[2] as f32 / w0, texels[3] as f32 / h0];
+        let (texture, top, w0, h0) = self.atlas_of(texels[1]);
+        self.bind(texture);
+        let (w0, h0) = (w0 as f32, h0 as f32);
+        let v = |row: i32| (row - top) as f32 / h0;
+        let uv = [texels[0] as f32 / w0, v(texels[1]), texels[2] as f32 / w0, v(texels[3])];
         let Some(line) = self.line else {
             return self.quad(x, y, w, h, uv, [color; 4], Look::Plain);
         };
@@ -1051,24 +1073,26 @@ impl Gfx {
         self.painted / (self.screen.0 * self.screen.1)
     }
 
+    /// The atlas a row belongs to: its texture, first row and size.
+    fn atlas_of(&self, row: i32) -> (glow::Texture, i32, i32, i32) {
+        if row < ATLAS_H { (self.atlas, 0, ATLAS_W, ATLAS_H) } else { (self.late, ATLAS_H, LATE_W, LATE_H) }
+    }
+
     /// Copies RGBA pixels into the atlas. Quads queued before this call never
     /// reference a freshly allocated region, so no flush is needed.
     pub fn upload_atlas(&mut self, x: i32, y: i32, w: i32, h: i32, rgba: &[u8]) {
         if w <= 0 || h <= 0 {
             return;
         }
-        if self.bound != self.atlas {
-            self.flush();
-            self.bound = self.atlas;
-        }
+        let (texture, top, ..) = self.atlas_of(y);
+        self.bind(texture);
         unsafe {
-            self.gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
             self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             self.gl.tex_sub_image_2d(
                 glow::TEXTURE_2D,
                 0,
                 x,
-                y,
+                y - top,
                 w,
                 h,
                 glow::RGBA,
@@ -1118,12 +1142,13 @@ impl Gfx {
 
     /// Bytes of GPU memory in textures: the atlas and image textures.
     pub fn texture_bytes(&self) -> usize {
-        (ATLAS_W * ATLAS_H * 4) as usize + self.image_bytes
+        ((ATLAS_W * ATLAS_H + LATE_W * LATE_H) * 4) as usize + self.image_bytes
     }
 
     pub fn destroy(&self) {
         unsafe {
             self.gl.delete_texture(self.atlas);
+            self.gl.delete_texture(self.late);
             self.gl.delete_buffer(self.vbo);
             self.gl.delete_buffer(self.ibo);
             for p in &self.programs {

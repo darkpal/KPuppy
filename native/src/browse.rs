@@ -767,7 +767,8 @@ impl Browse {
             }
         }
         self.pages.search.tick(now);
-        let offline = self.feed.rows.iter().any(|r| r.failed.is_some())
+        let offline = self.feed.details_missed()
+            || self.feed.rows.iter().any(|r| r.failed.is_some())
             || self.feed.grids.iter().any(|g| g.failed.is_some())
             || self.profile.failed;
         if !offline {

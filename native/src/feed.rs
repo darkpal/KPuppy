@@ -12,12 +12,15 @@
 //! fresh answers arrive (proposal 4).
 
 use crate::api::{Answer, Call, Data, Failure, Ticket};
-use crate::kinopub::{Country, Genre, Item, Query, month_ago_unix};
+use crate::kinopub::{Country, Genre, Item, Meta, Query, month_ago_unix};
+use std::collections::{HashMap, HashSet};
 
 pub const HOME_PER_PAGE: u32 = 20;
 pub const GRID_PER_PAGE: u32 = 48;
 /// Empty cards of a row whose first page has not come.
 pub const SKELETON_CARDS: usize = 8;
+/// How many times a title's details are asked for when they do not come.
+const DETAILS_TRIES: u8 = 4;
 /// Format of the saved home screen; another number is ignored.
 const SAVED_VERSION: u32 = 1;
 
@@ -317,8 +320,14 @@ pub struct Feed {
     genres_requested: bool,
     /// Requests to send, collected until the caller takes them.
     pub wanted: Vec<(Call, Ticket)>,
-    /// Cards of "Continue watching" waiting for their ratings.
-    meta_requested: Vec<u64>,
+    /// Titles whose details were asked for, for their cards.
+    asked: HashSet<u64>,
+    /// What the details said, and the last run's cards: a row that comes
+    /// again, or later, has it from the start.
+    told: HashMap<u64, Meta>,
+    /// Details that did not come: how many times, and whether they still
+    /// have to be asked for again.
+    missed: HashMap<u64, (u8, bool)>,
     /// The home rows changed since they were last saved.
     pub home_changed: bool,
 }
@@ -332,7 +341,9 @@ impl Feed {
             countries: None,
             genres_requested: false,
             wanted: Vec::new(),
-            meta_requested: Vec::new(),
+            asked: HashSet::new(),
+            told: HashMap::new(),
+            missed: HashMap::new(),
             home_changed: false,
         }
     }
@@ -366,6 +377,9 @@ impl Feed {
             };
             let Ok(items) = serde_json::from_value::<Vec<Item>>(saved["items"].clone()) else { continue };
             if !items.is_empty() && row.items.is_empty() {
+                for item in &items {
+                    self.told.entry(item.id).or_insert_with(|| item.meta());
+                }
                 row.items = items;
                 row.loading = false;
                 row.stale = true;
@@ -378,11 +392,32 @@ impl Feed {
     /// The home screen's focus rests on a title whose texts and wide frame
     /// are not known: they come from its details.
     pub fn want_story(&mut self, id: u64) {
-        let lacks = self.rows.iter().flat_map(|r| &r.items).any(|i| i.id == id && i.lacks_story());
-        if lacks && !self.meta_requested.contains(&id) {
-            self.meta_requested.push(id);
+        if self.rows.iter().flat_map(|r| &r.items).any(|i| i.id == id && i.lacks_story()) {
+            self.want_details(id);
+        }
+    }
+
+    /// A title's details for its cards, once.
+    fn want_details(&mut self, id: u64) {
+        if self.asked.insert(id) {
             self.wanted.push((Call::Meta(id), Ticket::Meta { id }));
         }
+    }
+
+    /// The titles of «Continue watching»: the list has neither ratings nor
+    /// quality (enrichMovieItemsMeta), and a film's details also give its
+    /// progress bar (proposal 6), so each of them is asked.
+    fn want_watching_details(&mut self) {
+        let rows = self.rows.iter().filter(|r| r.source == Source::Watching && !r.stale);
+        let ids: Vec<u64> = rows.flat_map(|r| &r.items).map(|i| i.id).collect();
+        for id in ids {
+            self.want_details(id);
+        }
+    }
+
+    /// Some cards' details did not come and are worth asking for again.
+    pub fn details_missed(&self) -> bool {
+        self.missed.values().any(|&(times, wait)| wait && times < DETAILS_TRIES)
     }
 
     /// The home screen is open: rows load three at a time, as the web app's
@@ -454,6 +489,11 @@ impl Feed {
                             item.fill_meta(&meta);
                         }
                     }
+                    self.told.insert(*id, meta);
+                    self.missed.remove(id);
+                } else {
+                    let missed = self.missed.entry(*id).or_default();
+                    *missed = (missed.0 + 1, true);
                 }
                 true
             }
@@ -485,34 +525,33 @@ impl Feed {
         if answer.is_ok() && first {
             self.home_changed = true;
         }
+        // What is already known about a title is on its card at once.
+        let told = &self.told;
+        let known = |item: &Item| {
+            let mut item = item.clone();
+            if let Some(meta) = told.get(&item.id) {
+                item.fill_meta(meta);
+            }
+            item
+        };
         match answer.as_deref() {
             Ok(Data::Items(items)) => {
-                row.items = items.clone();
+                row.items = items.iter().map(known).collect();
                 row.loading = false;
                 row.stale = false;
                 row.has_more = false;
-                // Missing ratings and quality come from each title,
-                // behind the rows (enrichMovieItemsMeta); in «Continue
-                // watching» a film's details also give its progress bar
-                // (proposal 6), so every film there is asked.
-                let watching = row.source == Source::Watching;
-                for item in row.items.iter().filter(|i| i.lacks_meta() || watching) {
-                    if !self.meta_requested.contains(&item.id) {
-                        self.meta_requested.push(item.id);
-                        self.wanted.push((Call::Meta(item.id), Ticket::Meta { id: item.id }));
-                    }
-                }
+                self.want_watching_details();
             }
             Ok(Data::Page(p)) => {
                 if first {
-                    row.items = p.items.clone();
+                    row.items = p.items.iter().map(known).collect();
                     row.loading = false;
                     row.stale = false;
                     row.page = 0;
                 } else if page == row.page + 1 {
                     // Appended without repeats (loadMoreForRow).
-                    let seen: std::collections::HashSet<u64> = row.items.iter().map(|i| i.id).collect();
-                    row.items.extend(p.items.iter().filter(|i| !seen.contains(&i.id)).cloned());
+                    let seen: HashSet<u64> = row.items.iter().map(|i| i.id).collect();
+                    row.items.extend(p.items.iter().filter(|i| !seen.contains(&i.id)).map(known));
                     row.page = page;
                     row.loading_more = false;
                 } else {
@@ -575,7 +614,8 @@ impl Feed {
             row.requested = false;
             row.failed = None;
         }
-        self.meta_requested.clear();
+        self.asked.clear();
+        self.missed.clear();
     }
 
     /// Nothing to show on the home screen because rows failed (no network):
@@ -604,6 +644,12 @@ impl Feed {
                     row.loading = row.items.is_empty();
                     row.requested = false;
                 }
+                for (id, (times, wait)) in &mut self.missed {
+                    if *times < DETAILS_TRIES && std::mem::take(wait) {
+                        self.asked.remove(id);
+                    }
+                }
+                self.want_watching_details();
             }
         }
     }
@@ -702,6 +748,71 @@ mod tests {
         assert_eq!(feed.rows[0].items[0].quality, 2160);
         assert_eq!(feed.rows[0].items[0].year, 2020, "kept");
         assert_eq!(feed.rows[0].items[0].watched, 0.25, "a film's progress bar");
+    }
+
+    fn told(id: u64) -> Answer {
+        let mut details = crate::details::Details { plot: "Plot".into(), ..Default::default() };
+        details.item = Item { imdb: 8.0, quality: 2160, year: 2019, ..item(id) };
+        Ok(Arc::new(Data::Details(Box::new(details))))
+    }
+
+    /// The first card of the last run's home has the focus, so its details
+    /// are asked for and may come before the fresh list does: the list,
+    /// which says little, must not leave the card empty.
+    #[test]
+    fn a_fresh_list_keeps_what_the_cards_already_tell() {
+        let bare = |id| Item { id, title: format!("T{id}"), ..Item::default() };
+        let mut last = Feed::new(1_766_300_000, true);
+        last.answer(&Ticket::Row { row: 0, page: 0 }, &Ok(Arc::new(Data::Items(vec![bare(5), item(6)]))));
+        let saved = last.save_home();
+
+        let mut feed = Feed::new(1_766_400_000, true);
+        feed.load_home(&saved);
+        feed.want_home();
+        feed.want_story(5);
+        feed.want_story(5);
+        let asked = |feed: &Feed, id| feed.wanted.iter().filter(|(_, t)| *t == Ticket::Meta { id }).count();
+        assert_eq!(asked(&feed, 5), 1);
+        feed.answer(&Ticket::Meta { id: 5 }, &told(5));
+        let list = Ok(Arc::new(Data::Items(vec![bare(5), bare(6), bare(7)])));
+        feed.answer(&Ticket::Row { row: 0, page: 0 }, &list);
+        let cards = &feed.rows[0].items;
+        assert_eq!((cards[0].year, cards[0].quality, cards[0].plot.as_str()), (2019, 2160, "Plot"));
+        assert_eq!(cards[1].year, 2020, "from the last run, until its details come");
+        assert_eq!(cards[2].year, 0);
+        assert_eq!([5, 6, 7].map(|id| asked(&feed, id)), [1, 1, 1]);
+        // An answer on its way when the list comes fills the new card.
+        feed.answer(&Ticket::Meta { id: 6 }, &told(6));
+        assert_eq!((feed.rows[0].items[1].year, feed.rows[0].items[1].imdb), (2019, 8.0));
+
+        // Asked again after watching: nothing goes blank meanwhile.
+        feed.refresh_watching();
+        feed.wanted.clear();
+        feed.answer(&Ticket::Row { row: 0, page: 0 }, &list);
+        assert_eq!(feed.rows[0].items[0].plot, "Plot");
+        assert_eq!([5, 6, 7].map(|id| asked(&feed, id)), [1, 1, 1]);
+    }
+
+    #[test]
+    fn details_that_did_not_come_are_asked_for_again() {
+        let mut feed = Feed::new(1_766_300_000, true);
+        let bare = Item { id: 5, title: "T5".into(), ..Item::default() };
+        feed.answer(&Ticket::Row { row: 0, page: 0 }, &Ok(Arc::new(Data::Items(vec![bare]))));
+        for time in 1..=DETAILS_TRIES {
+            assert_eq!(feed.wanted.len(), 1, "time {time}");
+            feed.wanted.clear();
+            assert!(!feed.details_missed());
+            feed.answer(&Ticket::Meta { id: 5 }, &Err(Failure::Offline("timeout".into())));
+            feed.want_story(5);
+            assert!(feed.wanted.is_empty(), "not at once");
+            assert_eq!(feed.details_missed(), time < DETAILS_TRIES);
+            feed.retry(None);
+        }
+        assert!(feed.wanted.is_empty(), "not for ever");
+        feed.refresh_watching();
+        feed.want_story(5);
+        feed.answer(&Ticket::Meta { id: 5 }, &told(5));
+        assert_eq!(feed.rows[0].items[0].year, 2019);
     }
 
     #[test]
