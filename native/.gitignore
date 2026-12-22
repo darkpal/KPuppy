@@ -5,3 +5,6 @@ __pycache__/
 scenario-out/
 # SSH key for the owner's TV (native/SPEC.md, section 9); never committed
 .tv-access/
+
+# The owner's key for TMDB (src/people.rs): never in the repository.
+tmdb.txt
