@@ -263,10 +263,12 @@ only a server that refuses the refresh ends it.
   | A report | only by hand: «Send a report» in the settings or on the diagnostics screen | the whole report as a file, under a number of six characters that the TV shows |
 
   With each go the versions of the app and of webOS, the firmware, the
-  TV's model and chip and the interface language. There is no account, no
+  TV's model and the interface language. There is no account, no
   title, no search, no address and nothing that tells one TV from another of
   its model: the lines are cleaned when they are written and once more
-  before they go. Crashes and errors stop with «Report crashes» in the
+  before they go. Sentry would note the country and the town of the address
+  an event comes from; each event says that it comes from nowhere, and then
+  it does not. Crashes and errors stop with «Report crashes» in the
   settings; a report goes only when somebody sends it. Without a network
   a crash waits in `unsent-event`. A build without a DSN sends nothing, has
   no switch, and shows the report page by page to be photographed.

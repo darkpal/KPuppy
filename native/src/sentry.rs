@@ -68,8 +68,6 @@ pub struct About {
     /// "OLED55GX3LA" and "04.40.10", once the TV has told them.
     pub model: String,
     pub firmware: String,
-    /// "DTV SoC LG1212".
-    pub chip: String,
     pub language: &'static str,
 }
 
@@ -126,12 +124,13 @@ pub struct Event {
 impl Event {
     /// How a run ended, by the line of its journal that tells it.
     pub fn crash(cause: &str, version: &str, run: Run) -> Event {
-        let (kind, text) = match parts(cause) {
-            Some((_, "panic", text)) => ("Panic", text.trim_start_matches("at ").to_owned()),
-            Some((_, _, text)) => return Event::end(text, version, run),
-            // Of a signal, whose handler knows no time: "? fatal signal 11 in …".
-            None => {
-                let text = cause.trim_start_matches(['?', ' ']).trim_start_matches("fatal signal ").trim_end();
+        // Up to 0.5.0 a signal had no time: "? fatal signal 11".
+        let cause = cause.trim().replacen('?', "0", usize::from(cause.trim().starts_with('?')));
+        let (kind, text) = match parts(&cause).map_or(("", cause.as_str()), |p| (p.1, p.2)) {
+            ("panic", text) => ("Panic", text.trim_start_matches("at ").to_owned()),
+            (_, text) if !text.starts_with("signal ") => return Event::end(text, version, run),
+            (_, text) => {
+                let text = text.trim_start_matches("signal ");
                 let (number, place) = text.split_once(' ').unwrap_or((text, ""));
                 let kind = match number {
                     "4" => "SIGILL",
@@ -206,11 +205,14 @@ impl Event {
             "release": format!("com.kpuppy.native@{}", self.version),
             "environment": if about.test { "test" } else { "production" },
             "fingerprint": [self.kind, sanitize(&self.mark)],
+            // Said to be nowhere: otherwise Sentry notes the country and the
+            // town of the address it came from (seen on 22 Dec 2026; an empty
+            // address or `infer_ip: never` do not prevent it).
+            "user": {"geo": {}},
             "tags": {
                 "model": about.model,
                 "webos": about.webos,
                 "firmware": about.firmware,
-                "chip": about.chip,
                 "language": about.language,
             },
             "contexts": {
@@ -589,7 +591,7 @@ mod tests {
             own("Panic", "src/ui.rs:10: index 5 of 4: no", "src/ui.rs:10")
         );
         assert_eq!(
-            end("? fatal signal 11 in libGLESv2.so.2 at 0x1a2b from kpuppy-native at 0x3c4d touching 0x0"),
+            end("4521.250 fatal signal 11 in libGLESv2.so.2 at 0x1a2b from kpuppy-native at 0x3c4d touching 0x0"),
             own(
                 "SIGSEGV",
                 "in libGLESv2.so.2 at 0x1a2b from kpuppy-native at 0x3c4d touching 0x0",
@@ -624,8 +626,9 @@ mod tests {
         let mut keys: Vec<&String> = v.as_object().unwrap().keys().collect();
         keys.sort();
         let told = "breadcrumbs contexts dist environment event_id exception fingerprint level platform release tags \
-                    timestamp";
+                    timestamp user";
         assert_eq!(keys, told.split_whitespace().collect::<Vec<_>>());
+        assert_eq!(v["user"], json!({"geo": {}}));
         assert!(!text.contains("слово") && !text.contains("items") && !text.contains("m3u8"));
         // The commit is this version's; a crash is told at its own time.
         let old = Event::crash("62.1 panic at src/a.rs:1: x", "0.5.0", run()).envelope(&about(), "0123", 1_000_100);

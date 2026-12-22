@@ -206,7 +206,6 @@ fn teller(dsn: &str, settings: &settings::Local, dir: Option<PathBuf>, build: &s
         build: build.split(' ').next().unwrap_or_default().to_owned(),
         test: cfg!(feature = "test-channel"),
         webos: release.split(' ').nth(1).unwrap_or_default().to_owned(),
-        chip: probe::device_tree_model().unwrap_or_default(),
         ..sentry::About::default()
     };
     sentry::Teller::new(dsn, about, settings.tell_crashes, dir)
@@ -554,6 +553,7 @@ fn or_dash(text: &str) -> &str {
 
 fn main() {
     let start = *START.get_or_init(Instant::now);
+    crash::started();
     crash::no_core_files();
     let ms_since = |at: Instant| at.duration_since(start).as_secs_f64() * 1000.0;
     let args = Args::parse(std::env::args().skip(1));
@@ -702,11 +702,11 @@ fn main() {
     app.telling = sentry::Telling::new(teller, stand_in);
     app.browse.pages.settings.can_tell = app.telling.teller.works();
     if let Some(event) = &crash {
-        if event.soon() {
-            // This run may end as soon as the last one did.
-            app.telling.teller.tell(event);
-        } else {
+        if !event.soon() {
             app.telling.crashed(event);
+        } else if app.telling.teller.tell(event) {
+            // This run may end as soon as the last one did.
+            app.journal.log(uptime_ms(), "info", "the last run ended soon after its start: told of at once");
         }
     }
 

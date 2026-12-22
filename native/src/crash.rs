@@ -5,7 +5,23 @@
 //! an address (native/README.md).
 //!
 //! All of it runs in the signal handler: nothing here allocates, locks or
-//! calls more of libc than open, read and close.
+//! calls more of libc than open, read, close and clock_gettime.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The monotonic clock when the app started, ms.
+static STARTED: AtomicU64 = AtomicU64::new(0);
+
+fn clock() -> u64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+    t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000
+}
+
+/// For the time of a crash: called as the app starts.
+pub fn started() {
+    STARTED.store(clock(), Ordering::Relaxed);
+}
 
 /// The system writes down no memory of the app when it crashes. The TV would
 /// keep it in the app's folder for ever, 130 MB at a time, with the tokens of
@@ -196,11 +212,13 @@ fn registers(context: *mut libc::c_void) -> [usize; 2] {
     }
 }
 
-/// The journal's line of a fatal signal, "?" where the time stands: a
-/// handler does not know it.
+/// The journal's line of a fatal signal.
 pub fn line(signal: libc::c_int, info: *mut libc::siginfo_t, context: *mut libc::c_void) -> Line {
     let mut line = Line { bytes: [0; 240], len: 0 };
-    line.text(b"        ? fatal signal ");
+    let now = clock().saturating_sub(STARTED.load(Ordering::Relaxed)) as usize;
+    line.number(now / 1000, 10);
+    line.text(&[b'.', b'0' + (now / 100 % 10) as u8, b'0' + (now / 10 % 10) as u8, b'0' + (now % 10) as u8]);
+    line.text(b" fatal signal ");
     line.number(signal.unsigned_abs() as usize, 10);
     let [here, caller] = registers(context);
     let [here, caller] = places([here, caller]);
@@ -277,8 +295,12 @@ b6f00000-b6f01000 r-xp 00000000 00:00 0          [sigpage]
         let program = std::env::current_exe().unwrap();
         assert!(program.file_name().unwrap().to_str().unwrap().starts_with(name), "{name}");
         assert!(place.at > 0 && place.at < here);
-        // The whole line of a signal without anything known.
+        // The whole line of a signal without anything known but the time.
+        STARTED.store(clock() - 62_045, Ordering::Relaxed);
         let line = line(6, std::ptr::null_mut(), std::ptr::null_mut());
-        assert_eq!(line.bytes(), b"        ? fatal signal 6 in 0x0\n");
+        let text = std::str::from_utf8(line.bytes()).unwrap();
+        let (time, rest) = text.split_once(' ').unwrap();
+        assert_eq!(rest, "fatal signal 6 in 0x0\n");
+        assert!((62.04..63.0).contains(&time.parse::<f64>().unwrap()), "{time}");
     }
 }
