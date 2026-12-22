@@ -866,6 +866,8 @@ fn main() {
     let mut snapshot_replies: Vec<std::sync::mpsc::Sender<control::Reply>> = Vec::new();
     let (mut slow_pending, mut slow_worst, mut slow_logged_at) = (0u32, 0.0f32, 0.0f64);
     let mut pointer_hide_failed = false;
+    // The drawing rested before this frame.
+    let mut rested = false;
     // Test builds: a film of the interface has its own, even time.
     #[cfg(feature = "test-channel")]
     let mut film = film::Film::from_env();
@@ -1151,7 +1153,9 @@ fn main() {
         if held {
             app.stats.mark_held();
         }
-        if view.frames > 1 && frame_ms > threshold {
+        // After a rest the display takes its time to give a buffer: that
+        // frame is not late, nobody waits for it.
+        if view.frames > 1 && !std::mem::take(&mut rested) && frame_ms > threshold {
             slow_pending += 1;
             if frame_ms > slow_worst {
                 slow_worst = frame_ms;
@@ -1212,6 +1216,7 @@ fn main() {
                 std::thread::sleep(Duration::from_millis(8));
             }
             app.stats.pause();
+            rested = true;
         }
         last_frame_end = Instant::now();
         if view.frames == test_crash_frame {
