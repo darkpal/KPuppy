@@ -140,12 +140,16 @@ enum Told {
     Person(String, Known),
     /// No network: asked again the next time.
     Unknown(String),
+    /// Not found quickly; Wikidata is asked, which may take many seconds.
+    Later(String),
     Note(String),
 }
 
 pub struct People {
     known: HashMap<String, Known>,
     waiting: HashSet<String>,
+    /// Asked for still, while their initials stand there.
+    later: HashSet<String>,
     dir: Option<PathBuf>,
     http: Option<Arc<dyn Transport>>,
     jobs: Option<Sender<Job>>,
@@ -169,6 +173,7 @@ impl People {
         People {
             known,
             waiting: HashSet::new(),
+            later: HashSet::new(),
             dir,
             http,
             jobs: None,
@@ -191,7 +196,8 @@ impl People {
         let stale = |k: &Known| k.stale(day, key);
         let mut wanted: Vec<String> = Vec::new();
         for name in names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
-            if self.known.get(name).is_none_or(stale) && self.waiting.insert(name.to_owned()) {
+            let asked = self.later.contains(name);
+            if !asked && self.known.get(name).is_none_or(stale) && self.waiting.insert(name.to_owned()) {
                 wanted.push(name.to_owned());
             }
         }
@@ -207,7 +213,7 @@ impl People {
             let (tell, told) = channel();
             let (http, dir, key) = (Arc::clone(http), self.dir.clone(), self.key.clone());
             let thread = std::thread::Builder::new().name("people".into());
-            if thread.spawn(move || work(&take, &tell, &*http, dir, key)).is_ok() {
+            if thread.spawn(move || work(&take, &tell, &http, dir, key)).is_ok() {
                 (self.jobs, self.told) = (Some(jobs), Some(told));
             }
         }
@@ -223,11 +229,17 @@ impl People {
             match t {
                 Told::Person(name, known) => {
                     self.waiting.remove(&name);
+                    self.later.remove(&name);
                     self.known.insert(name, known);
                     self.changed = true;
                 }
                 Told::Unknown(name) => {
                     self.waiting.remove(&name);
+                    self.later.remove(&name);
+                }
+                Told::Later(name) => {
+                    self.waiting.remove(&name);
+                    self.later.insert(name);
                 }
                 Told::Note(line) => self.log.push(line),
             }
@@ -263,8 +275,91 @@ impl People {
 
 // ---------- On the thread that asks ----------
 
-fn work(jobs: &Receiver<Job>, tell: &Sender<Told>, http: &dyn Transport, dir: Option<PathBuf>, key: Option<String>) {
+/// People of a title whose photos are looked for; told as they are found.
+struct Wanted {
+    left: Vec<String>,
+    imdb: u32,
+    /// Whether TMDB answered; none: there is no key for it.
+    tmdb: Option<bool>,
+    /// Somebody did not answer: those left may have a photo there.
+    unsure: bool,
+    tell: Sender<Told>,
+}
+
+impl Wanted {
+    fn known(&self, photo: Option<(String, From)>) -> Known {
+        Known { photo, day: today(), tmdb: self.tmdb, credit: None }
+    }
+
+    /// Those just found, each with the photo.
+    fn found(&mut self, mut photos: HashMap<String, Found>, from: From) -> Vec<(String, Found)> {
+        let mut out = Vec::new();
+        self.left.retain(|name| match photos.remove(name) {
+            Some(photo) => {
+                out.push((name.clone(), photo));
+                false
+            }
+            None => true,
+        });
+        for (name, photo) in &out {
+            let known = self.known(Some((photo.url.clone(), from)));
+            let _ = self.tell.send(Told::Person(name.clone(), known));
+        }
+        out
+    }
+
+    /// The authors of photos of Wikipedia's.
+    fn sign(&self, http: &dyn Transport, photos: Vec<(String, Found)>) {
+        if photos.is_empty() {
+            return;
+        }
+        let files: Vec<&str> = photos.iter().map(|(_, f)| f.file.as_str()).collect();
+        match authors(http, &files) {
+            Ok(credits) => {
+                for ((name, photo), credit) in photos.into_iter().zip(credits) {
+                    let known = self.known(Some((photo.url, From::Wikipedia)));
+                    let _ = self.tell.send(Told::Person(name, Known { credit: Some(credit), ..known }));
+                }
+            }
+            Err(e) => self.note(format!("photos: their authors are not known: {e}")),
+        }
+    }
+
+    fn fails(&mut self, who: &str, e: &NetError) {
+        self.unsure = true;
+        self.note(format!("photos: {who} does not answer: {e}"));
+    }
+
+    fn note(&self, text: String) {
+        let _ = self.tell.send(Told::Note(text));
+    }
+
+    /// There is nobody else to ask.
+    fn end(mut self) {
+        for name in std::mem::take(&mut self.left) {
+            let known = self.known(None);
+            let _ = self.tell.send(if self.unsure { Told::Unknown(name) } else { Told::Person(name, known) });
+        }
+    }
+}
+
+fn work(
+    jobs: &Receiver<Job>,
+    tell: &Sender<Told>,
+    http: &Arc<dyn Transport>,
+    dir: Option<PathBuf>,
+    key: Option<String>,
+) {
     crate::images::lower_thread_priority();
+    // Wikidata has a thread of its own: some evenings it takes seconds or
+    // does not answer at all, and the next title's people would wait.
+    let (later, slow) = channel::<Wanted>();
+    let from = Arc::clone(http);
+    let _ = std::thread::Builder::new().name("people-later".into()).spawn(move || {
+        crate::images::lower_thread_priority();
+        slow.iter().for_each(|wanted| ask_wikidata(wanted, &*from));
+    });
+    let http = &**http;
     let mut rests_until: Option<Instant> = None;
     for job in jobs {
         let (names, imdb) = match job {
@@ -278,77 +373,58 @@ fn work(jobs: &Receiver<Job>, tell: &Sender<Told>, http: &dyn Transport, dir: Op
         };
         let begun = Instant::now();
         let all = names.len();
-        let mut left = names;
-        let mut by = [0, 0];
-        let answered = std::cell::Cell::new(key.as_ref().map(|_| false));
-        let known = |photo| Known { photo, day: today(), tmdb: answered.get(), credit: None };
-        // Those with a file on Wikipedia: whose authors are to be found.
-        let mut unsigned: Vec<(String, Found)> = Vec::new();
-        let mut found = |left: &mut Vec<String>, mut photos: HashMap<String, Found>, from: From| {
-            by[from as usize] += photos.len();
-            left.retain(|name| {
-                let Some(photo) = photos.remove(name) else { return true };
-                let _ = tell.send(Told::Person(name.clone(), known(Some((photo.url.clone(), from)))));
-                if from == From::Wikipedia {
-                    unsigned.push((name.clone(), photo));
-                }
-                false
-            });
-        };
+        let tmdb_answers = key.as_ref().map(|_| false);
+        let mut wanted = Wanted { left: names, imdb, tmdb: tmdb_answers, unsure: false, tell: tell.clone() };
+        let mut of_tmdb = 0;
         if let Some(key) = key.as_ref().filter(|_| rests_until.is_none_or(|t| Instant::now() > t)) {
-            match tmdb(http, key, &left, imdb) {
+            match tmdb(http, key, &wanted.left, imdb) {
                 Ok(photos) => {
-                    answered.set(Some(true));
-                    found(&mut left, photos, From::Tmdb);
+                    wanted.tmdb = Some(true);
+                    of_tmdb = wanted.found(photos, From::Tmdb).len();
                 }
                 Err(e) => {
                     rests_until = Some(Instant::now() + TMDB_REST);
-                    let _ = tell.send(Told::Note(format!("photos: TMDB does not answer: {e}")));
+                    wanted.note(format!("photos: TMDB does not answer: {e}"));
                 }
             }
         }
-        // Whether everybody was asked about whom the rest is unknown to.
-        let mut sure = true;
-        if !left.is_empty() {
-            let mut fails = |who: &str, e: NetError| {
-                sure = false;
-                let _ = tell.send(Told::Note(format!("photos: {who} does not answer: {e}")));
-            };
-            match wikipedia(http, &left) {
-                Ok(photos) => found(&mut left, photos, From::Wikipedia),
-                Err(e) => fails("Wikipedia", e),
-            }
-            if !left.is_empty() && imdb > 0 {
-                // It takes seconds: until then their initials stand there.
-                left.iter().for_each(|name| drop(tell.send(Told::Unknown(name.clone()))));
-                match wikidata(http, &left, imdb) {
-                    Ok(photos) => found(&mut left, photos, From::Wikipedia),
-                    Err(e) => fails("Wikidata", e),
-                }
+        let mut of_wikipedia = Vec::new();
+        if !wanted.left.is_empty() {
+            match wikipedia(http, &wanted.left) {
+                Ok(photos) => of_wikipedia = wanted.found(photos, From::Wikipedia),
+                Err(e) => wanted.fails("Wikipedia", &e),
             }
         }
-        for name in left {
-            let _ = tell.send(if sure { Told::Person(name, known(None)) } else { Told::Unknown(name) });
-        }
-        if !unsigned.is_empty() {
-            let files: Vec<&str> = unsigned.iter().map(|(_, f)| f.file.as_str()).collect();
-            match authors(http, &files) {
-                Ok(credits) => {
-                    for ((name, photo), credit) in unsigned.into_iter().zip(credits) {
-                        let photo = Some((photo.url, From::Wikipedia));
-                        let _ = tell.send(Told::Person(name, Known { credit: Some(credit), ..known(photo) }));
-                    }
-                }
-                Err(e) => drop(tell.send(Told::Note(format!("photos: their authors are not known: {e}")))),
-            }
-        }
-        let _ = tell.send(Told::Note(format!(
-            "photos of people: {} of {all} from TMDB, {} from Wikipedia, {} ms",
-            by[0],
-            by[1],
+        wanted.note(format!(
+            "photos of people: {of_tmdb} of {all} from TMDB, {} from Wikipedia, {} ms",
+            of_wikipedia.len(),
             begun.elapsed().as_millis()
-        )));
+        ));
+        wanted.sign(http, of_wikipedia);
+        if wanted.left.is_empty() || imdb == 0 {
+            wanted.end();
+        } else {
+            wanted.left.iter().for_each(|name| drop(tell.send(Told::Later(name.clone()))));
+            if let Err(back) = later.send(wanted) {
+                back.0.end();
+            }
+        }
     }
+}
+
+fn ask_wikidata(mut wanted: Wanted, http: &dyn Transport) {
+    let begun = Instant::now();
+    let all = wanted.left.len();
+    match wikidata(http, &wanted.left, wanted.imdb) {
+        Ok(photos) => {
+            let found = wanted.found(photos, From::Wikipedia);
+            let ms = begun.elapsed().as_millis();
+            wanted.note(format!("photos of people: {} of the {all} others by Wikidata, {ms} ms", found.len()));
+            wanted.sign(http, found);
+        }
+        Err(e) => wanted.fails("Wikidata", &e),
+    }
+    wanted.end();
 }
 
 /// A photo found: its address and the name of its file on Wikipedia.
@@ -763,11 +839,16 @@ mod tests {
     struct Service {
         answers: Vec<(&'static str, u16, String)>,
         asked: Mutex<Vec<Request>>,
+        /// Wikidata's answer waits for this.
+        held: Mutex<()>,
     }
 
     impl Transport for Service {
         fn send(&self, r: &Request) -> Result<Response, NetError> {
             self.asked.lock().unwrap().push(r.clone());
+            if r.url.contains("wikidata") {
+                drop(self.held.lock().unwrap());
+            }
             let (_, status, body) =
                 self.answers.iter().find(|a| r.url.contains(a.0)).ok_or(NetError::Connection("Dns Failed".into()))?;
             Ok(Response { status: *status, body: body.clone().into_bytes(), elapsed: Duration::ZERO })
@@ -775,7 +856,8 @@ mod tests {
     }
 
     fn service(answers: &[(&'static str, u16, &str)]) -> Service {
-        Service { answers: answers.iter().map(|a| (a.0, a.1, a.2.to_owned())).collect(), asked: Mutex::default() }
+        let answers = answers.iter().map(|a| (a.0, a.1, a.2.to_owned())).collect();
+        Service { answers, asked: Mutex::default(), held: Mutex::default() }
     }
 
     const TWO: &str = r#"{"results":[{"id":5,"profile_path":"/five.jpg"},{"id":9,"profile_path":"/nine.jpg"}]}"#;
@@ -938,6 +1020,36 @@ mod tests {
     }
 
     #[test]
+    fn nobody_waits_for_wikidata() {
+        let people = r#"{"query":{"pages":[{"title":"Пример, Анна","description":"актриса","pageimage":"A.jpg","thumbnail":{"source":"https://u/a.jpg"}}]}}"#;
+        let others = r#"{"results":{"bindings":[{"n":{"value":"Иван Тестов"},"img":{"value":"http://c/wiki/Special:FilePath/b.jpg"}}]}}"#;
+        let s = Arc::new(service(&[("query.wikidata.org", 200, others), ("ru.wikipedia.org", 200, people)]));
+        let mut p = People::new(None, Some(Arc::clone(&s) as Arc<dyn Transport>));
+        p.key = None;
+        let until = |p: &mut People, done: &dyn Fn(&People) -> bool| {
+            let begun = Instant::now();
+            while !done(p) {
+                assert!(begun.elapsed().as_secs() < 5, "{:?}", p.log);
+                p.update();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let held = s.held.lock().unwrap();
+        p.ask(&["Иван Тестов"], 1);
+        until(&mut p, &|p| p.waiting.is_empty());
+        assert_eq!(p.photo("Иван Тестов"), Photo::Nowhere, "his initials meanwhile");
+        let asked = s.asked.lock().unwrap().len();
+        p.ask(&["Иван Тестов"], 1);
+        assert!(p.waiting.is_empty(), "he is asked for already");
+        p.ask(&["Анна Пример"], 2);
+        until(&mut p, &|p| p.photo("Анна Пример") == Photo::At("https://u/a.jpg", From::Wikipedia));
+        assert!(s.asked.lock().unwrap().len() > asked);
+        drop(held);
+        until(&mut p, &|p| matches!(p.photo("Иван Тестов"), Photo::At(..)));
+        until(&mut p, &|p| p.later.is_empty());
+    }
+
+    #[test]
     fn with_a_key_tmdb_is_asked_about_those_found_without_it() {
         let photo = Some(("https://u/a.jpg".to_owned(), From::Wikipedia));
         let known = |tmdb| Known { photo: photo.clone(), day: 100, tmdb, credit: Some("Она, CC0".into()) };
@@ -979,7 +1091,7 @@ mod tests {
         for (imdb, names) in list.lines().filter_map(|l| l.split_once(':')) {
             let names: Vec<&str> = names.split(',').map(str::trim).collect();
             p.ask(&names, imdb.trim_start_matches("tt").parse().unwrap());
-            while !p.waiting.is_empty() || p.log.is_empty() {
+            while !p.waiting.is_empty() || !p.later.is_empty() || p.log.is_empty() {
                 p.update();
                 std::thread::sleep(Duration::from_millis(5));
             }
