@@ -819,8 +819,9 @@ fn draw_people(p: &mut Painter, page: &ItemPage, y: f32, live: bool, view: (f32,
     let whole = place(people.len() - 1) + PERSON_W;
     let to = (place(page.person_focus.min(people.len() - 1)) + PERSON_W / 2.0 - room * 0.55).max(0.0);
     let scroll = p.motion.to(Key("card", page.serial, 4), to.min((whole - room).max(0.0)), SCROLL);
-    // Whose photos these are.
-    let mut from: Vec<&'static str> = Vec::new();
+    let focused = live && page.focus == Focus::Cast;
+    // Whose photos these are; of one of Wikipedia's in focus, who took it.
+    let mut from: Vec<&str> = Vec::new();
     for name in &people {
         if let Photo::At(_, source) = p.people.photo(name) {
             let source = match source {
@@ -832,9 +833,13 @@ fn draw_people(p: &mut Painter, page: &ItemPage, y: f32, live: bool, view: (f32,
             }
         }
     }
+    let credit = people.get(page.meta_focus).filter(|_| focused).and_then(|name| p.people.credit(name));
+    if let Some(credit) = credit {
+        from = vec![credit, tr(p.lang, "wikipedia")];
+    }
     if !from.is_empty() {
-        let a = look::appear(p, "photos-from", page.serial);
         let text = tr_with(p.lang, "photosFrom", &[("from", &from.join(", "))]);
+        let a = look::appear(p, "photos-from", look::name_of(&text, page.serial, 0));
         let w = p.measure(REGULAR, 22.0, &text);
         p.text_box(REGULAR, 22.0, 34.0, view.0 - theme::RIGHT - w, y, &text, alpha(theme::TEXT_3, a), w + 4.0);
     }
@@ -849,7 +854,6 @@ fn draw_people(p: &mut Painter, page: &ItemPage, y: f32, live: bool, view: (f32,
         // At the left while the rest of them pass.
         label(p, (place(directors) - scroll).max(0.0), "roleCast");
     }
-    let focused = live && page.focus == Focus::Cast;
     for (i, name) in people.iter().enumerate() {
         let x = LEFT + place(i) - scroll;
         if x > view.0 || x + PERSON_W < LEFT - 62.0 {

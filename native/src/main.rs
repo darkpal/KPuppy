@@ -19,6 +19,7 @@ mod compat;
 mod control;
 mod covers;
 mod details;
+mod faces;
 #[cfg(feature = "test-channel")]
 mod fake;
 mod feed;
@@ -62,6 +63,7 @@ mod settings;
 mod settings_page;
 #[cfg(feature = "test-channel")]
 mod showcase;
+mod spelling;
 mod stage;
 mod stats;
 mod store;

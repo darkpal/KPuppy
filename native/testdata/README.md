@@ -9,6 +9,8 @@ shows KinoPub, and the package no longer carries it.
 - `catalog.tsv` — poster file, year and title of each film.
 - `posters/` — the posters, cropped to 2:3 and scaled to 270×405 JPEG (about
   the size KinoPub serves).
+- `faces/` — portraits of nobody, drawn by a program, near and far, low and to
+  the side, as photos are: for the circles of directors and actors.
 
 ## Posters
 

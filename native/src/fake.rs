@@ -173,7 +173,7 @@ fn response(status: u16, body: Vec<u8>) -> Result<Response, NetError> {
 }
 
 /// Wikipedia for the made-up KinoPub: every other name has a drawn
-/// portrait, never a photo of anybody.
+/// portrait, never a photo of anybody, by a made-up author.
 pub struct Portraits;
 
 impl Transport for Portraits {
@@ -192,10 +192,18 @@ impl Transport for Portraits {
         } else {
             let titles = request.url.rsplit_once("titles=").map_or("", |t| t.1);
             let titles = percent_decode(titles);
+            let of_files = request.url.contains("prop=imageinfo");
             let page = |(i, title): (usize, &str)| {
+                if of_files {
+                    let artist = json!({"value": "<a href=\"https://portraits.test\">Анна Рисовальщик</a>"});
+                    let meta = json!({"Artist": artist, "LicenseShortName": {"value": "CC BY-SA 4.0"}});
+                    return json!({"title": title, "imageinfo": [{"extmetadata": meta}]});
+                }
                 let photo = json!({"source": format!("https://portraits.test/{}", i / 2)});
                 let photo = if i / 2 % 4 == 2 { json!({}) } else { photo };
-                json!({"title": title, "description": "актёр, нарисованный для проверки", "thumbnail": photo})
+                let file = format!("Portrait {}.jpg", i / 2);
+                let about = "актёр, нарисованный для проверки";
+                json!({"title": title, "description": about, "thumbnail": photo, "pageimage": file})
             };
             let pages: Vec<Value> = titles.split('|').enumerate().map(page).collect();
             json!({"query": {"pages": pages}}).to_string().into_bytes()

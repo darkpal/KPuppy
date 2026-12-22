@@ -69,6 +69,8 @@ native/
     details.rs, store.rs      a title's details; places, voices and qualities remembered
     item.rs, item_ui.rs       a film's card, its full information
     people.rs                 photos of directors and actors: TMDB, Wikipedia, Wikidata
+    spelling.rs               whether a Cyrillic and a Latin spelling are of one name
+    faces.rs                  the face in a photo, which goes into the middle of its circle
     seasons.rs                the episodes of a series, seasons as tabs
     player.rs, player_ui.rs   the player: state and keys; what stands over the video
     media.rs, luna.rs         playback through the TV's media server over the system bus
@@ -92,6 +94,7 @@ native/
   build.rs                    package version (x.y.z, test builds x.y.z+9000)
   assets/fonts/               Fira Sans and Fira Sans Condensed (SIL Open Font License),
                               cut down by scripts/cut-fonts.py
+  assets/faces/               what the face finder has learnt (PICO, MIT licence)
   assets/i18n.tsv             the web app's strings (scripts/import-translations.py)
   assets/i18n-native.tsv      strings only the native app has
   testdata/                   test posters (public domain), drawn portraits and titles, for tests
@@ -210,7 +213,9 @@ its client id, and the same device registration as the web app on that TV
 the web app, without the app's name. When the full information of a title
 is opened, the names of its directors and actors and its number on IMDb go
 to TMDB, or to the Russian Wikipedia and Wikidata, for their photos
-(`people.rs`). The journal records each request as
+(`people.rs`). With a photo of Wikipedia's in focus its author and licence
+stand over the row. Faces are looked for on the TV itself (`faces.rs`): no
+photo leaves it. The journal records each request as
 method, path with numbers replaced by `{id}`, parameter names without
 values, status, time and size; never tokens, codes, account names, titles
 or ids of what was watched.

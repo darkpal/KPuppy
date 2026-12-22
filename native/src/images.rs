@@ -652,7 +652,7 @@ fn worker(shared: &Shared, results: &mpsc::Sender<Decoded>, fetcher: Option<&Fet
             Source::Face(url) => match fetch(url, fetcher, true, counters) {
                 Ok((data, read_ms)) => {
                     let mut timing = Timing { read_ms, ..Timing::default() };
-                    let rgba = decode_at(&data, job.key.width, job.key.height, FACE, &mut timing);
+                    let rgba = decode_face(&data, job.key.width, &mut timing);
                     (rgba, timing, false)
                 }
                 Err((e, retry)) => (Err(e), Timing::default(), retry),
@@ -773,16 +773,24 @@ pub fn decode(data: &[u8], width: u32, height: u32, timing: &mut Timing) -> Resu
     decode_at(data, width, height, 0.5, timing)
 }
 
-/// How much of what a portrait has too much of in height is cut above.
-const FACE: f64 = 0.16;
+/// A photo of a person for a circle: a square with the face in its middle.
+fn decode_face(data: &[u8], side: u32, timing: &mut Timing) -> Result<Vec<u8>, String> {
+    let t0 = Instant::now();
+    // Twice as large as shown: a part of it may be taken.
+    let (rgb, w, h) = decode_rgb(data, 2 * side, 2 * side, timing)?;
+    let t1 = Instant::now();
+    let (x, y, part) = crate::faces::square(&rgb, w, h);
+    let rgba = resize(&rgb, w, h, (x, y, part, part), side as usize, side as usize);
+    timing.decode_ms = ms(t0, t1);
+    timing.scale_ms = ms(t1, Instant::now());
+    Ok(rgba)
+}
 
-/// Decoded, scaled and cut to `width` × `height`; `above`: the share of the
-/// spare height that is cut at the top.
-fn decode_at(data: &[u8], width: u32, height: u32, above: f64, timing: &mut Timing) -> Result<Vec<u8>, String> {
+/// The colours of a picture that covers `width` × `height`, or is smaller.
+fn decode_rgb(data: &[u8], width: u32, height: u32, timing: &mut Timing) -> Result<(Vec<u8>, usize, usize), String> {
     if width == 0 || height == 0 {
         return Err("empty target size".to_owned());
     }
-    let t0 = Instant::now();
     // KinoPub's posters and banners are JPEG, a few PNG or WebP (the web
     // app's browser shows them all).
     let (rgb, dw, dh) = if data.starts_with(b"\x89PNG") {
@@ -796,6 +804,14 @@ fn decode_at(data: &[u8], width: u32, height: u32, above: f64, timing: &mut Timi
         timing.source = (dw as u32, dh as u32);
     }
     timing.decoded = (dw as u32, dh as u32);
+    Ok((rgb, dw, dh))
+}
+
+/// Decoded, scaled and cut to `width` × `height`; `above`: the share of the
+/// spare height that is cut at the top.
+fn decode_at(data: &[u8], width: u32, height: u32, above: f64, timing: &mut Timing) -> Result<Vec<u8>, String> {
+    let t0 = Instant::now();
+    let (rgb, dw, dh) = decode_rgb(data, width, height, timing)?;
     let t1 = Instant::now();
     let rgba = cover_resize(&rgb, dw, dh, width as usize, height as usize, above);
     timing.decode_ms = ms(t0, t1);
@@ -1082,12 +1098,16 @@ fn clamp_u8(v: i32) -> u8 {
     ((v + (1 << 13)) >> 14).clamp(0, 255) as u8
 }
 
-/// Cover-crops tightly packed RGB `sw` × `sh` to `tw` × `th` RGBA with a
-/// Catmull-Rom filter (widened when shrinking, so it averages every source
-/// pixel).
+/// Cover-crops tightly packed RGB `sw` × `sh` to `tw` × `th` RGBA.
 pub fn cover_resize(rgb: &[u8], sw: usize, sh: usize, tw: usize, th: usize, above: f64) -> Vec<u8> {
     let (x, y, w, h) = cover_window(sw, sh, tw, th);
-    let y = y * 2.0 * above;
+    resize(rgb, sw, sh, (x, y * 2.0 * above, w, h), tw, th)
+}
+
+/// The part x, y, width, height of tightly packed RGB `sw` × `sh` as `tw` ×
+/// `th` RGBA, with a Catmull-Rom filter (widened when shrinking, so it
+/// averages every source pixel).
+fn resize(rgb: &[u8], sw: usize, sh: usize, (x, y, w, h): (f64, f64, f64, f64), tw: usize, th: usize) -> Vec<u8> {
     let xs = taps(sw, x, w, tw);
     let ys = taps(sh, y, h, th);
     let row0 = ys.iter().map(|t| t.start).min().unwrap_or(0);
