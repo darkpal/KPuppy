@@ -1,6 +1,6 @@
 {
   "kinopub": "fake",
-  "started": "2026-12-22T18:01:30Z",
+  "started": "2026-12-22T18:22:49Z",
   "info": {
     "version": "0.5.0-test",
     "package_version": "0.5.9000",
@@ -88,7 +88,7 @@
     {
       "check": "snapshot watching",
       "ok": true,
-      "detail": "1920x1080, 1436 KB, pages-out/watching.png"
+      "detail": "1920x1080, 1407 KB, pages-out/watching.png"
     },
     {
       "check": "watching: Left opens the menu",
@@ -118,7 +118,7 @@
     {
       "check": "snapshot history",
       "ok": true,
-      "detail": "1920x1080, 3018 KB, pages-out/history.png"
+      "detail": "1920x1080, 3020 KB, pages-out/history.png"
     },
     {
       "check": "history: Red removes the title",
@@ -143,7 +143,7 @@
     {
       "check": "snapshot history-films",
       "ok": true,
-      "detail": "1920x1080, 3028 KB, pages-out/history-films.png"
+      "detail": "1920x1080, 3029 KB, pages-out/history-films.png"
     },
     {
       "check": "history: and back to all of it",
@@ -163,7 +163,7 @@
     {
       "check": "snapshot bookmarks",
       "ok": true,
-      "detail": "1920x1080, 184 KB, pages-out/bookmarks.png"
+      "detail": "1920x1080, 157 KB, pages-out/bookmarks.png"
     },
     {
       "check": "bookmarks: a folder opens",
@@ -213,7 +213,7 @@
     {
       "check": "snapshot collections",
       "ok": true,
-      "detail": "1920x1080, 128 KB, pages-out/collections.png"
+      "detail": "1920x1080, 129 KB, pages-out/collections.png"
     },
     {
       "check": "collections: one opens with titles",
@@ -228,7 +228,7 @@
     {
       "check": "snapshot collection",
       "ok": true,
-      "detail": "1920x1080, 3432 KB, pages-out/collection.png"
+      "detail": "1920x1080, 3361 KB, pages-out/collection.png"
     },
     {
       "check": "collections: Back returns to the list",
@@ -283,7 +283,7 @@
     {
       "check": "snapshot search-director",
       "ok": true,
-      "detail": "1920x1080, 3052 KB, pages-out/search-director.png"
+      "detail": "1920x1080, 3051 KB, pages-out/search-director.png"
     },
     {
       "check": "search: Back returns to the card",
@@ -298,7 +298,7 @@
     {
       "check": "snapshot search-actor",
       "ok": true,
-      "detail": "1920x1080, 3050 KB, pages-out/search-actor.png"
+      "detail": "1920x1080, 3049 KB, pages-out/search-actor.png"
     },
     {
       "check": "search: Back returns to the card",
@@ -458,213 +458,213 @@
     {
       "check": "moves: along a row",
       "ok": true,
-      "detail": "73 of 74 frames late by the app, 0 held by the TV, slowest 86.36 ms, painted 3.48 screens at most"
+      "detail": "77 of 86 frames late by the app, 0 held by the TV, slowest 56.95 ms, painted 3.47 screens at most"
     },
     {
       "check": "moves: down the rows",
       "ok": true,
-      "detail": "69 of 69 frames late by the app, 0 held by the TV, slowest 61.58 ms, painted 3.45 screens at most"
+      "detail": "73 of 78 frames late by the app, 0 held by the TV, slowest 49.32 ms, painted 3.43 screens at most"
     },
     {
       "check": "moves: a card from the home screen",
       "ok": true,
-      "detail": "93 of 107 frames late by the app, 0 held by the TV, slowest 77.18 ms, painted 4.69 screens at most"
+      "detail": "90 of 116 frames late by the app, 0 held by the TV, slowest 69.53 ms, painted 4.69 screens at most"
     },
     {
       "check": "moves: a card from a grid",
       "ok": true,
-      "detail": "79 of 120 frames late by the app, 0 held by the TV, slowest 68.49 ms, painted 4.64 screens at most"
+      "detail": "78 of 132 frames late by the app, 0 held by the TV, slowest 62.92 ms, painted 4.64 screens at most"
     },
     {
       "check": "moves: the full information",
       "ok": true,
-      "detail": "31 of 179 frames late by the app, 0 held by the TV, slowest 55.54 ms, painted 2.89 screens at most"
+      "detail": "20 of 202 frames late by the app, 0 held by the TV, slowest 41.64 ms, painted 2.89 screens at most"
     },
     {
       "check": "moves: the list of a filter",
       "ok": true,
-      "detail": "4 of 167 frames late by the app, 0 held by the TV, slowest 40.29 ms, painted 3.08 screens at most"
+      "detail": "0 of 190 frames late by the app, 0 held by the TV, slowest 34.19 ms, painted 3.08 screens at most"
     },
     {
       "check": "moves: from tab to tab",
       "ok": true,
-      "detail": "3 of 192 frames late by the app, 0 held by the TV, slowest 39.11 ms, painted 2.5 screens at most"
+      "detail": "1 of 224 frames late by the app, 0 held by the TV, slowest 31.97 ms, painted 2.53 screens at most"
     },
     {
       "check": "moves: the episodes of a series",
       "ok": true,
-      "detail": "27 of 185 frames late by the app, 0 held by the TV, slowest 49.0 ms, painted 2.72 screens at most"
+      "detail": "25 of 195 frames late by the app, 0 held by the TV, slowest 42.89 ms, painted 2.72 screens at most"
     },
     {
       "check": "moves: from season to season",
       "ok": true,
-      "detail": "0 of 210 frames late by the app, 0 held by the TV, slowest 27.26 ms, painted 1.88 screens at most"
+      "detail": "0 of 221 frames late by the app, 0 held by the TV, slowest 25.33 ms, painted 1.88 screens at most"
     },
     {
       "check": "moves: a collection",
       "ok": true,
-      "detail": "0 of 228 frames late by the app, 0 held by the TV, slowest 38.83 ms, painted 2.32 screens at most"
+      "detail": "0 of 243 frames late by the app, 0 held by the TV, slowest 32.27 ms, painted 2.29 screens at most"
     },
     {
       "check": "moves: a collection sorted",
       "ok": true,
-      "detail": "0 of 131 frames late by the app, 0 held by the TV, slowest 37.86 ms, painted 2.13 screens at most"
+      "detail": "0 of 141 frames late by the app, 0 held by the TV, slowest 29.12 ms, painted 2.13 screens at most"
     },
     {
       "check": "moves: the menu",
       "ok": true,
-      "detail": "0 of 369 frames late by the app, 0 held by the TV, slowest 20.07 ms, painted 1.26 screens at most"
+      "detail": "0 of 398 frames late by the app, 0 held by the TV, slowest 17.76 ms, painted 1.26 screens at most"
     },
     {
       "check": "moves: a folder of bookmarks",
       "ok": true,
-      "detail": "0 of 328 frames late by the app, 0 held by the TV, slowest 21.31 ms, painted 0.54 screens at most"
+      "detail": "0 of 325 frames late by the app, 0 held by the TV, slowest 21.02 ms, painted 0.54 screens at most"
     },
     {
       "check": "moves: a dialog",
       "ok": true,
-      "detail": "0 of 371 frames late by the app, 0 held by the TV, slowest 23.49 ms, painted 1.69 screens at most"
+      "detail": "0 of 369 frames late by the app, 0 held by the TV, slowest 25.54 ms, painted 1.69 screens at most"
     },
     {
       "check": "moves: the history",
       "ok": true,
-      "detail": "66 of 135 frames late by the app, 0 held by the TV, slowest 63.63 ms, painted 4.65 screens at most"
+      "detail": "78 of 126 frames late by the app, 0 held by the TV, slowest 63.89 ms, painted 4.65 screens at most"
     },
     {
       "check": "moves: the tabs of the history",
       "ok": true,
-      "detail": "0 of 287 frames late by the app, 0 held by the TV, slowest 33.83 ms, painted 2.28 screens at most"
+      "detail": "1 of 275 frames late by the app, 0 held by the TV, slowest 37.62 ms, painted 2.28 screens at most"
     }
   ],
   "memory": [],
   "moves": [
     {
       "name": "along a row",
-      "frames": 74,
-      "late": 73,
+      "frames": 86,
+      "late": 77,
       "held": 0,
-      "painted": 3.48,
-      "slowest_ms": 86.36
+      "painted": 3.47,
+      "slowest_ms": 56.95
     },
     {
       "name": "down the rows",
-      "frames": 69,
-      "late": 69,
+      "frames": 78,
+      "late": 73,
       "held": 0,
-      "painted": 3.45,
-      "slowest_ms": 61.58
+      "painted": 3.43,
+      "slowest_ms": 49.32
     },
     {
       "name": "a card from the home screen",
-      "frames": 107,
-      "late": 93,
+      "frames": 116,
+      "late": 90,
       "held": 0,
       "painted": 4.69,
-      "slowest_ms": 77.18
+      "slowest_ms": 69.53
     },
     {
       "name": "a card from a grid",
-      "frames": 120,
-      "late": 79,
+      "frames": 132,
+      "late": 78,
       "held": 0,
       "painted": 4.64,
-      "slowest_ms": 68.49
+      "slowest_ms": 62.92
     },
     {
       "name": "the full information",
-      "frames": 179,
-      "late": 31,
+      "frames": 202,
+      "late": 20,
       "held": 0,
       "painted": 2.89,
-      "slowest_ms": 55.54
+      "slowest_ms": 41.64
     },
     {
       "name": "the list of a filter",
-      "frames": 167,
-      "late": 4,
+      "frames": 190,
+      "late": 0,
       "held": 0,
       "painted": 3.08,
-      "slowest_ms": 40.29
+      "slowest_ms": 34.19
     },
     {
       "name": "from tab to tab",
-      "frames": 192,
-      "late": 3,
+      "frames": 224,
+      "late": 1,
       "held": 0,
-      "painted": 2.5,
-      "slowest_ms": 39.11
+      "painted": 2.53,
+      "slowest_ms": 31.97
     },
     {
       "name": "the episodes of a series",
-      "frames": 185,
-      "late": 27,
+      "frames": 195,
+      "late": 25,
       "held": 0,
       "painted": 2.72,
-      "slowest_ms": 49.0
+      "slowest_ms": 42.89
     },
     {
       "name": "from season to season",
-      "frames": 210,
+      "frames": 221,
       "late": 0,
       "held": 0,
       "painted": 1.88,
-      "slowest_ms": 27.26
+      "slowest_ms": 25.33
     },
     {
       "name": "a collection",
-      "frames": 228,
+      "frames": 243,
       "late": 0,
       "held": 0,
-      "painted": 2.32,
-      "slowest_ms": 38.83
+      "painted": 2.29,
+      "slowest_ms": 32.27
     },
     {
       "name": "a collection sorted",
-      "frames": 131,
+      "frames": 141,
       "late": 0,
       "held": 0,
       "painted": 2.13,
-      "slowest_ms": 37.86
+      "slowest_ms": 29.12
     },
     {
       "name": "the menu",
-      "frames": 369,
+      "frames": 398,
       "late": 0,
       "held": 0,
       "painted": 1.26,
-      "slowest_ms": 20.07
+      "slowest_ms": 17.76
     },
     {
       "name": "a folder of bookmarks",
-      "frames": 328,
+      "frames": 325,
       "late": 0,
       "held": 0,
       "painted": 0.54,
-      "slowest_ms": 21.31
+      "slowest_ms": 21.02
     },
     {
       "name": "a dialog",
-      "frames": 371,
+      "frames": 369,
       "late": 0,
       "held": 0,
       "painted": 1.69,
-      "slowest_ms": 23.49
+      "slowest_ms": 25.54
     },
     {
       "name": "the history",
-      "frames": 135,
-      "late": 66,
+      "frames": 126,
+      "late": 78,
       "held": 0,
       "painted": 4.65,
-      "slowest_ms": 63.63
+      "slowest_ms": 63.89
     },
     {
       "name": "the tabs of the history",
-      "frames": 287,
-      "late": 0,
+      "frames": 275,
+      "late": 1,
       "held": 0,
       "painted": 2.28,
-      "slowest_ms": 33.83
+      "slowest_ms": 37.62
     }
   ],
   "fake": {

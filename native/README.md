@@ -211,10 +211,12 @@ What the app sends: the requests of the web app (src/api/kinopub.ts) with
 its client id, and the same device registration as the web app on that TV
 (`Kinopub TV`, the web engine's Chrome build as hardware, `Web OS TV
 (Kinopub TV)`, and its user agent), so KinoPub lists the native app like
-the web app, without the app's name. When the full information of a title
-is opened, the names of its directors and actors and its number on IMDb go
-to TMDB, or to the Russian Wikipedia and Wikidata, for their photos
-(`people.rs`). With a photo of Wikipedia's in focus its author and licence
+the web app, without the app's name. For the photos of directors and actors
+(`people.rs`) TMDB gets a title's number on IMDb when its card opens, so
+that they are there by the time their row is seen. When the full information
+is opened, the names of those not found by the number go to TMDB and to the
+Russian Wikipedia, and the number to Wikidata. With a photo of Wikipedia's
+in focus its author and licence
 stand over the row. Faces are looked for on the TV itself (`faces.rs`): no
 photo leaves it. The journal records each request as
 method, path with numbers replaced by `{id}`, parameter names without
