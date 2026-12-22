@@ -99,7 +99,7 @@ jobs:
 
       - name: Write checksums
         working-directory: native/dist
-        run: sha256sum -- *.ipk *.manifest.json > SHA256SUMS && cat SHA256SUMS
+        run: sha256sum -- *.ipk *.manifest.json *_symbols.gz > SHA256SUMS && cat SHA256SUMS
 
       - uses: actions/upload-artifact@v4
         with:
@@ -107,6 +107,7 @@ jobs:
           path: |
             native/dist/*.ipk
             native/dist/*.manifest.json
+            native/dist/*_symbols.gz
             native/dist/SHA256SUMS
           if-no-files-found: error
 
@@ -166,4 +167,4 @@ jobs:
           if [ "$EVENT" = workflow_dispatch ]; then where=(--target "$SHA"); else where=(--verify-tag); fi
           gh release create "$TAG" --repo "$REPO" "${where[@]}" --prerelease --latest=false \
             --title "KPuppy Native $version (preview)" --notes-file notes.md \
-            "$release_ipk" "$test_ipk" "$manifest" SHA256SUMS
+            "$release_ipk" "$test_ipk" "$manifest" SHA256SUMS *_symbols.gz

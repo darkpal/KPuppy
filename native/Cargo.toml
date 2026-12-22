@@ -38,4 +38,10 @@ opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
-strip = true
+# build-webos.sh takes the symbols out of the package and keeps them beside
+# it: a crash is told of by its address (README.md, Reading an address).
+debug = "line-tables-only"
+
+# Not of the libraries: cc would build theirs with frame pointers.
+[profile.release.package."*"]
+debug = false

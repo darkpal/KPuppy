@@ -3,6 +3,7 @@
 # glibc 2.12) and writes to native/dist/:
 #   com.kpuppy.native_<version>_arm.ipk
 #   com.kpuppy.native.manifest.json   (Homebrew Channel manifest)
+#   kpuppy-native_<version>_symbols.gz   (for addresses of crashes)
 #
 # With --test it builds the test build instead (native/SPEC.md, section 9):
 # the control channel is compiled in, the package version is the patch
@@ -94,7 +95,12 @@ export KPUPPY_BUILD_COMMIT="$commit"
 export KPUPPY_BUILD_DATE="$(date -u +%Y-%m-%d)"
 
 cargo build --release --locked --target "$TARGET" "${FEATURES[@]}"
-BIN="target/$TARGET/release/kpuppy-native"
+# The package gets the program without its symbols; they stay beside it.
+mkdir -p build dist
+BIN=build/kpuppy-native
+SYMBOLS="dist/kpuppy-native_${PACKAGE_VERSION}_symbols.gz"
+arm-linux-gnueabi-strip --strip-all -o "$BIN" "target/$TARGET/release/kpuppy-native"
+gzip -9nc "target/$TARGET/release/kpuppy-native" > "$SYMBOLS"
 python3 -I scripts/check-elf.py "$BIN" "$SYSROOT"
 # The control channel must be physically absent from release builds.
 if LC_ALL=C grep -qaF "$MARKER" "$BIN"; then

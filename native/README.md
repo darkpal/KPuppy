@@ -270,13 +270,13 @@ only a server that refuses the refresh ends it.
   settings; a report goes only when somebody sends it. Without a network
   a crash waits in `unsent-event`. A build without a DSN sends nothing, has
   no switch, and shows the report page by page to be photographed.
-- **Reading an address.** Releases have no symbols. Build the same commit
-  with them, the code comes out the same, and ask for the line:
+- **Reading an address.** The program in the package has no symbols; the
+  build puts them beside it, and a release has them among its files. Another
+  build of the same commit will not do: the linker may lay it out differently.
 
   ```bash
-  git checkout native-v<version>
-  CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_DEBUG=line-tables-only ./scripts/build-webos.sh
-  arm-linux-gnueabi-addr2line -Cfie target/armv7-unknown-linux-gnueabi/release/kpuppy-native 0x3c4d
+  gunzip kpuppy-native_<version>_symbols.gz
+  arm-linux-gnueabi-addr2line -Cfie kpuppy-native_<version>_symbols 0x3c4d
   ```
 - **Diagnostics screen.** Opened from anywhere with
   Up Up Down Down Left Right Left Right: frame rate and time, the app's
@@ -322,7 +322,8 @@ cd native
 ```
 
 The result is `native/dist/com.kpuppy.native_<version>_arm.ipk` and
-`native/dist/com.kpuppy.native.manifest.json`. `./scripts/build-webos.sh
+`native/dist/com.kpuppy.native.manifest.json`; the symbols of that build stay
+beside them as `kpuppy-native_<version>_symbols.gz`. `./scripts/build-webos.sh
 --test` builds the test build instead (next section):
 `native/dist/com.kpuppy.native_<major>.<minor>.<patch + 9000>_arm.ipk`, no
 manifest.

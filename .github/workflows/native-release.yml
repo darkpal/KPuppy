@@ -6,8 +6,9 @@ name: Native release
 # - tests and builds as native.yml does, with read-only rights, the
 #   repository's key for TMDB and the address that crashes go to;
 # - publishes the GitHub release native-v<version> with the IPK, its Homebrew
-#   Channel manifest and SHA256SUMS. It is never the "latest" release: that
-#   link belongs to the web app;
+#   Channel manifest, SHA256SUMS and the symbols of that build, which addresses
+#   of crashes are read by. It is never the "latest" release: that link
+#   belongs to the web app;
 # - points com.kpuppy.native in homebrew/apps.json at it with a commit to
 #   main. This comes last: the feed never leads to files that are not there,
 #   and a build that failed changes nothing for anybody.
@@ -144,7 +145,7 @@ jobs:
 
       - name: Write checksums and the text of the release
         run: |
-          (cd dist && sha256sum -- *.ipk *.manifest.json > SHA256SUMS && cat SHA256SUMS)
+          (cd dist && sha256sum -- *.ipk *.manifest.json *_symbols.gz > SHA256SUMS && cat SHA256SUMS)
           python3 scripts/release.py notes dist > dist/notes.md
           cat dist/notes.md
 
@@ -154,6 +155,7 @@ jobs:
           path: |
             native/dist/*.ipk
             native/dist/*.manifest.json
+            native/dist/*_symbols.gz
             native/dist/SHA256SUMS
             native/dist/notes.md
           if-no-files-found: error
@@ -179,7 +181,8 @@ jobs:
           sha256sum --check SHA256SUMS
           gh release create "native-v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
             --title "KPuppy Native $VERSION" --notes-file notes.md \
-            "com.kpuppy.native_${VERSION}_arm.ipk" com.kpuppy.native.manifest.json SHA256SUMS
+            "com.kpuppy.native_${VERSION}_arm.ipk" com.kpuppy.native.manifest.json SHA256SUMS \
+            "kpuppy-native_${VERSION}_symbols.gz"
 
   feed:
     needs: [check, publish]
