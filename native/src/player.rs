@@ -82,6 +82,10 @@ pub trait Stream {
     /// Starts unloading; the window stays until `released`.
     fn unload(&mut self);
     fn released(&mut self) -> bool;
+    /// Whether it may stay, paused, while another app is in front.
+    fn keeps(&self) -> bool {
+        true
+    }
     /// The media server's first answers and events, addresses taken out
     /// (the control channel's PLAYER, for finding why a stream stalls).
     fn raw(&self) -> Vec<String> {
@@ -110,6 +114,9 @@ impl Stream for crate::media::Media {
     }
     fn released(&mut self) -> bool {
         crate::media::Media::released(self)
+    }
+    fn keeps(&self) -> bool {
+        crate::media::Media::keeps(self)
     }
     fn raw(&self) -> Vec<String> {
         self.raw.clone()
@@ -1214,6 +1221,11 @@ impl Player {
                     }
                 }
             }
+            Event::Note(line) => self.log.push(line),
+            Event::Trouble(text) => {
+                self.log.push(text.clone());
+                self.trouble.get_or_insert(text);
+            }
             Event::Other(_) => {}
         }
         None
@@ -1440,6 +1452,13 @@ impl Player {
             let t = self.time(now);
             self.mark(t, store);
         }
+        if self.stream.as_ref().is_some_and(|s| !s.keeps()) {
+            // Before webOS 5 all apps share one video plane: it is let go at
+            // once, and the film loads again at its place.
+            self.release_stream();
+            self.log.push("the video plane goes to the app in front; the place is kept".into());
+            self.wait_for_the_decoder(now);
+        }
     }
 
     /// The app is in front again.
@@ -1457,6 +1476,10 @@ impl Player {
     /// not. It comes back as it was left, paused or playing.
     fn lose(&mut self, now: f64) {
         self.log.push("another app has the decoder; the place is kept".into());
+        self.wait_for_the_decoder(now);
+    }
+
+    fn wait_for_the_decoder(&mut self, now: f64) {
         if self.started {
             self.pause_at_start = !self.playing;
             self.playback.start = self.position as u32;

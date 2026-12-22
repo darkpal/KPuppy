@@ -4,6 +4,7 @@
 //! (remote codes, platform facts) and the crash-proof journal that the
 //! diagnostics screen turns into a report stay behind the diagnostics screen.
 
+mod acb;
 mod anim;
 mod api;
 mod app;
@@ -82,6 +83,7 @@ mod watching_page;
 
 use std::ffi::{CStr, c_void};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -233,6 +235,25 @@ fn install_crash_handlers() {
     journal::install_signal_handlers();
 }
 
+/// The TV has sent SIGTERM: the app leaves as it does by the user's word,
+/// with the place in the film saved and the picture given back.
+static ASKED_TO_END: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_term(_signal: libc::c_int) {
+    ASKED_TO_END.store(true, Ordering::Relaxed);
+}
+
+/// What SDL looks for in the environment and a native app is not always
+/// given (webosbrew's samples set the same).
+fn complete_environment() {
+    for (name, value) in [("EGL_PLATFORM", "wayland"), ("XDG_RUNTIME_DIR", "/tmp/xdg")] {
+        if std::env::var_os(name).is_none() {
+            // Safety: the app has one thread yet.
+            unsafe { std::env::set_var(name, value) };
+        }
+    }
+}
+
 type Window = *mut c_void;
 type GlContext = *mut c_void;
 
@@ -253,12 +274,16 @@ fn create_window(sdl: &Sdl, args: &Args) -> Result<(Window, GlContext, &'static 
         (w, h, flags, sdl::WINDOWPOS_CENTERED)
     };
 
-    // femtovg (a candidate for stage 1) needs a stencil buffer, so ask for
-    // one first and record whether it was granted.
-    let attempts: [(&'static str, i32, i32); 3] =
-        [("RGB 8 bit + stencil 8", 8, 8), ("RGB 8 bit, no stencil", 8, 0), ("any configuration", 0, 0)];
+    // The film shows through the window where it is transparent: with no
+    // alpha there would be none of it.
+    let attempts: [(&'static str, i32, i32, i32); 4] = [
+        ("RGBA 8 bit + stencil 8", 8, 8, 8),
+        ("RGB 8 bit + stencil 8", 8, 0, 8),
+        ("RGB 8 bit, no stencil", 8, 0, 0),
+        ("any configuration", 0, 0, 0),
+    ];
     let mut errors = Vec::new();
-    for (name, color_bits, stencil) in attempts {
+    for (name, color_bits, alpha, stencil) in attempts {
         sdl.gl_reset_attributes();
         sdl.gl_set_attribute(gl_attr::CONTEXT_PROFILE_MASK, gl_attr::CONTEXT_PROFILE_ES);
         sdl.gl_set_attribute(gl_attr::CONTEXT_MAJOR_VERSION, 2);
@@ -267,6 +292,7 @@ fn create_window(sdl: &Sdl, args: &Args) -> Result<(Window, GlContext, &'static 
         sdl.gl_set_attribute(gl_attr::RED_SIZE, color_bits);
         sdl.gl_set_attribute(gl_attr::GREEN_SIZE, color_bits);
         sdl.gl_set_attribute(gl_attr::BLUE_SIZE, color_bits);
+        sdl.gl_set_attribute(gl_attr::ALPHA_SIZE, alpha);
         sdl.gl_set_attribute(gl_attr::DEPTH_SIZE, 0);
         sdl.gl_set_attribute(gl_attr::STENCIL_SIZE, stencil);
         let window = match sdl.create_window("KPuppy Native", pos, pos, w, h, flags) {
@@ -561,6 +587,10 @@ fn main() {
     let date = option_env!("KPUPPY_BUILD_DATE").unwrap_or("local build");
     let build = format!("{commit} {date}");
     let version = version_label();
+    if cfg!(target_arch = "arm") {
+        complete_environment();
+    }
+    unsafe { libc::signal(libc::SIGTERM, on_term as *const () as libc::sighandler_t) };
 
     let mut sdl = Sdl::load().unwrap_or_else(|e| {
         // The storage is not known yet: the settings of the app's own folder.
@@ -603,7 +633,7 @@ fn main() {
     let mut app = App::new(journal);
     // On the TV the player's streams go to the media server; elsewhere a
     // simulated stream stands in (native/SPEC.md section 5).
-    if cfg!(target_arch = "arm") {
+    if cfg!(target_arch = "arm") || media_server_wanted() {
         app.opener = Box::new(|uri: &str, window: &str| {
             media::Media::load(uri, window, APP_ID).map(|m| Box::new(m) as Box<dyn player::Stream>)
         });
@@ -768,6 +798,14 @@ fn main() {
     // Platform facts, gathered once.
     let sdl_version = sdl.linked_version();
     let driver = sdl.video_driver().unwrap_or_else(|| "?".into());
+    let picture = if sdl.has_exported_windows() {
+        "through a window of its own"
+    } else if acb::here() {
+        app.app_events = true;
+        "on the TV's video plane (ACB)"
+    } else {
+        "—"
+    };
     let mode = sdl.current_display_mode(0).or_else(|| sdl.desktop_display_mode(0));
     let panel = sdl.webos_panel_resolution();
     let webos_refresh = sdl.webos_refresh_rate();
@@ -775,6 +813,7 @@ fn main() {
         webos_refresh.filter(|&r| r > 0).or(mode.map(|m| m.refresh_rate).filter(|&r| r > 0)).unwrap_or(60) as f32;
     let (mut win_w, mut win_h) = sdl.window_size(window);
     let (mut draw_w, mut draw_h) = sdl.drawable_size(window);
+    acb::set_size(draw_w, draw_h);
 
     let cpu = probe::parse_cpuinfo(&probe::read_small("/proc/cpuinfo").unwrap_or_default());
     let mem = probe::parse_meminfo(&probe::read_small("/proc/meminfo").unwrap_or_default());
@@ -849,6 +888,7 @@ fn main() {
     system.push(display.clone());
     let window_line_index = system.len();
     system.push(String::new()); // window and drawable size, filled in each frame
+    system.push(format!("Picture of a film: {picture}"));
     system.push(format!(
         "GL: {} · {}",
         raw.string(glow::RENDERER).unwrap_or_default(),
@@ -892,10 +932,11 @@ fn main() {
         "Fonts in /usr/share/fonts: none found".into()
     });
     system.push(format!(
-        "LANG={} · WAYLAND_DISPLAY={} · XDG_RUNTIME_DIR={}",
+        "LANG={} · WAYLAND_DISPLAY={} · XDG_RUNTIME_DIR={} · APPID={}",
         env("LANG"),
         env("WAYLAND_DISPLAY"),
-        env("XDG_RUNTIME_DIR")
+        env("XDG_RUNTIME_DIR"),
+        env("APPID")
     ));
     let t_probe = Instant::now();
 
@@ -984,6 +1025,9 @@ fn main() {
             app.handle(&event, now, &sdl);
             events += 1;
         }
+        if ASKED_TO_END.load(Ordering::Relaxed) {
+            app.request_exit("the TV asked the app to end (SIGTERM)");
+        }
         app.update(now);
         match app.text_input.take() {
             Some(true) => {
@@ -1033,6 +1077,7 @@ fn main() {
             app.size_changed = false;
             (win_w, win_h) = sdl.window_size(window);
             (draw_w, draw_h) = sdl.drawable_size(window);
+            acb::set_size(draw_w, draw_h);
         }
         let (scale, base, pointer) = scales((draw_w, draw_h), (win_w, win_h));
         app.set_view(base);
@@ -1110,7 +1155,7 @@ fn main() {
         let video_lines: Option<Vec<String>> = None;
         // The player's video window: made when it wants one, removed once
         // the player is gone and every stream let go of it.
-        manage_video_window(&mut app, &sdl);
+        manage_video_window(&mut app, &sdl, window);
         for url in app.prefetch.drain(..) {
             if let Some(picture) = item_ui::wide_picture(&url, base, scale) {
                 images.prefetch(picture.key, 5, || picture.source.clone());
@@ -1357,9 +1402,14 @@ fn main() {
         }
     }
     if let Some(id) = app.video_window.take()
-        && id != DESKTOP_WINDOW
+        && is_exported(&id)
     {
         sdl.webos_destroy_exported_window(&id);
+    }
+    // The last stream may still hold the TV's video plane: it goes with it.
+    app.releasing.clear();
+    if !acb::finish(Duration::from_secs(3)) {
+        app.journal.log(uptime_ms(), "warn", "the TV did not take its video plane back in 3 s");
     }
     app.save_home_now();
     if let Some(api) = &mut app.api {
@@ -1386,13 +1436,33 @@ fn main() {
 /// none).
 const DESKTOP_WINDOW: &str = "desktop";
 
+fn is_exported(window: &str) -> bool {
+    window != DESKTOP_WINDOW && window != acb::WINDOW
+}
+
+/// Test builds off the TV: the player asks a media server on the bus, a
+/// stand-in, instead of the simulated stream (README.md, "webOS 3 and 4").
+fn media_server_wanted() -> bool {
+    cfg!(feature = "test-channel") && std::env::var_os("KPUPPY_MEDIA_SERVER").is_some()
+}
+
 /// Makes the player's video window when it wants one; removes it once the
-/// player is gone and its streams let go.
-fn manage_video_window(app: &mut App, sdl: &Sdl) {
+/// player is gone and its streams let go. Before webOS 5 there is only the
+/// TV's video plane, which each stream takes and gives back by itself
+/// (src/acb.rs).
+fn manage_video_window(app: &mut App, sdl: &Sdl, surface: Window) {
     let wants = app.player.as_ref().is_some_and(|p| p.wants_window());
     if wants && app.video_window.is_none() {
-        let id = if sdl.has_webos_extensions() { sdl.webos_create_exported_window(0) } else { None };
-        match id {
+        if !sdl.has_exported_windows() && acb::here() {
+            let line = match sdl.let_the_plane_through(surface) {
+                Ok(()) => "the window lets the video plane through".to_owned(),
+                Err(e) => format!("the window may hide the video plane: {e}"),
+            };
+            app.journal.log(uptime_ms(), "play", &line);
+            app.video_window = Some(acb::WINDOW.to_owned());
+            return;
+        }
+        match sdl.webos_create_exported_window(0) {
             Some(id) => {
                 let screen = sdl::Rect { x: 0, y: 0, w: 1920, h: 1080 };
                 let placed = sdl.webos_set_exported_window(&id, screen, screen);
@@ -1405,7 +1475,7 @@ fn manage_video_window(app: &mut App, sdl: &Sdl) {
         && app.player.is_none()
         && app.video_is_free()
         && let Some(id) = app.video_window.take()
-        && id != DESKTOP_WINDOW
+        && is_exported(&id)
     {
         sdl.webos_destroy_exported_window(&id);
         app.journal.log(uptime_ms(), "play", "video window removed");

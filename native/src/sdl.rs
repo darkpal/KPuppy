@@ -3,8 +3,8 @@
 //! On the TV the app uses the system libSDL2 (2.0.10 on webOS 5 and 6, built
 //! by LG with its webOS extensions). Nothing is linked at build time, so a
 //! function that an older SDL lacks cannot stop the app from starting: every
-//! required function exists in SDL 2.0.10, and the webOS extensions are looked
-//! up optionally. The libSDL2 in the build sysroot is only a stub without a
+//! required function exists since webOS 2, and the webOS extensions, which
+//! came one by one, are looked up optionally. The libSDL2 in the build sysroot is only a stub without a
 //! Wayland backend and must not be shipped.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -332,6 +332,7 @@ struct Fns {
     get_key_name: unsafe extern "C" fn(i32) -> *const c_char,
     get_pref_path: unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_char,
     free: unsafe extern "C" fn(*mut c_void),
+    get_window_wm_info: Option<unsafe extern "C" fn(Window, *mut c_void) -> c_int>,
     // LG webOS extensions (`SDL_webOS.h`); absent on desktop SDL builds.
     webos_get_panel_resolution: Option<unsafe extern "C" fn(*mut c_int, *mut c_int) -> c_int>,
     webos_get_refresh_rate: Option<unsafe extern "C" fn(*mut c_int) -> c_int>,
@@ -457,6 +458,7 @@ impl Sdl {
             get_key_name: required!("SDL_GetKeyName"),
             get_pref_path: required!("SDL_GetPrefPath"),
             free: required!("SDL_free"),
+            get_window_wm_info: optional!("SDL_GetWindowWMInfo"),
             webos_get_panel_resolution: optional!("SDL_webOSGetPanelResolution"),
             webos_get_refresh_rate: optional!("SDL_webOSGetRefreshRate"),
             webos_cursor_visibility: optional!("SDL_webOSCursorVisibility"),
@@ -468,8 +470,10 @@ impl Sdl {
         };
 
         let library_path = loaded_file_of(fns.init as *const c_void).unwrap_or_else(|| requested.clone());
+        // On webOS 3 and older LG's SDL has none of the extensions, but the
+        // same key events.
         let has_webos = fns.webos_get_panel_resolution.is_some() || fns.webos_get_refresh_rate.is_some();
-        let key_layout = if has_webos { KeyLayout::WebOs } else { KeyLayout::Upstream };
+        let key_layout = if has_webos || cfg!(target_arch = "arm") { KeyLayout::WebOs } else { KeyLayout::Upstream };
         Ok(Sdl {
             fns,
             library_path,
@@ -567,6 +571,53 @@ impl Sdl {
         if let (Some(f), Ok(id)) = (self.fns.webos_destroy_exported_window, CString::new(id)) {
             unsafe { f(id.as_ptr()) }
         }
+    }
+
+    /// Whether the TV gives an app's picture a window of its own (webOS 5
+    /// and newer).
+    pub fn has_exported_windows(&self) -> bool {
+        self.fns.webos_create_exported_window.is_some()
+    }
+
+    /// Tells the Wayland compositor that nothing of the surface is opaque,
+    /// so that what lies under it shows through where it is transparent. SDL
+    /// calls the whole window opaque when it makes it. In force with the
+    /// next frame.
+    pub fn let_the_plane_through(&self, window: Window) -> Result<(), String> {
+        /// `SDL_SysWMinfo`: the version asked for, the window system, then
+        /// for Wayland its display and the surface. LG's SDL writes more
+        /// than its header says, so there is room.
+        #[repr(C)]
+        struct WmInfo {
+            version: Version,
+            system: c_int,
+            display: *mut c_void,
+            surface: *mut c_void,
+            room: [usize; 64],
+        }
+        const SYSWM_WAYLAND: c_int = 6;
+        const SURFACE_SET_OPAQUE_REGION: u32 = 4;
+        type Marshal = unsafe extern "C" fn(*mut c_void, u32, ...);
+        let f = self.fns.get_window_wm_info.ok_or("SDL has no SDL_GetWindowWMInfo")?;
+        let mut info: WmInfo = unsafe { std::mem::zeroed() };
+        info.version = self.linked_version();
+        if unsafe { f(window, (&raw mut info).cast()) } == 0 {
+            return Err(self.error());
+        }
+        if info.system != SYSWM_WAYLAND || info.surface.is_null() {
+            return Err(format!("the window system is {}, not Wayland", info.system));
+        }
+        let lib = unsafe { libc::dlopen(c"libwayland-client.so.0".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+        if lib.is_null() {
+            return Err(dl_error());
+        }
+        let marshal = unsafe { libc::dlsym(lib, c"wl_proxy_marshal".as_ptr()) };
+        if marshal.is_null() {
+            return Err("no wl_proxy_marshal".into());
+        }
+        let none: *mut c_void = std::ptr::null_mut();
+        unsafe { symbol::<Marshal>(marshal)(info.surface, SURFACE_SET_OPAQUE_REGION, none) };
+        Ok(())
     }
 
     pub fn webos_refresh_rate(&self) -> Option<i32> {

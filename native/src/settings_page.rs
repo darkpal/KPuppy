@@ -386,7 +386,7 @@ impl SettingsPage {
                     self.device = Some(d.clone());
                     // The save counts for this press.
                     self.saving -= 1;
-                    self.save_device(details::preferred_settings(d), true);
+                    self.save_device(details::preferred_settings(d, crate::probe::shows_4k()), true);
                 }
                 _ => self.saving = self.saving.saturating_sub(1),
             },

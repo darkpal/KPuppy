@@ -28,7 +28,7 @@ use crate::net::Transport;
 use crate::pages::PageOut;
 use crate::people::People;
 use crate::player::{Opener, Player, Stream};
-use crate::sdl::{Event, event_type_name, window_event, window_event_name};
+use crate::sdl::{Event, event_type, event_type_name, window_event, window_event_name};
 use crate::search_page::SearchPage;
 use crate::seasons::SeasonsPage;
 use crate::sentry::{Event as Told, Run, Sending, Telling};
@@ -182,6 +182,9 @@ pub struct App {
     pub motion_events: u64,
     pub wheel: (i32, i32),
     pub visible: bool,
+    /// The app's own events tell of the background too, not only the
+    /// window's (before webOS 5).
+    pub app_events: bool,
     pub size_changed: bool,
     /// Set by OK on the diagnostics screen; the main loop builds the report.
     pub report_requested: Option<AskedBy>,
@@ -328,6 +331,7 @@ impl App {
             motion_events: 0,
             wheel: (0, 0),
             visible: true,
+            app_events: false,
             size_changed: false,
             report_requested: None,
             telling: Telling::default(),
@@ -590,7 +594,7 @@ impl App {
                 }
                 Ticket::DeviceDefaults => match answer.as_deref() {
                     Ok(Data::Device(device)) => {
-                        let settings = crate::details::preferred_settings(device);
+                        let settings = crate::details::preferred_settings(device, crate::probe::shows_4k());
                         api.request(Call::DeviceSettings(device.id, settings.to_string()), Ticket::DeviceSettings);
                     }
                     _ => self.journal.log(ms(now), "info", "device settings: the device's details did not come"),
@@ -1376,16 +1380,8 @@ impl App {
                     window_event::SHOWN
                     | window_event::EXPOSED
                     | window_event::RESTORED
-                    | window_event::FOCUS_GAINED => {
-                        self.visible = true;
-                        if let Some(p) = &mut self.player {
-                            p.returned(now);
-                        }
-                    }
-                    window_event::HIDDEN | window_event::MINIMIZED => {
-                        self.visible = false;
-                        self.hidden(now);
-                    }
+                    | window_event::FOCUS_GAINED => self.returned(now),
+                    window_event::HIDDEN | window_event::MINIMIZED => self.hidden(now),
                     window_event::SIZE_CHANGED | window_event::RESIZED => self.size_changed = true,
                     window_event::CLOSE => self.request_exit("window closed"),
                     _ => {}
@@ -1407,6 +1403,11 @@ impl App {
                 }
             }
             Event::Other(ty) => {
+                match ty {
+                    event_type::APP_DIDENTERBACKGROUND if self.app_events && self.visible => self.hidden(now),
+                    event_type::APP_DIDENTERFOREGROUND if self.app_events => self.returned(now),
+                    _ => {}
+                }
                 let name = event_type_name(ty);
                 let text = if name.is_empty() { format!("EVENT {ty:#x}") } else { format!("EVENT {name} ({ty:#x})") };
                 self.journal.log(ms(now), "event", &text);
@@ -1981,11 +1982,20 @@ impl App {
 
     /// The app went to the background: playback pauses and keeps its place.
     pub fn hidden(&mut self, now: f64) {
+        self.visible = false;
         if let Some(p) = &mut self.player {
             p.hidden(&mut self.store, now);
         }
         // The TV may end the app there without a word.
         self.save_home(now);
+    }
+
+    /// The app is in front again.
+    fn returned(&mut self, now: f64) {
+        self.visible = true;
+        if let Some(p) = &mut self.player {
+            p.returned(now);
+        }
     }
 
     /// Before exiting: the player leaves its position and unloads.
@@ -2524,5 +2534,12 @@ mod tests {
         assert_eq!(app.log.lines.back().unwrap().text, "WINDOW SIZE_CHANGED 1280×720");
         app.handle(&Event::Other(0x103), 4.0, &Names);
         assert_eq!(app.log.lines.back().unwrap().text, "EVENT APP_WILLENTERBACKGROUND (0x103)");
+        app.handle(&Event::Other(0x104), 5.0, &Names);
+        assert!(app.visible, "the window's word counts");
+        app.app_events = true;
+        app.handle(&Event::Other(0x104), 6.0, &Names);
+        assert!(!app.visible);
+        app.handle(&Event::Other(0x106), 7.0, &Names);
+        assert!(app.visible);
     }
 }

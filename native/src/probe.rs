@@ -9,6 +9,7 @@
 use std::ffi::CStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 pub const MARKER_FILE: &str = ".kpuppy-native-probe";
@@ -176,13 +177,35 @@ pub fn webos_release() -> Option<String> {
         .filter(|l| !l.is_empty())
 }
 
+/// Whether the TV has a 4K screen, once it has said so.
+static UHD: OnceLock<bool> = OnceLock::new();
+
+/// A 4K TV, unless it has said that it is not.
+pub fn shows_4k() -> bool {
+    UHD.get().copied().unwrap_or(true)
+}
+
 /// The TV's model and firmware, as it tells any app ("OLED55GX3LA",
-/// "04.40.10"); nothing of this very TV.
+/// "04.40.10"); nothing of this very TV. It also says whether it is 4K.
 pub fn tv_model() -> Option<(String, String)> {
-    let uri = "luna://com.webos.service.tv.systemproperty/getSystemInfo";
-    let out = crate::bus::ask(uri, r#"{"keys":["modelName","firmwareVersion"]}"#, Duration::from_secs(3)).ok()?;
-    let model = json_str(&out, "modelName").filter(|m| !m.is_empty())?;
+    let ask = |keys: &str| {
+        let uri = "luna://com.webos.service.tv.systemproperty/getSystemInfo";
+        let out = crate::bus::ask(uri, keys, Duration::from_secs(3)).ok()?;
+        json_str(&out, "modelName").filter(|m| !m.is_empty()).map(|model| (model, out))
+    };
+    // A firmware that does not know the last key may refuse them all.
+    let (model, out) = ask(r#"{"keys":["modelName","firmwareVersion","UHD"]}"#)
+        .or_else(|| ask(r#"{"keys":["modelName","firmwareVersion"]}"#))?;
+    if let Some(uhd) = says_uhd(&out) {
+        let _ = UHD.set(uhd);
+    }
     Some((model, json_str(&out, "firmwareVersion").unwrap_or_default()))
+}
+
+fn says_uhd(answer: &str) -> Option<bool> {
+    let v: serde_json::Value = serde_json::from_str(answer.trim()).ok()?;
+    let uhd = &v["UHD"];
+    uhd.as_bool().or_else(|| uhd.as_str()?.to_ascii_lowercase().parse().ok())
 }
 
 pub fn device_tree_model() -> Option<String> {
@@ -382,6 +405,10 @@ Hardware\t: LG Electronics DTV SoC\n";
     fn extracts_flat_json_strings() {
         let json = r#"{ "webos_release": "6.3.1", "webos_release_codename" : "kisscurl-kongsfjorden", "x": "a\"b" }"#;
         assert_eq!(json_str(json, "webos_release").as_deref(), Some("6.3.1"));
+        assert_eq!(says_uhd(r#"{"modelName":"43LK5900PLA","UHD":"false","returnValue":true}"#), Some(false));
+        assert_eq!(says_uhd(r#"{"UHD":"true"}"#), Some(true));
+        assert_eq!(says_uhd(r#"{"returnValue":false}"#), None);
+        assert!(shows_4k(), "until it says otherwise");
         assert_eq!(json_str(json, "webos_release_codename").as_deref(), Some("kisscurl-kongsfjorden"));
         assert_eq!(json_str(json, "x").as_deref(), Some("a\"b"));
         assert_eq!(json_str(json, "missing"), None);

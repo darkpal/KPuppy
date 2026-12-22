@@ -466,10 +466,12 @@ pub fn parse_device(body: &[u8]) -> Result<Device, String> {
 /// The settings the web app gives a new install once
 /// (buildPreferredDeviceSettings in src/preferredDefaults.ts): 4K, HEVC,
 /// HDR, SSL on, mixed playlists off, servers in the Netherlands and the
-/// classic HLS streams (their voice is chosen by address).
-pub fn preferred_settings(device: &Device) -> Value {
+/// classic HLS streams (their voice is chosen by address). Not 4K and HDR on
+/// a TV that is not `uhd`: it would play none of them, and they come first.
+pub fn preferred_settings(device: &Device, uhd: bool) -> Value {
+    let uhd = u8::from(uhd);
     let mut s = serde_json::json!({
-        "support4k": 1, "supportHevc": 1, "supportHdr": 1, "supportSsl": 1, "mixedPlaylist": 0,
+        "support4k": uhd, "supportHevc": 1, "supportHdr": uhd, "supportSsl": 1, "mixedPlaylist": 0,
     });
     let find = |choices: &[Choice], test: &dyn Fn(&str) -> bool| {
         choices.iter().find(|c| test(c.label.trim().to_lowercase().as_str())).map(|c| c.id)
@@ -1204,7 +1206,12 @@ pub mod tests {
         .unwrap();
         assert_eq!((device.id, device.streaming_type().as_deref()), (42, Some("hls4")));
         assert_eq!(device.toggles, [true, false, false, true, false]);
-        let s = preferred_settings(&device);
+        let full_hd = preferred_settings(&device, false);
+        assert_eq!(
+            (&full_hd["support4k"], &full_hd["supportHdr"], &full_hd["supportHevc"]),
+            (&0.into(), &0.into(), &1.into())
+        );
+        let s = preferred_settings(&device, true);
         assert_eq!(
             (s["streamingType"].as_u64(), s["serverLocation"].as_u64(), s["support4k"].as_u64()),
             (Some(1), Some(8), Some(1))

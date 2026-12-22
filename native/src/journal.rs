@@ -534,6 +534,9 @@ extern "C" fn on_fatal_signal(sig: libc::c_int, info: *mut libc::siginfo_t, ctx:
         let line = crate::crash::line(sig, info, ctx);
         unsafe { libc::write(fd, line.bytes().as_ptr().cast(), line.bytes().len()) };
     }
+    // Before webOS 5 a video plane that is not given back stays dark in the
+    // next run.
+    crate::acb::let_go_in_a_crash();
     let index = FATAL_SIGNALS.iter().position(|&s| s == sig);
     let previous = index.and_then(|i| unsafe { (*std::ptr::addr_of!(PREVIOUS_ACTIONS))[i] });
     unsafe {

@@ -783,6 +783,7 @@ fn run_luna(
                     s.error.get_or_insert(e);
                 }),
                 Event::Other(name) => note(&mut seen, &state, format!("event {name}")),
+                Event::Note(line) | Event::Trouble(line) => note(&mut seen, &state, line),
             }
         }
         if checked.elapsed() >= Duration::from_millis(500) {
