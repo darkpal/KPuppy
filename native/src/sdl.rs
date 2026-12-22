@@ -353,6 +353,8 @@ pub struct Sdl {
     /// extensions, switched if key events say otherwise.
     key_layout: std::cell::Cell<KeyLayout>,
     key_layout_switched: std::cell::Cell<bool>,
+    /// Taken by [`Sdl::has_event`], not handed on yet.
+    next_event: std::cell::Cell<Option<Event>>,
 }
 
 /// Reinterprets a symbol address from `dlsym` as the function pointer type
@@ -474,6 +476,7 @@ impl Sdl {
             gles_handle: std::ptr::null_mut(),
             key_layout: std::cell::Cell::new(key_layout),
             key_layout_switched: std::cell::Cell::new(false),
+            next_event: std::cell::Cell::new(None),
         })
     }
 
@@ -675,10 +678,17 @@ impl Sdl {
 
     /// Whether an event waits to be taken.
     pub fn has_event(&self) -> bool {
-        unsafe { (self.fns.poll_event)(std::ptr::null_mut()) != 0 }
+        let next = self.poll_event();
+        let some = next.is_some();
+        self.next_event.set(next);
+        some
     }
 
     pub fn poll_event(&self) -> Option<Event> {
+        self.next_event.take().or_else(|| self.take_event())
+    }
+
+    fn take_event(&self) -> Option<Event> {
         let mut raw = RawEvent { padding: [0; 56] };
         if unsafe { (self.fns.poll_event)(&mut raw) } == 0 {
             return None;
