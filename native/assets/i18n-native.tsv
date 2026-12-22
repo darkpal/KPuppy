@@ -71,8 +71,8 @@ factCountry	Country	Страна	Країна	Land
 factGenres	Genres	Жанры	Жанри	Genres
 factVoices	Voices	Озвучки	Озвучення	Tonspuren
 factSubtitles	Subtitles	Субтитры	Субтитри	Untertitel
-roleDirector	director	режиссёр	режисер	Regie
-roleCast	cast	в ролях	у ролях	mit
+roleDirector	Director	Режиссёр	Режисер	Regie
+roleCast	Cast	В ролях	У ролях	Mit
 closes	close	закрыть	закрити	schließen
 episodeWatched	Watched	Просмотрена	Переглянута	Gesehen
 watchCredits	Watch the credits	Досмотреть титры	Додивитися титри	Abspann ansehen

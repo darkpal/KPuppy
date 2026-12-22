@@ -169,6 +169,8 @@ pub struct ItemPage {
     pub stuck: Cell<(f32, f32)>,
     /// The genre or person in focus.
     pub meta_focus: usize,
+    /// The person the focus was on last.
+    pub person_focus: usize,
     pub in_watchlist: bool,
     pub watchlist_busy: bool,
     pub folders: Option<Folders>,
@@ -214,6 +216,7 @@ impl ItemPage {
             went: Cell::default(),
             stuck: Cell::default(),
             meta_focus: 0,
+            person_focus: 0,
             in_watchlist: false,
             watchlist_busy: false,
             folders: None,
@@ -607,12 +610,19 @@ impl ItemPage {
     fn open_details(&mut self) {
         self.expanded = true;
         self.meta_focus = 0;
+        self.person_focus = 0;
         self.similar_scroll.snap(0.0);
         self.focus = if self.people().is_empty() { Focus::Details } else { Focus::Cast };
         if !self.similar_requested {
             self.similar_requested = true;
             self.wanted.push((Call::Similar(self.id), Ticket::Similar { id: self.id }));
         }
+    }
+
+    fn focus_person(&mut self, i: usize) {
+        self.focus = Focus::Cast;
+        self.meta_focus = i;
+        self.person_focus = i;
     }
 
     fn close_details(&mut self) {
@@ -720,29 +730,27 @@ impl ItemPage {
         }
     }
 
-    /// The full information: genres at the left, people at the right, one
-    /// under another, similar titles in a row below.
+    /// The full information, from top to bottom: the genres, the people in
+    /// one row, the similar titles in another. Down and Up go from one to
+    /// the next, however many people there are.
     fn press_details(&mut self, b: Button, now: f64) -> Outcome {
         let people = self.people().len();
         let genres = self.genres().len();
         let i = self.meta_focus;
         match (self.focus, b) {
             (_, Button::Back) => self.close_details(),
-            (Focus::Cast, Button::Up) if i > 0 => self.meta_focus = i - 1,
-            (Focus::Cast, Button::Down) if i + 1 < people => self.meta_focus = i + 1,
-            (Focus::Cast, Button::ChannelDown) => self.meta_focus = (i + 6).min(people.saturating_sub(1)),
-            (Focus::Cast, Button::ChannelUp) => self.meta_focus = i.saturating_sub(6),
-            (Focus::Cast, Button::Left) if genres > 0 => {
+            (Focus::Cast, Button::Left) if i > 0 => self.focus_person(i - 1),
+            (Focus::Cast, Button::Right) => self.focus_person((i + 1).min(people.saturating_sub(1))),
+            (Focus::Cast, Button::ChannelDown) => self.focus_person((i + 6).min(people.saturating_sub(1))),
+            (Focus::Cast, Button::ChannelUp) => self.focus_person(i.saturating_sub(6)),
+            (Focus::Cast, Button::Up) if genres > 0 => {
                 self.focus = Focus::Genres;
                 self.meta_focus = 0;
             }
             (Focus::Cast, Button::Ok) => return self.person(i),
             (Focus::Genres, Button::Left) if i > 0 => self.meta_focus = i - 1,
-            (Focus::Genres, Button::Right) if i + 1 < genres => self.meta_focus = i + 1,
-            (Focus::Genres, Button::Right) if people > 0 => {
-                self.focus = Focus::Cast;
-                self.meta_focus = 0;
-            }
+            (Focus::Genres, Button::Right) => self.meta_focus = (i + 1).min(genres.saturating_sub(1)),
+            (Focus::Genres, Button::Down) if people > 0 => self.focus_person(self.person_focus),
             (Focus::Genres, Button::Ok) => {
                 if let Some(g) = self.genres().get(i) {
                     return Outcome::Genre { id: g.id, kind: self.kind().to_owned() };
@@ -753,12 +761,9 @@ impl ItemPage {
                 self.focus_similar(self.similar_focus + 1, now)
             }
             (Focus::Similar, Button::Right) => self.similar_scroll.bump(crate::browse::EDGE_PUSH, now),
+            (Focus::Similar, Button::Up) if people > 0 => self.focus_person(self.person_focus),
             (Focus::Similar, Button::Up) => {
-                self.focus = match (people, genres) {
-                    (0, 0) => Focus::Details,
-                    (0, _) => Focus::Genres,
-                    _ => Focus::Cast,
-                };
+                self.focus = if genres > 0 { Focus::Genres } else { Focus::Details };
                 self.meta_focus = 0;
             }
             (Focus::Similar, Button::Ok) => {
@@ -865,10 +870,7 @@ impl ItemPage {
                 self.focus = Focus::Genres;
                 self.meta_focus = i;
             }
-            Hit::Person(i) => {
-                self.focus = Focus::Cast;
-                self.meta_focus = i;
-            }
+            Hit::Person(i) => self.focus_person(i),
             Hit::Similar(i) => {
                 self.focus = Focus::Similar;
                 self.similar_focus = i;
@@ -1010,9 +1012,9 @@ mod tests {
         p.press(Button::Up, None, 1.0);
         assert_eq!(p.focus, Play);
         assert_eq!(p.press(Button::Left, None, 1.0), Outcome::Menu);
-        // The genres are on the full information, left of the people.
+        // The genres are on the full information, above the people.
         p.press(Button::Down, None, 1.0);
-        p.press(Button::Left, None, 1.0);
+        p.press(Button::Up, None, 1.0);
         assert_eq!(p.focus, Genres);
         assert_eq!(p.press(Button::Ok, None, 1.0), Outcome::Genre { id: 5, kind: "serial".into() });
         assert_eq!(p.press(Button::Left, None, 1.0), Outcome::Menu);
@@ -1075,11 +1077,18 @@ mod tests {
         assert!(p.wanted.iter().any(|(_, t)| *t == Ticket::Similar { id: 77 }));
         let items: Vec<Item> = (1..=8).map(|id| Item { id, ..Default::default() }).collect();
         p.answer(&Ticket::Similar { id: 77 }, &Ok(Arc::new(Data::Items(items))), None);
-        // Down through the people to the similar titles, one row of them.
-        for _ in 0..p.people().len() {
-            p.press(Button::Down, None, 1.0);
-        }
+        // However many people, one press passes them.
+        assert!(p.people().len() > 2 && !p.genres().is_empty());
+        p.press(Button::Right, None, 1.0);
+        p.press(Button::Down, None, 1.0);
         assert_eq!((p.focus, p.similar_focus), (Focus::Similar, 0));
+        p.press(Button::Up, None, 1.0);
+        assert_eq!((p.focus, p.meta_focus), (Focus::Cast, 1), "back at the same person");
+        p.press(Button::Up, None, 1.0);
+        assert_eq!((p.focus, p.meta_focus), (Focus::Genres, 0));
+        p.press(Button::Down, None, 1.0);
+        assert_eq!((p.focus, p.meta_focus), (Focus::Cast, 1));
+        p.press(Button::Down, None, 1.0);
         for _ in 0..9 {
             p.press(Button::Right, None, 1.0);
         }

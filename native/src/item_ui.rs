@@ -42,12 +42,16 @@ const FIRST_PART: f64 = 0.06;
 const NEXT_PART: f64 = 0.045;
 
 // The full information.
-const PEOPLE_X: f32 = 1284.0;
-const PEOPLE_Y: f32 = 152.0;
-const PERSON: f32 = 52.0;
-const PEOPLE_SHOWN: usize = 8;
-const ROLE_RIGHT: f32 = 1240.0;
-const SIMILAR_Y: f32 = 606.0;
+const TEXT_Y: f32 = 158.0;
+const PLOT_W: f32 = 860.0;
+/// The facts at the right: their names, then what they are.
+const FACTS_X: f32 = 1108.0;
+const FACT_X: f32 = 1280.0;
+const FACT_LINE: f32 = 38.0;
+/// The people, in one row above the similar titles.
+const PEOPLE_Y: f32 = 458.0;
+const PEOPLE_H: f32 = 148.0;
+const PERSON_GAP: f32 = 44.0;
 
 /// The picture for the whole screen.
 fn frame_of(page: &ItemPage, view: (f32, f32), s: f32) -> Option<stage::Picture> {
@@ -566,57 +570,48 @@ fn draw_details(
     let base = p.gfx.alpha;
     // The text at the left waits until the title has passed over its place.
     let text_a = ((more - 0.86) / 0.14).clamp(0.0, 1.0);
-    let plot = d.plot.trim();
-    let mut w = 780.0;
-    let mut lines = p.lines(REGULAR, 28.0, plot, w, 8);
-    if lines.len() > 7 {
-        // A long one gets a wider column and all its lines.
-        w = 900.0;
-        lines = p.lines(REGULAR, 28.0, plot, w, 40);
-    }
+    let lines = p.lines(REGULAR, 28.0, d.plot.trim(), PLOT_W, 40);
     let facts = fact_rows(page, lang);
-    // Measured first: the titles below stand under the longer side.
-    let plot_h = if lines.is_empty() { 0.0 } else { 40.0 * lines.len() as f32 + 26.0 };
-    let mut facts_h = 0.0;
+    let right = view.0 - theme::RIGHT;
+    let genres = genre_places(p, page, FACT_X, right);
+    // Measured first: the rows below stand under the longer side.
     let fact_lines: Vec<Vec<String>> = facts
         .iter()
-        .map(|(name, value)| {
-            let most = if *name == "factGenres" { 1 } else { 2 };
-            let lines = p.lines(REGULAR, 26.0, value, w - 194.0, most);
-            facts_h += 38.0 * lines.len().max(1) as f32 + 6.0;
-            lines
+        .map(|(name, value)| match *name {
+            "factGenres" => vec![String::new(); genres.last().map_or(1, |g| g.2 + 1)],
+            _ => p.lines(REGULAR, 26.0, value, right - FACT_X, 2),
         })
         .collect();
-    let similar_y = SIMILAR_Y.max(158.0 + plot_h + facts_h + 26.0);
-    // Down at the similar titles the page moves up until they are whole.
-    let away = if page.focus == Focus::Similar { (similar_y + 58.0 + 408.0 + 92.0 - view.1).max(0.0) } else { 0.0 };
-    let scroll = p.motion.to(Key("card", page.serial, 3), away, SCROLL);
+    let facts_h: f32 = fact_lines.iter().map(|l| FACT_LINE * l.len().max(1) as f32 + 6.0).sum();
+    let people_y = PEOPLE_Y.max(TEXT_Y + facts_h.max(40.0 * lines.len() as f32) + 30.0);
+    let similar_y = people_y + if page.people().is_empty() { 0.0 } else { PEOPLE_H };
+    // Down at a row the page moves up until it is whole.
+    let below = match page.focus {
+        Focus::Similar => similar_y + 58.0 + 408.0 + 92.0,
+        Focus::Cast => people_y + PEOPLE_H,
+        _ => 0.0,
+    };
+    let scroll = p.motion.to(Key("card", page.serial, 3), (below - view.1).max(0.0), SCROLL);
     let base_shift = p.gfx.shift_y;
     p.gfx.shift_y = base_shift - p.px(scroll);
 
     p.gfx.alpha = base * text_a;
-    let mut y = 158.0;
-    for line in &lines {
-        p.text_box(REGULAR, 28.0, 40.0, LEFT, y, line, theme::TEXT_BODY, w + 20.0);
-        y += 40.0;
-    }
-    if !lines.is_empty() {
-        y += 26.0;
-    }
-    for ((name, _), lines) in facts.iter().zip(&fact_lines) {
-        p.text_box(REGULAR, 26.0, 38.0, LEFT, y, tr(lang, name), theme::TEXT_2, 180.0);
-        let x = LEFT + 194.0;
-        if *name == "factGenres" {
-            draw_genres(p, page, x, y, live);
-        } else {
-            for (i, line) in lines.iter().enumerate() {
-                p.text_box(REGULAR, 26.0, 38.0, x, y + 38.0 * i as f32, line, WHITE, w - 180.0);
-            }
-        }
-        y += 38.0 * lines.len().max(1) as f32 + 6.0;
+    for (i, line) in lines.iter().enumerate() {
+        p.text_box(REGULAR, 28.0, 40.0, LEFT, TEXT_Y + 40.0 * i as f32, line, theme::TEXT_BODY, PLOT_W + 20.0);
     }
     p.gfx.alpha = base;
-    draw_people(p, page, live);
+    let mut y = TEXT_Y;
+    for ((name, _), lines) in facts.iter().zip(&fact_lines) {
+        p.text_box(REGULAR, 26.0, FACT_LINE, FACTS_X, y, tr(lang, name), theme::TEXT_2, FACT_X - FACTS_X - 10.0);
+        if *name == "factGenres" {
+            draw_genres(p, page, &genres, y, live);
+        }
+        for (i, line) in lines.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
+            p.text_box(REGULAR, 26.0, FACT_LINE, FACT_X, y + FACT_LINE * i as f32, line, WHITE, right - FACT_X + 20.0);
+        }
+        y += FACT_LINE * lines.len().max(1) as f32 + 6.0;
+    }
+    draw_people(p, page, people_y, live, view);
     draw_similar(p, page, similar_y, more, live, view);
     p.gfx.shift_y = base_shift;
     let _ = item;
@@ -662,29 +657,41 @@ fn fact_rows(page: &ItemPage, lang: Lang) -> Vec<(&'static str, String)> {
     out
 }
 
-/// The genres, each of which opens its catalog.
-fn draw_genres(p: &mut Painter, page: &ItemPage, x: f32, y: f32, live: bool) {
-    let mut at = x;
-    let genres = page.genres();
-    for (i, g) in genres.iter().enumerate() {
+/// The genres' names, where each stands and on which line.
+fn genre_places(p: &mut Painter, page: &ItemPage, x: f32, right: f32) -> Vec<(String, f32, usize)> {
+    let (mut at, mut line) = (x, 0);
+    let mut out = Vec::new();
+    for (i, g) in page.genres().iter().enumerate() {
         let name = if i == 0 { g.title.clone() } else { uncapital(&g.title) };
         let w = p.measure(REGULAR, 26.0, &name);
+        if at > x && at + w > right {
+            (at, line) = (x, line + 1);
+        }
+        out.push((name, at, line));
+        at += w + p.measure(REGULAR, 26.0, ",") + 8.0;
+    }
+    out
+}
+
+/// The genres, each of which opens its catalog.
+fn draw_genres(p: &mut Painter, page: &ItemPage, places: &[(String, f32, usize)], y: f32, live: bool) {
+    for (i, (name, x, line)) in places.iter().enumerate() {
+        let (x, y) = (*x, y + FACT_LINE * *line as f32);
+        let w = p.measure(REGULAR, 26.0, name);
         let on = live && page.focus == Focus::Genres && page.meta_focus == i;
         let id = look::name_of("genre", page.serial, i as u64);
-        let rect = [at - 12.0, y - 2.0, w + 24.0, 42.0];
+        let rect = [x - 12.0, y - 2.0, w + 24.0, 42.0];
         let held = look::held(p, id, on).clamp(0.0, 1.0);
         p.round_rect(rect[0], rect[1], rect[2], rect[3], 10.0, alpha(Color([255, 255, 255, 46]), held));
-        p.text_box(REGULAR, 26.0, 38.0, at, y, &name, WHITE, w + 4.0);
+        p.text_box(REGULAR, 26.0, FACT_LINE, x, y, name, WHITE, w + 4.0);
         if on {
             look::focus_button(p, id, rect, 10.0);
         }
         if live {
             add_hit(p, page, rect, Hit::Genre(i));
         }
-        at += w;
-        if i + 1 < genres.len() {
-            let c = alpha(WHITE, 1.0 - held);
-            at += p.text_box(REGULAR, 26.0, 38.0, at, y, ",", c, 20.0) + 8.0;
+        if i + 1 < places.len() {
+            p.text_box(REGULAR, 26.0, FACT_LINE, x + w, y, ",", alpha(WHITE, 1.0 - held), 20.0);
         }
     }
 }
@@ -695,51 +702,59 @@ fn add_hit(p: &Painter, page: &ItemPage, rect: [f32; 4], hit: Hit) {
     page.hits.borrow_mut().push(([rect[0] + dx, rect[1] + dy, rect[2], rect[3]], hit));
 }
 
-/// The people, one under another: directors, then the cast. The list moves
-/// under the focus.
-fn draw_people(p: &mut Painter, page: &ItemPage, live: bool) {
-    let lang = p.lang;
+/// The people in one row: directors, then the cast. It runs under the focus
+/// as the rows of posters do; what they did stays over them.
+fn draw_people(p: &mut Painter, page: &ItemPage, y: f32, live: bool, view: (f32, f32)) {
     let people = page.people();
     if people.is_empty() {
         return;
     }
     let directors = page.directors();
-    let focused = live && page.focus == Focus::Cast;
-    let first = if page.focus == Focus::Cast { (page.meta_focus + 3).saturating_sub(PEOPLE_SHOWN) } else { 0 };
-    let first = first.min(people.len().saturating_sub(PEOPLE_SHOWN));
-    let scroll = p.motion.to(Key("card", page.serial, 4), first as f32 * PERSON, SCROLL);
-    let place = |i: usize| PEOPLE_Y + i as f32 * PERSON + if i >= directors && directors > 0 { 12.0 } else { 0.0 };
-    let bottom = PEOPLE_Y + PEOPLE_SHOWN as f32 * PERSON + 12.0;
-    let base = p.gfx.alpha;
+    let mut end = 0.0;
+    let mut places = Vec::with_capacity(people.len());
     for (i, name) in people.iter().enumerate() {
-        let y = place(i) - scroll;
-        // Those that leave the list go out at its ends.
-        let shown = ((y - PEOPLE_Y + PERSON) / PERSON).min((bottom - y) / PERSON).clamp(0.0, 1.0);
-        if shown <= 0.0 {
-            continue;
-        }
-        p.gfx.alpha = base * shown;
-        if i == 0 || i == directors {
-            let key = if i < directors { "roleDirector" } else { "roleCast" };
-            let role = tr(lang, key);
-            let w = p.measure(REGULAR, 28.0, role);
-            p.text_box(REGULAR, 28.0, 46.0, ROLE_RIGHT - w, y, role, theme::TEXT_2, w + 2.0);
+        if i == directors && directors > 0 {
+            end += 28.0;
         }
         let w = p.measure(MEDIUM, 32.0, name).min(560.0);
+        places.push((end, w));
+        end += w + PERSON_GAP;
+    }
+    let room = view.0 - theme::RIGHT - LEFT;
+    let (x, w) = places[page.person_focus.min(people.len() - 1)];
+    let to = (x + w / 2.0 - room * 0.55).clamp(0.0, (end - PERSON_GAP - room).max(0.0));
+    let scroll = p.motion.to(Key("card", page.serial, 4), to, SCROLL);
+    p.beside(LEFT);
+    let label = |p: &mut Painter, x: f32, key: &'static str| {
+        p.text_box(REGULAR, 26.0, 34.0, LEFT + x, y, tr(p.lang, key), theme::TEXT_2, 400.0);
+    };
+    if directors > 0 {
+        label(p, places[0].0 - scroll, "roleDirector");
+    }
+    if directors < people.len() {
+        // At the left while the rest of them pass.
+        label(p, (places[directors].0 - scroll).max(0.0), "roleCast");
+    }
+    let focused = live && page.focus == Focus::Cast;
+    for (i, (name, &(x, w))) in people.iter().zip(&places).enumerate() {
+        let x = LEFT + x - scroll;
+        if x > view.0 || x + w < LEFT - 62.0 {
+            continue;
+        }
         let on = focused && page.meta_focus == i;
         let id = look::name_of("person", page.serial, i as u64);
-        let rect = [PEOPLE_X - 16.0, y, w + 32.0, 46.0];
+        let rect = [x - 16.0, y + 46.0, w + 32.0, 48.0];
         let held = look::held(p, id, on).clamp(0.0, 1.0);
         p.round_rect(rect[0], rect[1], rect[2], rect[3], 10.0, alpha(Color([255, 255, 255, 46]), held));
-        p.text_box(MEDIUM, 32.0, 46.0, PEOPLE_X, y, name, WHITE, w + 2.0);
+        p.text_box(MEDIUM, 32.0, 48.0, x, rect[1], name, WHITE, w + 2.0);
         if on {
             look::focus_button(p, id, rect, 10.0);
         }
-        if live && shown > 0.5 {
+        if live {
             add_hit(p, page, rect, Hit::Person(i));
         }
     }
-    p.gfx.alpha = base;
+    p.whole();
 }
 
 /// A row of titles like this one.

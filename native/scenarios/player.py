@@ -45,7 +45,7 @@ FREE_TO_USE = ("", APP_ID, "com.webos.app.livetv", "com.webos.app.home")
 START_FREE_MB = 500
 STOP_FREE_MB = 300
 # The player's progress bar in 1920×1080 units (native/src/player_ui.rs).
-BAR_LEFT, BAR_RIGHT, BAR_Y = 90, 1830, 898
+BAR_LEFT, BAR_RIGHT, BAR_Y = 90, 1830, 865
 
 
 class Stop(Exception):
