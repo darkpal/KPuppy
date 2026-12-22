@@ -3,7 +3,7 @@
 ![License](https://img.shields.io/badge/license-MIT-blue)
 ![webOS](https://img.shields.io/badge/webOS-5.4%2B-green)
 
-KinoPub client for LG webOS TV — movies, series, Live TV, collections, and a remote-friendly player.
+Kino.watch (formerly KinoPub) client for LG webOS TV — movies, series, Live TV, collections, and a remote-friendly player.
 
 Based on [twttr/KPuppy](https://github.com/twttr/KPuppy). This fork: https://github.com/darkpal/KPuppy
 
