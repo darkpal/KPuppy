@@ -46,6 +46,7 @@ native/
     text.rs, fonts.rs         fontdue text rendering with a layout cache
     icons.rs                  line icons and rating logos from SVG paths
     images.rs                 posters: download, disk cache, JPEG, scaling, texture budget
+                              (JPEG and WebP by libjpeg-turbo and libwebp, csrc/jpeg.c)
     theme.rs                  colours, margins and radii of the interface
     motion.rs, anim.rs        springs: everything that moves, the one focus frame; scrolling
     look.rs                   parts of the interface: posters, frames, buttons, hints, facts
@@ -61,17 +62,20 @@ native/
     browse_ui.rs              drawing of those screens, sign-in, clock, frame counter
     pages.rs, *_page.rs       the menu's other pages: watching, history, bookmarks,
                               collections, search, settings, live TV
-    cardgrid.rs, covers.rs    grids of posters and of collections and folders
+    cardgrid.rs, covers.rs    grids of posters and of the bookmark folders
+    names.rs                  the list of collections, in two columns
     lists.rs, keyboard.rs     lists that page in, the on-screen keyboard
     details.rs, store.rs      a title's details; places, voices and qualities remembered
     item.rs, item_ui.rs       a film's card, its full information
+    people.rs                 photos of directors and actors: TMDB, Wikipedia, Wikidata
     seasons.rs                the episodes of a series, seasons as tabs
     player.rs, player_ui.rs   the player: state and keys; what stands over the video
     media.rs, luna.rs         playback through the TV's media server over the system bus
+    live.rs                   live channels whose playlists the TV cannot play as they are
+    voice.rs                  speech recognition by the TV, in one press
     sysplayer.rs              handing a title to the TV's own player
     subtitles.rs, settings.rs subtitle files; the app's own settings
     i18n.rs, locale.rs        the four languages, the TV's menu language
-    anim.rs                   ease-out scrolling
     app.rs, input.rs          state, screen stack, remote keys, exit rules
     journal.rs                journal on disk, data cleaning, crash records
     report.rs                 the report (JSON for the relay, pages for the TV)
@@ -89,7 +93,8 @@ native/
                               cut down by scripts/cut-fonts.py
   assets/i18n.tsv             the web app's strings (scripts/import-translations.py)
   assets/i18n-native.tsv      strings only the native app has
-  testdata/                   test posters (public domain) and titles, for tests and the fake server
+  testdata/                   test posters (public domain), drawn portraits and titles, for tests
+                              and the fake server
   webos/                      appinfo.json template and icons
   scripts/
     build-webos.sh            ARM build, ELF check, IPK and Homebrew manifest
@@ -97,6 +102,7 @@ native/
     check-elf.py              verifies the binary can load on the TV
     import-translations.py    copies the web app's strings to assets/i18n.tsv
     cut-fonts.py              makes assets/fonts from the whole Fira Sans families
+    licenses.py               the notices of the libraries inside, for the package
     film.sh                   records a film of the interface on a computer
   scenarios/                  scenario tests over the control channel, fake KinoPub server
   report-relay/               the report relay (one function, own README)
@@ -122,7 +128,7 @@ The rules the screens follow (the owner chose the direction on 21 December
   frame; a value not asked for in a frame is forgotten.
 - **Nothing is cut.** A page goes while the next one comes: a poster grows
   into the film's frame and returns to its place, the three posters of a
-  collection fly to their places in its grid and back (`covers::fly`), the
+  bookmark folder fly to their places in its grid and back (`covers::fly`), the
   title travels to the top, rows dissolve at the edges (`Painter::under`,
   `Painter::beside`), cards go to their new places when a list is sorted,
   and the page a film was started from stays until there is a picture.
@@ -137,7 +143,9 @@ a card opens from the home screen (`overdraw`, `overdraw_max` in `STATS`).
 Layers that something opaque covers, or that cannot be seen, are not drawn;
 the few quads that fill the screen have short shader programs of their own;
 and at most two lights fade over one another, however fast a row is run
-through.
+through. While nothing on the screen changes, no more than ten frames a
+second are drawn (25 in the player), until something does or a key is
+pressed (`Gfx::same_frames`): nothing endless may move on a page at rest.
 
 ## Running on a computer
 
@@ -183,6 +191,10 @@ installed in; on a computer, SDL's preference path):
 | `kinopub-session.json` | access and refresh tokens, mode 0600 | the app only: never read by tools, never in reports |
 | `home.json` | the last home screen, mode 0600 | the next start, shown until fresh rows arrive |
 | `posters/` | downloaded posters by a hash of their address, at most 150 MB (oldest go first) | the app |
+| `playback.json` | places, voices and qualities chosen, by title, mode 0600 | the app |
+| `searches.json` | recent searches, mode 0600 | the app |
+| `people.json` | whose photo is where, for three months, mode 0600 | the app |
+| `tmdb.txt` | the owner's key for TMDB, put there by hand; without it photos come from Wikipedia | the app only |
 | `system-language` | the TV's menu language found last time | the next start |
 | `settings.json` | the app's own settings: default quality, player, «Continue watching», the menu kept open, the language chosen | the app |
 | `device-registration` | how the device was registered with KinoPub | the app |
@@ -194,12 +206,16 @@ What the app sends: the requests of the web app (src/api/kinopub.ts) with
 its client id, and the same device registration as the web app on that TV
 (`Kinopub TV`, the web engine's Chrome build as hardware, `Web OS TV
 (Kinopub TV)`, and its user agent), so KinoPub lists the native app like
-the web app, without the app's name. The journal records each request as
+the web app, without the app's name. When the full information of a title
+is opened, the names of its directors and actors and its number on IMDb go
+to TMDB, or to the Russian Wikipedia and Wikidata, for their photos
+(`people.rs`). The journal records each request as
 method, path with numbers replaced by `{id}`, parameter names without
 values, status, time and size; never tokens, codes, account names, titles
 or ids of what was watched.
 
-Logging out deletes the tokens and the saved home screen. A refresh that
+Logging out deletes the tokens, the saved home screen, the recent searches
+and the list of photos. A refresh that
 fails for lack of network keeps the session (the web app would sign out);
 only a server that refuses the refresh ends it.
 
