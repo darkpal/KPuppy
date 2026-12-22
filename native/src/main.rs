@@ -38,6 +38,7 @@ mod keyboard;
 mod kinopub;
 mod light;
 mod lists;
+mod live;
 mod livetv_page;
 mod locale;
 mod look;
@@ -1011,6 +1012,7 @@ fn main() {
                 stage: &mut stage,
                 pressed: app.flash(input::Button::Ok, now),
                 starting: false,
+                starting_slow: false,
                 live: true,
                 pointer: app.pointer(now),
             };
@@ -1889,12 +1891,6 @@ mod test_build {
                     let event = if away { HIDDEN } else { RESTORED };
                     app.handle(&crate::sdl::Event::Window { event, data1: 0, data2: 0 }, now, sdl);
                     format!("{{\"ok\":true,\"visible\":{}}}", app.visible)
-                }
-                Command::Check => {
-                    if let Some(p) = &mut app.player {
-                        p.explain();
-                    }
-                    "{\"ok\":true}".to_owned()
                 }
                 Command::Lose(n) => {
                     crate::player::TAKEN.store(n, std::sync::atomic::Ordering::Relaxed);

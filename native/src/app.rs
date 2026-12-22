@@ -801,7 +801,7 @@ impl App {
     fn play_live(&mut self, url: String, title: String, now: f64) {
         let place = self.browse.pages.livetv.index;
         let kind = crate::player::stream_kind(&url);
-        let mut player = Player::trailer(url, title, now, &self.store);
+        let mut player = Player::live(url, title, now, &self.store);
         player.log.push(format!("live channel at place {place}: {kind}"));
         self.player = Some(player);
         self.push(Screen::Player, now);
@@ -856,10 +856,11 @@ impl App {
         let id = p.request.id;
         if let Some(api) = &mut self.api {
             for (call, ticket) in p.wanted.drain(..) {
-                if matches!(call, Call::MarkTime { .. } | Call::Playlist(_)) {
+                if matches!(call, Call::MarkTime { .. }) {
                     api.request(call, ticket);
                 }
             }
+            api.leave_live();
             if id != 0 {
                 // invalidatePlaybackLists, and the card's progress.
                 api.invalidate("watching");

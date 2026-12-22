@@ -43,6 +43,15 @@ const TAKE_TRIES: u8 = 5;
 /// Seconds after which a stream that has not started is explained in the
 /// journal.
 const SLOW_START: f64 = 8.0;
+/// A live channel the media server gave up is loaded again after this long;
+const CHANNEL_AGAIN: f64 = 1.0;
+/// so is one that has been there this long and shows nothing;
+const CHANNEL_STUCK: f64 = 12.0;
+/// so many times in all, and no longer than this.
+const CHANNEL_LOADS: u8 = 5;
+const CHANNEL_PATIENCE: f64 = 60.0;
+/// After this long the page tells that the channel is being started.
+const CHANNEL_SLOW: f64 = 4.0;
 /// The next episode card shows this long before the end … (proposal 8)
 pub const NEXT_CARD_BEFORE: f64 = 20.0;
 /// … and counts down this long.
@@ -247,6 +256,8 @@ pub enum Problem {
     Unplayable,
     /// KinoPub gave no stream for it.
     NoStream,
+    /// The live channel does not answer, or its stream does not come.
+    Channel,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -343,6 +354,20 @@ pub struct VideoInfo {
     pub fps: f32,
 }
 
+/// A live channel on its way to the screen (src/live.rs).
+#[derive(Clone, Debug, Default)]
+struct Channel {
+    /// Since when its picture has been waited for.
+    since: f64,
+    /// What it said of itself, and when; None: it has not answered yet.
+    found: Option<(crate::live::Found, f64)>,
+    /// How often its stream was loaded, when last, and when to load it
+    /// again.
+    loads: u8,
+    loaded_at: f64,
+    again_at: Option<f64>,
+}
+
 pub struct Player {
     pub request: PlayRequest,
     /// For the TV's own player: the device's stream type, no voice by
@@ -350,6 +375,8 @@ pub struct Player {
     pub system: bool,
     /// A trailer: no position, voices or subtitles.
     pub trailer: Option<String>,
+    /// A live channel.
+    channel: Option<Channel>,
     pub phase: Phase,
     /// "Local / Original", or a channel's name.
     pub title: String,
@@ -457,6 +484,7 @@ impl Player {
             request,
             system: false,
             trailer: None,
+            channel: None,
             phase: Phase::Preparing,
             title: String::new(),
             version: None,
@@ -572,6 +600,16 @@ impl Player {
         p
     }
 
+    /// A live channel plays its address as it is, too (handlePlayTrailer);
+    /// at the same time it is asked what it is.
+    pub fn live(url: String, title: String, now: f64, store: &Store) -> Player {
+        let mut p = Player::trailer(url.clone(), title, now, store);
+        p.log.clear();
+        p.channel = Some(Channel { since: now, ..Channel::default() });
+        p.wanted.push((Call::Live(url), Ticket::Live));
+        p
+    }
+
     /// The title in one line, for the TV's own player.
     pub fn whole_title(&self) -> String {
         match &self.version {
@@ -620,6 +658,13 @@ impl Player {
                 }
                 self.resolve(store);
                 false
+            }
+            Ticket::Live => {
+                if let (Some(c), Ok(Data::Live(found))) = (&mut self.channel, answer.as_deref()) {
+                    // When: the next frame puts that in.
+                    c.found = Some((found.clone(), f64::NAN));
+                }
+                true
             }
             Ticket::MarkTime => {
                 self.mark_inflight = false;
@@ -829,9 +874,83 @@ impl Player {
                 self.position = self.playback.start as f64;
                 self.position_at = now;
                 self.log.push("stream asked for".into());
+                if let Some(c) = &mut self.channel {
+                    c.loads += 1;
+                    c.loaded_at = now;
+                    c.again_at = None;
+                }
             }
             Err(e) => self.fail(Problem::Unplayable, &crate::media::without_urls(&e)),
         }
+    }
+
+    /// A live channel that is not there yet: through the app if the media
+    /// server would wait for ever, once more if it gave up, or the message
+    /// that the channel does not come.
+    fn tune(&mut self, open: &Opener, now: f64) {
+        let Some(c) = &mut self.channel else { return };
+        let mut relay = None;
+        if let Some((found, at)) = &mut c.found {
+            if at.is_nan() {
+                *at = now;
+            }
+            relay = found.relay.take();
+        }
+        let ready = c.found.as_ref().map(|(f, at)| (f.ready, now - at));
+        let (waited, asked) = (now - c.since, now - c.loaded_at);
+        let stuck = ready.is_some_and(|(ready, known)| ready && known.min(asked) >= CHANNEL_STUCK);
+        if relay.is_some() || (self.stream.is_some() && stuck && c.loads < CHANNEL_LOADS) {
+            c.again_at = Some(now);
+            c.loads *= u8::from(relay.is_none());
+            if let Some(url) = relay {
+                self.log.push("the channel goes through the app".into());
+                self.playback.url = url;
+            } else {
+                self.log.push("nothing of the channel shows: once more".into());
+                self.explain();
+            }
+            self.release_stream();
+            return;
+        }
+        let (loads, again_at) = (c.loads, c.again_at);
+        if self.stream.is_some() {
+            if waited >= CHANNEL_PATIENCE {
+                self.explain();
+                self.release_stream();
+                self.fail(Problem::Channel, "the channel does not come");
+            }
+        } else if self.window.is_some() {
+            // Not before the channel itself has answered.
+            let due = ready.is_some() && again_at.is_some_and(|at| now >= at) && self.releasing.is_empty();
+            if ready.is_some_and(|(ready, _)| !ready) || loads >= CHANNEL_LOADS || waited >= CHANNEL_PATIENCE {
+                self.fail(Problem::Channel, "the channel does not come");
+            } else if due {
+                self.open_stream(open, now);
+            }
+        }
+    }
+
+    /// The media server gave a live channel up: true if it is to be loaded
+    /// once more.
+    fn channel_again(&mut self, now: f64) -> bool {
+        let Some(c) = &mut self.channel else { return false };
+        if self.started {
+            // It played, then broke off: a new wait.
+            (c.since, c.loads) = (now, 0);
+        }
+        if c.loads >= CHANNEL_LOADS || now - c.since >= CHANNEL_PATIENCE {
+            return false;
+        }
+        c.again_at = Some(now + CHANNEL_AGAIN);
+        self.log.push("the channel is loaded again".into());
+        self.phase = Phase::Loading;
+        (self.started, self.playing, self.buffering) = (false, false, false);
+        true
+    }
+
+    /// A live channel that takes long to come.
+    pub fn slow_channel(&self, now: f64) -> bool {
+        self.phase == Phase::Loading && self.channel.as_ref().is_some_and(|c| now - c.since >= CHANNEL_SLOW)
     }
 
     fn release_stream(&mut self) {
@@ -868,6 +987,9 @@ impl Player {
         if self.lost && !self.away && free && now >= self.again_at {
             self.lost = false;
             self.open_stream(open, now);
+        }
+        if self.phase == Phase::Loading && !self.started && !self.lost && !self.away {
+            self.tune(open, now);
         }
         if self.phase != Phase::Playing {
             return Outcome::None;
@@ -1003,8 +1125,10 @@ impl Player {
                 self.release_stream();
                 if self.away || (text.contains("policy action") && self.again < TAKE_TRIES) {
                     self.lose(now);
-                } else {
-                    self.fail(Problem::Unplayable, "the media server refused");
+                } else if !self.channel_again(now) {
+                    let live = self.channel.is_some();
+                    let problem = if live { Problem::Channel } else { Problem::Unplayable };
+                    self.fail(problem, "the media server refused");
                 }
             }
             Event::Other(_) => {}
@@ -1193,20 +1317,12 @@ impl Player {
     }
 
     /// What the media server said of a stream that does not play, for the
-    /// journal; a live channel is also asked whether it answers at all.
-    pub fn explain(&mut self) {
+    /// journal.
+    fn explain(&mut self) {
         let raw = self.stream.as_ref().map(|s| s.raw()).unwrap_or_default();
         for line in &raw[raw.len().saturating_sub(8)..] {
             self.log.push(format!("  media server: {line}"));
         }
-        if self.is_live() && self.playback.url.contains(".m3u8") {
-            self.wanted.push((Call::Playlist(self.playback.url.clone()), Ticket::Playlist));
-        }
-    }
-
-    /// A channel: an address alone, with no length.
-    fn is_live(&self) -> bool {
-        self.request.id == 0 && self.version.is_none()
     }
 
     /// Leaving: the position goes to the server; the stream unloads.
@@ -1538,6 +1654,12 @@ impl Player {
                     self.log.push("retry".into());
                     self.phase = Phase::Loading;
                     self.started = false;
+                    if let Some(c) = &mut self.channel {
+                        // From the beginning, by its own address.
+                        *c = Channel { since: now, ..Channel::default() };
+                        self.playback.url = self.trailer.clone().unwrap_or_default();
+                        self.wanted.push((Call::Live(self.playback.url.clone()), Ticket::Live));
+                    }
                     let url = self.playback.url.clone();
                     self.playback.start = self.position as u32;
                     self.playback.url = url;
@@ -2414,6 +2536,147 @@ mod tests {
         p.press(Button::Back, false, &mut store, &open, 1.0);
         assert!(p.wanted.is_empty(), "no marktime for a trailer");
         assert_eq!(stream_kind("https://t/x.mp4"), "file");
+    }
+
+    /// Streams that say what the test tells them, and the addresses asked for.
+    #[derive(Clone, Default)]
+    struct Told(std::rc::Rc<std::cell::RefCell<(Vec<String>, Vec<Event>)>>);
+
+    impl Stream for Told {
+        fn play(&mut self) {}
+        fn pause(&mut self) {}
+        fn seek(&mut self, _ms: i64) {}
+        fn select_audio(&mut self, _index: usize) {}
+        fn poll(&mut self) -> Vec<Event> {
+            std::mem::take(&mut self.0.borrow_mut().1)
+        }
+        fn unload(&mut self) {}
+        fn released(&mut self) -> bool {
+            true
+        }
+    }
+
+    impl Told {
+        fn opener(&self) -> Box<Opener> {
+            let told = self.clone();
+            Box::new(move |uri: &str, _w: &str| {
+                told.0.borrow_mut().0.push(uri.to_owned());
+                Ok(Box::new(told.clone()) as Box<dyn Stream>)
+            })
+        }
+        fn says(&self, e: Event) {
+            self.0.borrow_mut().1.push(e);
+        }
+        fn asked(&self) -> Vec<String> {
+            self.0.borrow().0.clone()
+        }
+    }
+
+    const CHANNEL: &str = "https://t/live.m3u8";
+
+    fn channel(store: &Store, open: &Opener) -> Player {
+        let mut p = Player::live(CHANNEL.into(), "T".into(), 0.0, store);
+        assert_eq!(p.wanted, [(Call::Live(CHANNEL.into()), Ticket::Live)]);
+        p.wanted.clear();
+        p.attach("w", open, 0.0);
+        p
+    }
+
+    fn found(p: &mut Player, store: &mut Store, ready: bool, relay: Option<&str>) {
+        let found = crate::live::Found { ready, relay: relay.map(str::to_owned) };
+        p.answer(&Ticket::Live, &Ok(Arc::new(Data::Live(found))), store);
+    }
+
+    /// KinoPub starts some channels only when they are asked for: the media
+    /// server gives up, the channel comes later.
+    #[test]
+    fn a_channel_that_comes_late_is_loaded_again() {
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        let mut p = channel(&store, &open);
+        assert!(!p.slow_channel(3.0) && p.slow_channel(4.5));
+        told.says(Event::Error("Network Error".into()));
+        p.update(&mut store, &open, 10.0);
+        p.update(&mut store, &open, 15.0);
+        assert_eq!((&p.phase, told.asked().len()), (&Phase::Loading, 1), "not before the channel answers");
+        found(&mut p, &mut store, true, None);
+        p.update(&mut store, &open, 16.0);
+        assert_eq!(told.asked(), [CHANNEL, CHANNEL]);
+        told.says(Event::Playing);
+        p.update(&mut store, &open, 18.0);
+        assert!(p.playing && !p.slow_channel(30.0));
+        // It breaks off: once more, and soon.
+        told.says(Event::Error("Network Error".into()));
+        p.update(&mut store, &open, 500.0);
+        assert_eq!(p.phase, Phase::Loading);
+        p.update(&mut store, &open, 500.5);
+        assert_eq!(told.asked().len(), 2);
+        p.update(&mut store, &open, 501.1);
+        assert_eq!(told.asked().len(), 3);
+        // But not for ever.
+        for n in 0..40 {
+            told.says(Event::Error("Network Error".into()));
+            p.update(&mut store, &open, 502.0 + n as f64);
+        }
+        assert_eq!(p.phase, Phase::Failed(Problem::Channel));
+        assert_eq!(told.asked().len(), 2 + CHANNEL_LOADS as usize);
+        // «Retry» starts from the beginning.
+        p.press(Button::Ok, false, &mut store, &open, 600.0);
+        assert_eq!(p.phase, Phase::Loading);
+        assert_eq!(p.wanted, [(Call::Live(CHANNEL.into()), Ticket::Live)]);
+        p.update(&mut store, &open, 600.1);
+        assert_eq!(p.phase, Phase::Loading);
+    }
+
+    #[test]
+    fn a_channel_the_media_server_cannot_start_goes_through_the_app() {
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        let mut p = channel(&store, &open);
+        let relay = "http://127.0.0.1:1/x/1/live.m3u8";
+        found(&mut p, &mut store, true, Some(relay));
+        p.update(&mut store, &open, 1.0);
+        p.update(&mut store, &open, 1.02);
+        p.update(&mut store, &open, 1.04);
+        assert_eq!(told.asked(), [CHANNEL, relay]);
+        told.says(Event::Playing);
+        p.update(&mut store, &open, 3.0);
+        assert!(p.playing);
+        // «Retry» asks the channel itself again.
+        for n in 0..20 {
+            told.says(Event::Error("Network Error".into()));
+            p.update(&mut store, &open, 10.0 + 2.0 * n as f64);
+        }
+        assert_eq!(p.phase, Phase::Failed(Problem::Channel));
+        p.press(Button::Ok, false, &mut store, &open, 100.0);
+        assert_eq!(told.asked().last().unwrap(), CHANNEL);
+    }
+
+    #[test]
+    fn a_channel_that_shows_nothing_is_loaded_again_and_then_given_up() {
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        let mut p = channel(&store, &open);
+        found(&mut p, &mut store, true, None);
+        let mut now = 0.0;
+        while now < CHANNEL_PATIENCE {
+            assert_eq!(p.phase, Phase::Loading, "{now}");
+            now += 0.5;
+            p.update(&mut store, &open, now);
+        }
+        assert_eq!(p.phase, Phase::Failed(Problem::Channel));
+        assert_eq!(told.asked().len(), 5);
+        // One that is not there: as soon as the media server says so.
+        let told = Told::default();
+        let open = told.opener();
+        let mut p = channel(&store, &open);
+        found(&mut p, &mut store, false, None);
+        p.update(&mut store, &open, 2.0);
+        assert_eq!(p.phase, Phase::Loading, "the media server may still get it");
+        told.says(Event::Error("Network Error".into()));
+        p.update(&mut store, &open, 3.0);
+        p.update(&mut store, &open, 3.1);
+        assert_eq!(p.phase, Phase::Failed(Problem::Channel));
     }
 
     #[test]

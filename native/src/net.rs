@@ -69,8 +69,17 @@ impl std::fmt::Display for NetError {
 }
 
 /// Sends requests; tests replace it with recorded answers.
+/// An answer read as it comes: its status, its length if told, its body.
+pub type Open = (u16, Option<u64>, Box<dyn Read + Send>);
+
 pub trait Transport: Send + Sync {
     fn send(&self, request: &Request) -> Result<Response, NetError>;
+
+    /// Gets something long, to be read as it comes.
+    fn open(&self, url: &str) -> Result<Open, NetError> {
+        let r = self.send(&Request::get(url.to_owned()))?;
+        Ok((r.status, Some(r.body.len() as u64), Box::new(std::io::Cursor::new(r.body))))
+    }
 }
 
 /// Bodies larger than this are refused (an API page is under 200 KB, a
@@ -79,6 +88,8 @@ const MAX_BODY: u64 = 16 << 20;
 
 pub struct Http {
     agent: ureq::Agent,
+    /// For what is read as it comes: no limit for the whole of it.
+    long: ureq::Agent,
     user_agent: String,
 }
 
@@ -90,7 +101,11 @@ impl Http {
             .timeout(Duration::from_secs(20))
             .max_idle_connections_per_host(4)
             .build();
-        Http { agent, user_agent }
+        let long = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(15))
+            .build();
+        Http { agent, long, user_agent }
     }
 }
 
@@ -130,6 +145,17 @@ impl Transport for Http {
             Ok(_) => {}
         }
         Ok(Response { status, body, elapsed: started.elapsed() })
+    }
+
+    fn open(&self, url: &str) -> Result<Open, NetError> {
+        // As it is, not packed: its length is told.
+        let call = self.long.get(url).set("User-Agent", &self.user_agent).set("Accept-Encoding", "identity");
+        let r = match call.call() {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+            Err(ureq::Error::Transport(t)) => return Err(NetError::Connection(first_line(&t.to_string()))),
+        };
+        let length = r.header("Content-Length").and_then(|n| n.parse().ok());
+        Ok((r.status(), length, r.into_reader()))
     }
 }
 

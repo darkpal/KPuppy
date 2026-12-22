@@ -82,6 +82,7 @@ fn draw_pages(p: &mut Painter, app: &App, view: (f32, f32), live: bool) {
     let b = &app.browse;
     let base = p.gfx.alpha;
     p.starting = live && *app.top() == Screen::Player;
+    p.starting_slow = p.starting && app.player.as_ref().is_some_and(|player| player.slow_channel(p.now));
     let (card, episodes) = on_top(app);
     let menu = b.menu_open();
     let cover = p.motion.to(Key("cover", 0, 0), if card.is_some() { 1.0 } else { 0.0 }, LAYER);

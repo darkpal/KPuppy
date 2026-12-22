@@ -87,8 +87,6 @@ pub enum Command {
     /// `LOSE 3`: the next three pretended streams, the one that plays
     /// first, lose their decoder to another app.
     Lose(u32),
-    /// `CHECK`: the journal tells what the stream in the player is made of.
-    Check,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -187,7 +185,6 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
         }
         "CLICK" => Command::Click,
         "AWAY" => Command::Away(true),
-        "CHECK" => Command::Check,
         "BACK" => Command::Away(false),
         "LOSE" => {
             let n = need("how many streams")?;

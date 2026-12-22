@@ -21,6 +21,8 @@ remaining	{time} left	Осталось {time}	Залишилося {time}	Noch {
 playFailed	Playback failed	Не удалось воспроизвести	Не вдалося відтворити	Wiedergabe fehlgeschlagen
 problemUnplayable	The TV could not play this stream	Телевизор не смог воспроизвести этот поток	Телевізор не зміг відтворити цей потік	Der Fernseher konnte diesen Stream nicht abspielen
 problemNoStream	KinoPub has no stream for this video	У KinoPub нет потока для этого видео	У KinoPub немає потоку для цього відео	KinoPub hat keinen Stream für dieses Video
+problemChannel	The channel does not answer. Try again later or choose another one.	Канал сейчас не отвечает. Попробуйте позже или выберите другой.	Канал зараз не відповідає. Спробуйте пізніше або виберіть інший.	Der Sender antwortet gerade nicht. Später noch einmal versuchen oder einen anderen wählen.
+channelStarting	Starting the channel…	Канал запускается…	Канал запускається…	Sender startet…
 otherQuality	Choose another quality	Выбрать другое качество	Вибрати іншу якість	Andere Qualität wählen
 subtitleSize	Size	Размер	Розмір	Größe
 subtitleSmall	Small	Мелкий	Дрібний	Klein

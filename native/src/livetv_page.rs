@@ -214,6 +214,12 @@ impl LiveTvPage {
         }
         if focused && p.starting {
             look::starting(p, body);
+            if p.starting_slow {
+                let a = look::appear(p, "starting-slow", 0);
+                let ty = y + h + 12.0 + 5.0 * held + 34.0;
+                let note = tr(p.lang, "channelStarting");
+                p.text_centred(REGULAR, 22.0, 28.0, x + w / 2.0, ty, note, alpha(theme::TEXT_2, a));
+            }
         }
         if focused {
             look::focus_card(p, id, body, 12.0);

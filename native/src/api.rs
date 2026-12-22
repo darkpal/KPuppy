@@ -7,7 +7,7 @@
 //! here blocks it. Workers log each request with `net::sanitize_url`.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use crate::details::{self, Device, Folder, MediaLinks, Watching};
 use crate::kinopub::{self, Country, DeviceCode, Genre, Item, Page, Poll, Query, User};
 use crate::lists;
+use crate::live;
 use crate::net::{Request, Response, Transport, sanitize_path};
 use crate::session::{AuthError, Session};
 use crate::subtitles::{self, Cue};
@@ -90,8 +91,8 @@ pub enum Ticket {
     },
     /// The device's details, to give it the web app's settings once.
     DeviceDefaults,
-    /// Whether a live channel that does not play answers at all.
-    Playlist,
+    /// What a live channel is made of, and whether it is there yet.
+    Live,
     // Stage 5's screens.
     History {
         page: u32,
@@ -208,8 +209,9 @@ pub enum Call {
         kind: Option<String>,
     },
     Tv,
-    /// A stream that does not play: does its playlist answer?
-    Playlist(String),
+    /// A live channel's stream (src/live.rs): on a thread of its own, for
+    /// some channels take long to answer.
+    Live(String),
 }
 
 /// What the cache keys of collections' titles begin with.
@@ -250,7 +252,7 @@ impl Call {
                 Some(format!("search:{q}:{}:{}", field.unwrap_or(""), kind.as_deref().unwrap_or("")))
             }
             Call::Tv => Some("tv".into()),
-            Call::ClearHistory(_) | Call::CreateFolder(_) | Call::RemoveFolder(_) | Call::Playlist(_) => None,
+            Call::ClearHistory(_) | Call::CreateFolder(_) | Call::RemoveFolder(_) | Call::Live(_) => None,
             Call::DeviceCode
             | Call::Poll(_)
             | Call::Notify(_)
@@ -298,6 +300,7 @@ pub enum Data {
     Channels(Vec<lists::Channel>),
     /// A bookmark folder just made.
     Folder(Folder),
+    Live(live::Found),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -348,7 +351,13 @@ struct Queue {
 pub struct Api {
     queue: Arc<(Mutex<Queue>, Condvar)>,
     finished: mpsc::Receiver<Finished>,
+    done: mpsc::Sender<Finished>,
     workers: Vec<JoinHandle<()>>,
+    transport: Arc<dyn Transport>,
+    relay: Arc<live::Relay>,
+    /// Which live channel is wanted: a look at another one stops.
+    live: Arc<AtomicU64>,
+    live_job: Option<u64>,
     /// Job id → its cache key and who waits for it.
     waiting: HashMap<u64, (Option<String>, Vec<Ticket>)>,
     /// Cache key → the job fetching it.
@@ -370,6 +379,8 @@ impl Api {
         let queue = Arc::new((Mutex::new(Queue { jobs: VecDeque::new(), stop: false }), Condvar::new()));
         let (tx, finished) = mpsc::channel();
         let stopped = Arc::new(AtomicBool::new(false));
+        let (done, relay) = (tx.clone(), Arc::new(live::Relay::new(Arc::clone(&transport))));
+        let of_live = Arc::clone(&transport);
         let workers = (0..workers.max(1))
             .filter_map(|i| {
                 let (queue, tx, transport, session, base) =
@@ -383,7 +394,12 @@ impl Api {
         Api {
             queue,
             finished,
+            done,
             workers,
+            transport: of_live,
+            relay,
+            live: Arc::default(),
+            live_job: None,
             waiting: HashMap::new(),
             inflight: HashMap::new(),
             cache: HashMap::new(),
@@ -421,6 +437,10 @@ impl Api {
             self.inflight.insert(key.clone(), id);
         }
         self.waiting.insert(id, (key, vec![ticket]));
+        if let Call::Live(url) = call {
+            self.look_at_live(id, url);
+            return;
+        }
         let (lock, wake) = &*self.queue;
         if let Ok(mut q) = lock.lock() {
             let priority = call.priority();
@@ -428,6 +448,28 @@ impl Api {
             q.jobs.insert(at, Job { id, call });
             wake.notify_one();
         }
+    }
+
+    /// Asks a live channel what it is; the one asked before it is let go.
+    fn look_at_live(&mut self, id: u64, url: String) {
+        let turn = self.live.fetch_add(1, Ordering::SeqCst) + 1;
+        self.live_job = Some(id);
+        let (transport, relay, live) = (Arc::clone(&self.transport), Arc::clone(&self.relay), Arc::clone(&self.live));
+        let done = self.done.clone();
+        let look = move || {
+            crate::images::lower_thread_priority();
+            let on = || live.load(Ordering::SeqCst) == turn;
+            let (found, said) = live::look(transport.as_ref(), &relay, &url, &on);
+            let log = vec![format!("live channel: {said}")];
+            let _ = done.send(Finished { id, answer: Ok(Arc::new(Data::Live(found))), log });
+        };
+        let _ = std::thread::Builder::new().name("kpuppy-look".into()).spawn(look);
+    }
+
+    /// Nobody waits for a live channel any more.
+    pub fn leave_live(&mut self) {
+        self.live.fetch_add(1, Ordering::SeqCst);
+        self.live_job = None;
     }
 
     /// Answers that arrived since the last poll.
@@ -439,6 +481,9 @@ impl Api {
                 self.logged_out = true;
             }
             let Some((key, tickets)) = self.waiting.remove(&done.id) else { continue };
+            if tickets == [Ticket::Live] && self.live_job != Some(done.id) {
+                continue;
+            }
             if let Some(key) = key {
                 // Only the request the cache still expects may write it.
                 if self.inflight.get(&key) == Some(&done.id) {
@@ -524,6 +569,7 @@ impl Api {
         if self.stopped.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.leave_live();
         let (lock, wake) = &*self.queue;
         if let Ok(mut q) = lock.lock() {
             q.stop = true;
@@ -618,150 +664,6 @@ fn send(
             log.push(format!("{line} → {e}"));
             Err(Failure::Offline(e.to_string()))
         }
-    }
-}
-
-/// What a stream is, for the journal: whether its playlist, the one that
-/// names and a piece of it can be had, and what is inside. The addresses
-/// are not told: they are the user's own.
-fn check_playlist(transport: &dyn Transport, url: &str) -> String {
-    let mut said = Vec::new();
-    let get = |said: &mut Vec<String>, what: &str, url: &str| {
-        let answer = transport.send(&Request::get(url.to_owned()));
-        let (word, body) = match answer {
-            Ok(r) if r.ok() => (format!("{} in {} ms", r.status, r.elapsed.as_millis()), Some(r.body)),
-            Ok(r) => (r.status.to_string(), None),
-            Err(crate::net::NetError::Timeout) => ("no answer".to_owned(), None),
-            Err(_) => ("no connection".to_owned(), None),
-        };
-        said.push(format!("{what} {word}"));
-        body
-    };
-    let text = |b: Vec<u8>| String::from_utf8_lossy(&b).into_owned();
-    let address = |l: &&str| !l.is_empty() && !l.starts_with('#');
-    let Some(mut list) = get(&mut said, "playlist", url).map(text) else { return said.join(", ") };
-    let mut base = url.to_owned();
-    if let Some(level) = list.lines().find(|l| l.starts_with("#EXT-X-STREAM-INF")) {
-        for name in ["CODECS=\"", "RESOLUTION=", "FRAME-RATE="] {
-            let end = if name.ends_with('"') { '"' } else { ',' };
-            if let Some((_, value)) = level.split_once(name) {
-                said.push(value.split(end).next().unwrap_or("").to_owned());
-            }
-        }
-        let lines = list.lines().map(str::trim).skip_while(|l| !l.starts_with("#EXT-X-STREAM-INF"));
-        let Some(inner) = lines.skip(1).find(address) else { return said.join(", ") };
-        base = beside(url, inner);
-        match get(&mut said, "the one in it", &base) {
-            Some(b) => list = text(b),
-            None => return said.join(", "),
-        }
-    }
-    let count = |what: &str| list.lines().filter(|l| l.starts_with(what)).count();
-    said.push(format!("{} segments", count("#EXTINF")));
-    if list.lines().any(|l| l.starts_with("#EXT-X-KEY") && !l.contains("METHOD=NONE")) {
-        said.push("encrypted".into());
-    }
-    for tag in ["#EXT-X-MAP", "#EXT-X-DISCONTINUITY", "#EXT-X-BYTERANGE", "#EXT-X-PART"] {
-        if count(tag) > 0 {
-            said.push(format!("{} {}", &tag["#EXT-X-".len()..], count(tag)));
-        }
-    }
-    if let Some(piece) = list.lines().map(str::trim).rfind(|l| address(&l))
-        && let Some(b) = get(&mut said, "a segment", &beside(&base, piece))
-    {
-        said.push(describe_segment(&b));
-    }
-    said.join(", ")
-}
-
-/// What a segment is made of.
-fn describe_segment(b: &[u8]) -> String {
-    let size = b.len() / 1024;
-    match b {
-        [0x47, ..] if b.get(188) == Some(&0x47) => format!("{size} KB of TS: {}", ts_streams(b)),
-        _ if b.len() > 8 && [&b"ftyp"[..], b"styp", b"moof", b"sidx"].contains(&&b[4..8]) => {
-            format!("{size} KB of fragmented MP4")
-        }
-        [b'I', b'D', b'3', ..] => format!("{size} KB of bare audio"),
-        _ => format!("{size} KB of something else, {:02x?}", &b[..b.len().min(8)]),
-    }
-}
-
-/// The streams of an MPEG transport stream: their types, from its tables,
-/// and how many packets each has.
-fn ts_streams(b: &[u8]) -> String {
-    let mut packets: HashMap<u16, usize> = HashMap::new();
-    let (mut table, mut kinds, mut clock) = (None, Vec::new(), None);
-    let mut scrambled = 0;
-    for p in b.as_chunks::<188>().0 {
-        let pid = u16::from_be_bytes([p[1], p[2]]) & 0x1fff;
-        *packets.entry(pid).or_default() += 1;
-        scrambled += usize::from(p[3] & 0xc0 != 0);
-        let begins = p[1] & 0x40 != 0;
-        let from = if p[3] & 0x20 != 0 { 5 + p[4] as usize } else { 4 };
-        if !begins || p[3] & 0x10 == 0 || from + 1 >= 188 || !(pid == 0 || Some(pid) == table) {
-            continue;
-        }
-        // The section after the pointer.
-        let s = &p[(from + 1 + p[from] as usize).min(187)..];
-        if s.len() < 12 {
-            continue;
-        }
-        let end = (3 + (usize::from(s[1] & 0x0f) << 8 | s[2] as usize)).saturating_sub(4).min(s.len());
-        let word = |at: usize| u16::from_be_bytes([s[at], s[at + 1]]);
-        if pid == 0 {
-            table = (8..end.saturating_sub(3)).step_by(4).find(|&i| word(i) != 0).map(|i| word(i + 2) & 0x1fff);
-        } else if kinds.is_empty() {
-            clock = Some(word(8) & 0x1fff);
-            let mut i = 12 + usize::from(word(10) & 0x0fff);
-            while i + 5 <= end {
-                kinds.push((s[i], word(i + 1) & 0x1fff));
-                i += 5 + usize::from(word(i + 3) & 0x0fff);
-            }
-        }
-    }
-    let name = |kind: u8| match kind {
-        0x01 | 0x02 => "MPEG-2 video",
-        0x03 | 0x04 => "MPEG audio",
-        0x0f => "AAC",
-        0x11 => "AAC in LATM",
-        0x1b => "H.264",
-        0x24 => "HEVC",
-        0x81 => "AC-3",
-        0x87 => "E-AC-3",
-        0x15 => "ID3",
-        0x86 => "SCTE-35",
-        0x06 => "private data",
-        _ => "other",
-    };
-    let of = |pid: &u16| packets.get(pid).copied().unwrap_or(0);
-    let mut said: Vec<String> =
-        kinds.iter().map(|(k, pid)| format!("{} ({k:#04x}) {} packets", name(*k), of(pid))).collect();
-    if said.is_empty() {
-        said.push("no program table".into());
-    }
-    if !kinds.iter().any(|(_, pid)| Some(*pid) == clock) {
-        said.push("the clock on its own".into());
-    }
-    if scrambled > 0 {
-        said.push(format!("{scrambled} scrambled"));
-    }
-    said.join(" + ")
-}
-
-/// An address given relative to another.
-fn beside(base: &str, to: &str) -> String {
-    if to.contains("://") {
-        return to.to_owned();
-    }
-    let base = base.split(['?', '#']).next().unwrap_or(base);
-    let host = base.find("://").map_or(0, |i| i + 3);
-    let host_end = base[host..].find('/').map_or(base.len(), |i| host + i);
-    if to.starts_with('/') {
-        format!("{}{to}", &base[..host_end])
-    } else {
-        let dir = base.rfind('/').filter(|i| *i >= host_end).unwrap_or(host_end);
-        format!("{}/{to}", &base[..dir])
     }
 }
 
@@ -933,10 +835,8 @@ fn run(call: &Call, transport: &dyn Transport, session: &Session, base: &str, lo
             let r = ok(send(request, true, transport, session, base, log)?)?;
             Data::Items(details::parse_items(&r.body).map_err(bad)?)
         }
-        Call::Playlist(url) => {
-            log.push(format!("live channel: {}", check_playlist(transport, url)));
-            Data::Done
-        }
+        // Never queued (Api::request).
+        Call::Live(_) => Data::Done,
         Call::Tv => {
             let r = ok(send(lists::tv_request(base), true, transport, session, base, log)?)?;
             Data::Channels(lists::parse_channels(&r.body).map_err(bad)?)
@@ -950,70 +850,6 @@ mod tests {
     use super::*;
     use crate::kinopub::Tokens;
     use crate::session::tests::{Script, answer};
-
-    /// One program: H.264 with the clock, and MPEG audio.
-    fn transport_stream() -> Vec<u8> {
-        let packet = |pid: u16, section: Option<&[u8]>| {
-            let mut p = [0xffu8; 188];
-            let begins = if section.is_some() { 0x40 } else { 0 };
-            p[..4].copy_from_slice(&[0x47, begins | (pid >> 8) as u8, pid as u8, 0x10]);
-            if let Some(s) = section {
-                p[4] = 0;
-                p[5..5 + s.len()].copy_from_slice(s);
-            }
-            p
-        };
-        let programs = [0, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xe1, 0x00, 0, 0, 0, 0];
-        let streams = [
-            2, 0xb0, 23, 0, 1, 0xc1, 0, 0, 0xe1, 0x01, 0xf0, 0, 0x1b, 0xe1, 0x01, 0xf0, 0, 0x03, 0xe1, 0x02, 0xf0, 0,
-            0, 0, 0, 0,
-        ];
-        let parts =
-            [(0, Some(&programs[..])), (0x100, Some(&streams[..])), (0x101, None), (0x101, None), (0x102, None)];
-        parts.into_iter().flat_map(|(pid, section)| packet(pid, section)).collect()
-    }
-
-    #[test]
-    fn a_segment_tells_what_is_in_it() {
-        let ts = transport_stream();
-        assert_eq!(describe_segment(&ts), "0 KB of TS: H.264 (0x1b) 2 packets + MPEG audio (0x03) 1 packets");
-        assert_eq!(describe_segment(b"\0\0\0\x18styp...."), "0 KB of fragmented MP4");
-        assert!(describe_segment(b"<html>").contains("something else"));
-        // Cut or broken ones do not matter.
-        for cut in [0, 1, 188, 189, 300, 500] {
-            describe_segment(&ts[..cut]);
-        }
-        let mut broken = ts.clone();
-        for i in (0..broken.len()).filter(|i| i % 188 > 3) {
-            broken[i] = 0xff;
-        }
-        describe_segment(&broken);
-        broken[4] = 200;
-        describe_segment(&broken);
-    }
-
-    #[test]
-    fn a_channel_that_does_not_play_is_asked_without_telling_its_address() {
-        assert_eq!(beside("https://h/a/b.m3u8?t=1", "c/d.m3u8"), "https://h/a/c/d.m3u8");
-        assert_eq!(beside("https://h/a/b.m3u8", "/d.m3u8"), "https://h/d.m3u8");
-        assert_eq!(beside("https://h", "d.m3u8"), "https://h/d.m3u8");
-        assert_eq!(beside("https://h/a", "https://i/d"), "https://i/d");
-        let url = "https://h/secret/index.m3u8?token=xyz";
-        let t = Script::new(vec![
-            answer(200, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow/list.m3u8\n"),
-            answer(200, "#EXTM3U\n#EXTINF:6,\n1.ts\n#EXTINF:6,\n2.ts\n"),
-        ]);
-        let said = check_playlist(&t, url);
-        assert_eq!(said, "playlist 200 in 5 ms, the one in it 200 in 5 ms, 2 segments, a segment no connection");
-        assert_eq!(t.seen.lock().unwrap()[1].url, "https://h/secret/low/list.m3u8");
-        assert_eq!(check_playlist(&Script::new(vec![answer(403, "")]), url), "playlist 403");
-        assert_eq!(check_playlist(&Script::new(vec![]), url), "playlist no connection");
-        // The journal's line from a worker: no part of the address.
-        let mut log = Vec::new();
-        let t = Script::new(vec![answer(404, "")]);
-        let _ = run(&Call::Playlist(url.into()), &t, &logged_in(), "https://api", &mut log);
-        assert_eq!(log, ["live channel: playlist 404"]);
-    }
 
     fn logged_in() -> Arc<Session> {
         let s = Arc::new(Session::open(None));

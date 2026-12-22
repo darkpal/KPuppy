@@ -59,6 +59,8 @@ pub struct Painter<'a> {
     /// What the focus is on was started and is not there yet: a ring turns
     /// in its place.
     pub starting: bool,
+    /// It takes long: a live channel that KinoPub starts only now.
+    pub starting_slow: bool,
     /// What is drawn now has the focus: a page that goes keeps its look, but
     /// not the frame of the focus.
     pub live: bool,

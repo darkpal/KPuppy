@@ -866,6 +866,7 @@ fn draw_error(p: &mut Painter, pl: &Player, problem: Problem, view: (f32, f32)) 
         Problem::NoConnection => tr(lang, "noConnection"),
         Problem::Unplayable => tr(lang, "problemUnplayable"),
         Problem::NoStream => tr(lang, "problemNoStream"),
+        Problem::Channel => tr(lang, "problemChannel"),
     };
     let x = theme::LEFT;
     p.text_box(REGULAR, 34.0, 44.0, x, 316.0, shown_title(pl, lang), theme::TEXT_2, 1500.0);
