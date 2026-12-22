@@ -186,8 +186,8 @@ pub fn line(signal: libc::c_int, info: *mut libc::siginfo_t, context: *mut libc:
     if caller.at != 0 {
         caller.told(&mut line, b" from ");
     }
-    // For the others it is not an address.
-    if !info.is_null() && matches!(signal, libc::SIGSEGV | libc::SIGBUS) {
+    // Only these two know it, and not when another program has sent them.
+    if !info.is_null() && matches!(signal, libc::SIGSEGV | libc::SIGBUS) && unsafe { (*info).si_code } > 0 {
         line.text(b" touching ");
         line.address(unsafe { (*info).si_addr() } as usize);
     }

@@ -167,4 +167,4 @@ jobs:
           if [ "$EVENT" = workflow_dispatch ]; then where=(--target "$SHA"); else where=(--verify-tag); fi
           gh release create "$TAG" --repo "$REPO" "${where[@]}" --prerelease --latest=false \
             --title "KPuppy Native $version (preview)" --notes-file notes.md \
-            "$release_ipk" "$test_ipk" "$manifest" SHA256SUMS *_symbols.gz
+            "$release_ipk" "$test_ipk" "$manifest" SHA256SUMS ./*_symbols.gz
