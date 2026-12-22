@@ -1,0 +1,691 @@
+{
+  "kinopub": "fake",
+  "started": "2026-12-22T18:01:30Z",
+  "info": {
+    "version": "0.5.0-test",
+    "package_version": "0.5.9000",
+    "drawable": [
+      1920,
+      1080
+    ]
+  },
+  "checks": [
+    {
+      "check": "menu: Left opens it",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "menu: seven sections and the profile",
+      "ok": true,
+      "detail": "home search history catalog mine live settings profile"
+    },
+    {
+      "check": "menu: Right goes to the section's pages",
+      "ok": true,
+      "detail": "movies"
+    },
+    {
+      "check": "menu: OK opens the page",
+      "ok": true,
+      "detail": "series"
+    },
+    {
+      "check": "tabs: Up from the page reaches them",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "tabs: Right opens the neighbour",
+      "ok": true,
+      "detail": "docs"
+    },
+    {
+      "check": "snapshot tabs",
+      "ok": true,
+      "detail": "1920x1080, 2779 KB, pages-out/tabs.png"
+    },
+    {
+      "check": "tabs: Down returns to the page",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "genre: the card's full information has some",
+      "ok": true,
+      "detail": "genres"
+    },
+    {
+      "check": "genre: its catalogue opens",
+      "ok": true,
+      "detail": "stack ['grid']"
+    },
+    {
+      "check": "genre: Back returns to the card, to that genre",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "genre: and then to the place of the home screen",
+      "ok": true,
+      "detail": "{'row': 1, 'column': 0} → {'row': 1, 'column': 0}"
+    },
+    {
+      "check": "watching: the page opens",
+      "ok": true,
+      "detail": "focus watching"
+    },
+    {
+      "check": "watching: loaded without errors",
+      "ok": true,
+      "detail": "{\"items\": 3, \"index\": 0, \"loading\": false, \"loading_more\": false, \"has_more\": false, \"failed\": false, \"imdb_below_5\": [0, 1, 2]}"
+    },
+    {
+      "check": "watching: series with new episodes",
+      "ok": true,
+      "detail": "3 cards"
+    },
+    {
+      "check": "snapshot watching",
+      "ok": true,
+      "detail": "1920x1080, 1436 KB, pages-out/watching.png"
+    },
+    {
+      "check": "watching: Left opens the menu",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "history: the page opens",
+      "ok": true,
+      "detail": "focus history"
+    },
+    {
+      "check": "history: loaded without errors",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "history: series and films in one feed",
+      "ok": true,
+      "detail": "36 = 22 + 14"
+    },
+    {
+      "check": "history: by days",
+      "ok": true,
+      "detail": "15 days"
+    },
+    {
+      "check": "snapshot history",
+      "ok": true,
+      "detail": "1920x1080, 3018 KB, pages-out/history.png"
+    },
+    {
+      "check": "history: Red removes the title",
+      "ok": true,
+      "detail": "36 → 35"
+    },
+    {
+      "check": "history: Down goes to the next row",
+      "ok": true,
+      "detail": "title 7"
+    },
+    {
+      "check": "history: the second tab has the series",
+      "ok": true,
+      "detail": "series"
+    },
+    {
+      "check": "history: the third one the films",
+      "ok": true,
+      "detail": "films"
+    },
+    {
+      "check": "snapshot history-films",
+      "ok": true,
+      "detail": "1920x1080, 3028 KB, pages-out/history-films.png"
+    },
+    {
+      "check": "history: and back to all of it",
+      "ok": true,
+      "detail": "all"
+    },
+    {
+      "check": "bookmarks: the page opens",
+      "ok": true,
+      "detail": "focus bookmarks"
+    },
+    {
+      "check": "bookmarks: folders loaded",
+      "ok": true,
+      "detail": "3 folders"
+    },
+    {
+      "check": "snapshot bookmarks",
+      "ok": true,
+      "detail": "1920x1080, 184 KB, pages-out/bookmarks.png"
+    },
+    {
+      "check": "bookmarks: a folder opens",
+      "ok": true,
+      "detail": "{\"items\": 0, \"index\": 0, \"loading\": false, \"loading_more\": false, \"has_more\": false, \"failed\": false, \"imdb_below_5\": []}"
+    },
+    {
+      "check": "bookmarks: Back returns to the folders",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "bookmarks: «Create folder» asks for a name",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "bookmarks: the name takes the on-screen keyboard",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "bookmarks: the folder is made",
+      "ok": true,
+      "detail": "4"
+    },
+    {
+      "check": "bookmarks: Red asks to delete",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "bookmarks: the folder is deleted",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "collections: the page opens",
+      "ok": true,
+      "detail": "focus collections"
+    },
+    {
+      "check": "collections: loaded",
+      "ok": true,
+      "detail": "40"
+    },
+    {
+      "check": "snapshot collections",
+      "ok": true,
+      "detail": "1920x1080, 128 KB, pages-out/collections.png"
+    },
+    {
+      "check": "collections: one opens with titles",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "collections: yellow sorts by year",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "snapshot collection",
+      "ok": true,
+      "detail": "1920x1080, 3432 KB, pages-out/collection.png"
+    },
+    {
+      "check": "collections: Back returns to the list",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "collections: red loads all and sorts",
+      "ok": true,
+      "detail": "46"
+    },
+    {
+      "check": "search: the page opens",
+      "ok": true,
+      "detail": "focus search"
+    },
+    {
+      "check": "search: the type filter's list arrived",
+      "ok": true,
+      "detail": "7 types"
+    },
+    {
+      "check": "search: the keyboard has the focus",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "search: two letters search",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "snapshot search",
+      "ok": true,
+      "detail": "1920x1080, 1512 KB, pages-out/search.png"
+    },
+    {
+      "check": "search: Down past the keyboard reaches the results",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "search: a result opens its card",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "search: the director of the card is searched for",
+      "ok": true,
+      "detail": "{\"over_card\": true, \"field\": \"director\", \"area\": \"results\"}"
+    },
+    {
+      "check": "snapshot search-director",
+      "ok": true,
+      "detail": "1920x1080, 3052 KB, pages-out/search-director.png"
+    },
+    {
+      "check": "search: Back returns to the card",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "search: the actor of the card is searched for",
+      "ok": true,
+      "detail": "{\"over_card\": true, \"field\": \"actor\", \"area\": \"results\"}"
+    },
+    {
+      "check": "snapshot search-actor",
+      "ok": true,
+      "detail": "1920x1080, 3050 KB, pages-out/search-actor.png"
+    },
+    {
+      "check": "search: Back returns to the card",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "search: and Back again to the search",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "search: the search is remembered",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "settings: the page opens",
+      "ok": true,
+      "detail": "focus settings"
+    },
+    {
+      "check": "settings: the device's settings arrived",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "settings: both columns",
+      "ok": true,
+      "detail": "quality, player, continue, pin, language, support4k, supportHevc, supportHdr, supportSsl, mixedPlaylist, server, streaming, recommended"
+    },
+    {
+      "check": "snapshot settings",
+      "ok": true,
+      "detail": "1920x1080, 102 KB, pages-out/settings.png"
+    },
+    {
+      "check": "settings: 4K is saved on the server at once",
+      "ok": true,
+      "detail": "[1, 1, 1, 1, 0] → [0, 1, 1, 1, 0]"
+    },
+    {
+      "check": "settings: and back",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "settings: the server list opens",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "settings: another server is saved",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "settings: and the first one again",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "settings: «Continue watching» off hides its row",
+      "ok": true,
+      "detail": "popularMovies, freshMovies, popularSeries, freshSeries, newConcerts, newDocs, newDocuseries, newTvShows"
+    },
+    {
+      "check": "settings: the menu stays open",
+      "ok": true,
+      "detail": "True"
+    },
+    {
+      "check": "snapshot settings-pinned",
+      "ok": true,
+      "detail": "1920x1080, 126 KB, pages-out/settings-pinned.png"
+    },
+    {
+      "check": "settings: «Continue watching» is back",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "livetv: the page opens",
+      "ok": true,
+      "detail": "focus livetv"
+    },
+    {
+      "check": "live TV: channels",
+      "ok": true,
+      "detail": "6"
+    },
+    {
+      "check": "snapshot livetv",
+      "ok": true,
+      "detail": "1920x1080, 474 KB, pages-out/livetv.png"
+    },
+    {
+      "check": "live TV: a film as a channel plays",
+      "ok": true,
+      "detail": "phase playing"
+    },
+    {
+      "check": "picture live-film",
+      "ok": true,
+      "detail": "pages-out/live-film.png"
+    },
+    {
+      "check": "live TV: Back returns to the channels",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "search: the page opens",
+      "ok": true,
+      "detail": "focus search"
+    },
+    {
+      "check": "voice: the microphone key",
+      "ok": true,
+      "detail": "focus voice"
+    },
+    {
+      "check": "picture voice-listens",
+      "ok": true,
+      "detail": "pages-out/voice-listens.png"
+    },
+    {
+      "check": "voice: what was said is searched",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "picture voice-found",
+      "ok": true,
+      "detail": "pages-out/voice-found.png"
+    },
+    {
+      "check": "search: the red key starts a new one from the results",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "search: the red key clears the words",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "voice: the green key from another key",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "picture voice-cleared",
+      "ok": true,
+      "detail": "pages-out/voice-cleared.png"
+    },
+    {
+      "check": "moves: along a row",
+      "ok": true,
+      "detail": "73 of 74 frames late by the app, 0 held by the TV, slowest 86.36 ms, painted 3.48 screens at most"
+    },
+    {
+      "check": "moves: down the rows",
+      "ok": true,
+      "detail": "69 of 69 frames late by the app, 0 held by the TV, slowest 61.58 ms, painted 3.45 screens at most"
+    },
+    {
+      "check": "moves: a card from the home screen",
+      "ok": true,
+      "detail": "93 of 107 frames late by the app, 0 held by the TV, slowest 77.18 ms, painted 4.69 screens at most"
+    },
+    {
+      "check": "moves: a card from a grid",
+      "ok": true,
+      "detail": "79 of 120 frames late by the app, 0 held by the TV, slowest 68.49 ms, painted 4.64 screens at most"
+    },
+    {
+      "check": "moves: the full information",
+      "ok": true,
+      "detail": "31 of 179 frames late by the app, 0 held by the TV, slowest 55.54 ms, painted 2.89 screens at most"
+    },
+    {
+      "check": "moves: the list of a filter",
+      "ok": true,
+      "detail": "4 of 167 frames late by the app, 0 held by the TV, slowest 40.29 ms, painted 3.08 screens at most"
+    },
+    {
+      "check": "moves: from tab to tab",
+      "ok": true,
+      "detail": "3 of 192 frames late by the app, 0 held by the TV, slowest 39.11 ms, painted 2.5 screens at most"
+    },
+    {
+      "check": "moves: the episodes of a series",
+      "ok": true,
+      "detail": "27 of 185 frames late by the app, 0 held by the TV, slowest 49.0 ms, painted 2.72 screens at most"
+    },
+    {
+      "check": "moves: from season to season",
+      "ok": true,
+      "detail": "0 of 210 frames late by the app, 0 held by the TV, slowest 27.26 ms, painted 1.88 screens at most"
+    },
+    {
+      "check": "moves: a collection",
+      "ok": true,
+      "detail": "0 of 228 frames late by the app, 0 held by the TV, slowest 38.83 ms, painted 2.32 screens at most"
+    },
+    {
+      "check": "moves: a collection sorted",
+      "ok": true,
+      "detail": "0 of 131 frames late by the app, 0 held by the TV, slowest 37.86 ms, painted 2.13 screens at most"
+    },
+    {
+      "check": "moves: the menu",
+      "ok": true,
+      "detail": "0 of 369 frames late by the app, 0 held by the TV, slowest 20.07 ms, painted 1.26 screens at most"
+    },
+    {
+      "check": "moves: a folder of bookmarks",
+      "ok": true,
+      "detail": "0 of 328 frames late by the app, 0 held by the TV, slowest 21.31 ms, painted 0.54 screens at most"
+    },
+    {
+      "check": "moves: a dialog",
+      "ok": true,
+      "detail": "0 of 371 frames late by the app, 0 held by the TV, slowest 23.49 ms, painted 1.69 screens at most"
+    },
+    {
+      "check": "moves: the history",
+      "ok": true,
+      "detail": "66 of 135 frames late by the app, 0 held by the TV, slowest 63.63 ms, painted 4.65 screens at most"
+    },
+    {
+      "check": "moves: the tabs of the history",
+      "ok": true,
+      "detail": "0 of 287 frames late by the app, 0 held by the TV, slowest 33.83 ms, painted 2.28 screens at most"
+    }
+  ],
+  "memory": [],
+  "moves": [
+    {
+      "name": "along a row",
+      "frames": 74,
+      "late": 73,
+      "held": 0,
+      "painted": 3.48,
+      "slowest_ms": 86.36
+    },
+    {
+      "name": "down the rows",
+      "frames": 69,
+      "late": 69,
+      "held": 0,
+      "painted": 3.45,
+      "slowest_ms": 61.58
+    },
+    {
+      "name": "a card from the home screen",
+      "frames": 107,
+      "late": 93,
+      "held": 0,
+      "painted": 4.69,
+      "slowest_ms": 77.18
+    },
+    {
+      "name": "a card from a grid",
+      "frames": 120,
+      "late": 79,
+      "held": 0,
+      "painted": 4.64,
+      "slowest_ms": 68.49
+    },
+    {
+      "name": "the full information",
+      "frames": 179,
+      "late": 31,
+      "held": 0,
+      "painted": 2.89,
+      "slowest_ms": 55.54
+    },
+    {
+      "name": "the list of a filter",
+      "frames": 167,
+      "late": 4,
+      "held": 0,
+      "painted": 3.08,
+      "slowest_ms": 40.29
+    },
+    {
+      "name": "from tab to tab",
+      "frames": 192,
+      "late": 3,
+      "held": 0,
+      "painted": 2.5,
+      "slowest_ms": 39.11
+    },
+    {
+      "name": "the episodes of a series",
+      "frames": 185,
+      "late": 27,
+      "held": 0,
+      "painted": 2.72,
+      "slowest_ms": 49.0
+    },
+    {
+      "name": "from season to season",
+      "frames": 210,
+      "late": 0,
+      "held": 0,
+      "painted": 1.88,
+      "slowest_ms": 27.26
+    },
+    {
+      "name": "a collection",
+      "frames": 228,
+      "late": 0,
+      "held": 0,
+      "painted": 2.32,
+      "slowest_ms": 38.83
+    },
+    {
+      "name": "a collection sorted",
+      "frames": 131,
+      "late": 0,
+      "held": 0,
+      "painted": 2.13,
+      "slowest_ms": 37.86
+    },
+    {
+      "name": "the menu",
+      "frames": 369,
+      "late": 0,
+      "held": 0,
+      "painted": 1.26,
+      "slowest_ms": 20.07
+    },
+    {
+      "name": "a folder of bookmarks",
+      "frames": 328,
+      "late": 0,
+      "held": 0,
+      "painted": 0.54,
+      "slowest_ms": 21.31
+    },
+    {
+      "name": "a dialog",
+      "frames": 371,
+      "late": 0,
+      "held": 0,
+      "painted": 1.69,
+      "slowest_ms": 23.49
+    },
+    {
+      "name": "the history",
+      "frames": 135,
+      "late": 66,
+      "held": 0,
+      "painted": 4.65,
+      "slowest_ms": 63.63
+    },
+    {
+      "name": "the tabs of the history",
+      "frames": 287,
+      "late": 0,
+      "held": 0,
+      "painted": 2.28,
+      "slowest_ms": 33.83
+    }
+  ],
+  "fake": {
+    "bookmarked": 0,
+    "device_toggles": [
+      1,
+      1,
+      1,
+      1,
+      0
+    ],
+    "folders": 3,
+    "history": 35,
+    "history_cleared": 1,
+    "last_marks": [],
+    "marks": 0,
+    "searches": 4,
+    "server": 8,
+    "settings_applied": 5,
+    "streaming_type": 1,
+    "toggles": 0,
+    "watchlist": 0
+  }
+}
