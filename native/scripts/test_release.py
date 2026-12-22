@@ -63,7 +63,9 @@ class Release(unittest.TestCase):
         entry = json.loads((release.NATIVE / "webos" / "homebrew.json").read_text("utf-8"))
         self.assertEqual(sorted(entry), ["iconUri", "id", "shortDescription", "title"])
         self.assertEqual(entry["id"], release.APP)
-        self.assertTrue(release.latest()[1])
+        heading, text = release.latest()
+        # Right after a release there is nothing to tell of the next one yet.
+        self.assertTrue(text or heading == "Следующая версия")
         release.wanted()
 
 
