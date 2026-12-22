@@ -776,6 +776,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Asks the services themselves, for a look at how many are found: a
+    /// file of lines "tt0000000: name, name, …".
+    #[test]
+    #[ignore = "needs a network and a list of people in KPUPPY_PEOPLE"]
+    fn how_many_are_found() {
+        let list = std::fs::read_to_string(std::env::var("KPUPPY_PEOPLE").unwrap()).unwrap();
+        let http: Arc<dyn Transport> = Arc::new(crate::net::Http::within(PATIENCE, USER_AGENT.into()));
+        let mut p = People::new(None, Some(http));
+        println!("{}", p.log.remove(0));
+        for (imdb, names) in list.lines().filter_map(|l| l.split_once(':')) {
+            let names: Vec<&str> = names.split(',').map(str::trim).collect();
+            p.ask(&names, imdb.trim_start_matches("tt").parse().unwrap());
+            while !p.waiting.is_empty() || p.log.is_empty() {
+                p.update();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let nobody: Vec<&&str> = names.iter().filter(|n| p.photo(n) == Photo::Nowhere).collect();
+            println!("{imdb}: {}; no photo: {nobody:?}", p.log.drain(..).collect::<Vec<_>>().join("; "));
+        }
+    }
+
     #[test]
     fn initials_stand_for_a_photo() {
         assert_eq!(initials("анна Мария Пример"), "АП");
