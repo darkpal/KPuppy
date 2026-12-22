@@ -12,9 +12,11 @@ use crate::net::{Body, Request, encode};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HistoryEntry {
     pub item: Item,
-    /// Season and episode (getHistory's `episodeInfo`).
+    /// Season and episode of a series (getHistory's `episodeInfo`).
     pub episode: Option<(u32, u32)>,
-    /// The episode's frame, drawn instead of the poster.
+    /// The episode's frame, drawn instead of the poster. KinoPub sends one
+    /// for a film too, as of season 0: that stays with its poster, as in the
+    /// web app.
     pub thumbnail: String,
 }
 
@@ -122,12 +124,13 @@ pub fn parse_history(body: &[u8]) -> Result<HistoryPage, String> {
                 .map(|entry| {
                     let item = entry.get("item").filter(|i| i.is_object()).unwrap_or(entry);
                     let media = &entry["media"];
+                    let item = Item::from_json(item);
                     let episode = media
                         .get("snumber")
-                        .filter(|s| !s.is_null())
+                        .filter(|s| !s.is_null() && is_series_type(&item.kind))
                         .map(|s| (num(s) as u32, num(&media["number"]) as u32));
                     HistoryEntry {
-                        item: Item::from_json(item),
+                        item,
                         episode,
                         thumbnail: if episode.is_some() { text(&media["thumbnail"]) } else { String::new() },
                     }
@@ -268,13 +271,17 @@ mod tests {
         let body = br#"{"items":[
             {"item":{"id":7,"title":"S","type":"serial","year":2020,"posters":{"medium":"https://p/7.jpg"}},
              "media":{"snumber":2,"number":5,"title":"E","thumbnail":"https://t/7-2-5.jpg"},"last_seen":1},
-            {"item":{"id":8,"title":"M","type":"movie"},"media":{"id":1,"number":1}}
+            {"item":{"id":8,"title":"M","type":"movie","posters":{"medium":"https://p/8.jpg"}},
+             "media":{"id":1,"number":2,"snumber":0,"title":"","thumbnail":"https://t/8.jpg"}}
         ],"pagination":{"total":3,"current":1}}"#;
         let h = parse_history(body).unwrap();
         assert_eq!(h.total, 3);
         assert_eq!(h.entries[0].episode, Some((2, 5)));
         assert_eq!(h.entries[0].thumbnail, "https://t/7-2-5.jpg");
-        assert_eq!(h.entries[1].episode, None);
+        // A film has no season, though KinoPub calls it 0, and keeps its
+        // poster (the owner's photo of 22 Dec 2026).
+        assert_eq!((h.entries[1].episode, h.entries[1].thumbnail.as_str()), (None, ""));
+        assert_eq!(h.entries[1].item.poster, "https://p/8.jpg");
         assert!(is_series_type(&h.entries[0].item.kind) && !is_series_type(&h.entries[1].item.kind));
     }
 

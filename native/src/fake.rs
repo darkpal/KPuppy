@@ -736,7 +736,9 @@ impl Fake {
                             let thumb = own["thumb"].as_str().map_or(t.poster.clone(), |n| format!("{BASE}/files/{n}"));
                             json!({"snumber": season, "number": episode, "title": title, "thumbnail": thumb})
                         } else {
-                            json!({"number": 1, "title": ""})
+                            // As KinoPub has it: a frame of the film.
+                            let frame = self.titles.iter().rev().nth(t.id as usize % 5).map(|o| o.poster.clone());
+                            json!({"snumber": 0, "number": 1, "title": "", "thumbnail": frame})
                         };
                         Some(json!({"item": self.card(t), "media": media, "last_seen": 1_766_000_000}))
                     })
