@@ -45,7 +45,7 @@ FREE_TO_USE = ("", APP_ID, "com.webos.app.livetv", "com.webos.app.home")
 START_FREE_MB = 500
 STOP_FREE_MB = 300
 # The player's progress bar in 1920×1080 units (native/src/player_ui.rs).
-BAR_LEFT, BAR_RIGHT, BAR_Y = 90, 1830, 885
+BAR_LEFT, BAR_RIGHT, BAR_Y = 90, 1830, 898
 
 
 class Stop(Exception):
@@ -212,18 +212,19 @@ class PlayerRun(Scenario):
         self.check(label + ": ← seeks 10 s back", p.get("position", 0) <= before - 6, "{:.0f} → {:.0f}".format(before, p.get("position", 0)))
 
     def choose(self, label, key, field, panel):
-        """Opens a panel with a colour key, moves one row down and chooses."""
+        """Opens a panel with a colour key, moves one choice on and chooses."""
         p = self.player()
         before, position = p.get(field), p.get("position", 0)
         opened = False
-        # The list opens on the current choice: one row down, or up when
-        # that is the last one (a voice remembered from an earlier run).
-        for step in ("Down", "Up"):
+        # The row opens on the current choice: one to the right, or to the
+        # left when that is the last one (a voice remembered from an earlier
+        # run).
+        for step in ("Right", "Left"):
             self.press(key, pause=0.5)
             opened = opened or self.player().get("panel") == panel
             self.press(step, pause=0.2)
             self.press("OK", pause=0.5)
-            p = self.wait_player(lambda p: p.get("phase") == "playing" and p.get(field) != before, 15.0 if step == "Up" else 4.0, field)
+            p = self.wait_player(lambda p: p.get("phase") == "playing" and p.get(field) != before, 15.0 if step == "Left" else 4.0, field)
             if p.get(field) != before:
                 break
             if self.player().get("panel") not in (None, "none"):
@@ -261,7 +262,7 @@ class PlayerRun(Scenario):
             print("  {}: no subtitles".format(label))
             return
         self.press("Yellow", pause=0.5)
-        self.press("Down", pause=0.2)
+        self.press("Right", pause=0.2)
         self.press("OK", pause=0.3)
         p = self.wait_player(lambda p: p.get("subtitle") is not None and p.get("cues", 0) > 0, 10.0, "cues")
         self.check(label + ": subtitles on", p.get("subtitle") is not None and p.get("cues", 0) > 0, "{} cues".format(p.get("cues")))
@@ -348,22 +349,27 @@ class PlayerRun(Scenario):
         self.guard("film before leaving")
         if not self.leave(label, "card"):
             return
-        # «Continue from …» or «From the start» (proposal 7).
+        # The card's button says where from and asks nothing; «From the
+        # start» is the button beside it.
+        time.sleep(1.0)
+        buttons = self.card().get("buttons", [])
+        self.check(label + ": the card offers the place and the start", self.card().get("position") and buttons[:2] == ["play", "from-start"], " ".join(buttons))
         took = self.start_playing(label + " again")
         if took is None:
             return
         p = self.player()
         self.check(
             label + ": continues from the place it was left",
-            p.get("resume_prompt") is True and abs(p.get("start", 0) - place) < 15,
+            not p.get("resume_prompt") and abs(p.get("start", 0) - place) < 15,
             "start {} after leaving at {:.0f}".format(p.get("start"), place),
         )
-        self.snapshot("film-resume", self.info)
-        self.press("Right", pause=0.2)
-        self.press("OK", pause=1.0)
-        p = self.player()
-        self.check(label + ": «From the start»", p.get("position", 99) < 10, "position {:.0f}".format(p.get("position", 0)))
         self.leave(label, "card")
+        self.press("Right", pause=0.3)
+        self.check(label + ": the focus is on «From the start»", self.card().get("focus") == "from-start", str(self.card().get("focus")))
+        if self.start_playing(label + " from the start") is not None:
+            p = self.player()
+            self.check(label + ": «From the start»", p.get("position", 99) < 20 and p.get("start") == 0, "position {:.0f}".format(p.get("position", 0)))
+            self.leave(label, "card")
         self.press("Back", pause=0.5)
 
     # ---- The series ----
@@ -410,8 +416,24 @@ class PlayerRun(Scenario):
             here = (p.get("season"), p.get("video"))
             p = self.wait_player(lambda p: (p.get("season"), p.get("video")) != here and p.get("phase") == "playing", 40.0, "next episode")
             self.check(label + ": on to the next episode", (p.get("season"), p.get("video")) != here, "{} → {}".format(here, (p.get("season"), p.get("video"))))
+        # An episode left in the middle, chosen from the list, asks where from.
+        # (This one may be asking too: its place was saved by CH+ above.)
+        if self.player().get("resume_prompt"):
+            self.press("OK", pause=0.8)
+        self.c.call("POINTER {},{}".format((BAR_LEFT + BAR_RIGHT) // 2, BAR_Y))
+        self.c.call("CLICK")
+        self.wait_player(lambda p: p.get("position", 0) > p.get("duration", 1) * 0.4, 8.0, "middle")
+        time.sleep(1.5)
         self.guard("series before leaving")
-        self.leave(label, "seasons")
+        if self.leave(label, "seasons") and self.start_playing(label + " again") is not None:
+            p = self.wait_player(lambda p: p.get("resume_prompt"), 3.0, "prompt")
+            self.check(label + ": an episode from the list asks where from", p.get("resume_prompt") is True, "start {}".format(p.get("start")))
+            self.snapshot("resume-prompt", self.info)
+            self.press("Right", pause=0.2)
+            self.press("OK", pause=1.0)
+            p = self.player()
+            self.check(label + ": «From the start» in the prompt", p.get("position", 999) < 20, "position {:.0f}".format(p.get("position", 0)))
+            self.leave(label, "seasons")
         self.press("Back", pause=0.4)
         self.press("Back", pause=0.4)
 
