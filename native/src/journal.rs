@@ -15,6 +15,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
@@ -318,8 +319,6 @@ impl PreviousRun {
 static SIGNAL_FD: AtomicI32 = AtomicI32::new(-1);
 /// What the writing thread gets before a crash is recorded, ms.
 const LAST_LINES: u64 = 40;
-/// The slowest write since it was last told, ms.
-static SLOWEST: AtomicU32 = AtomicU32::new(0);
 /// A write slower than this is told in the journal.
 const SLOW_WRITE: u32 = 30;
 
@@ -330,7 +329,8 @@ enum Job {
     All(String),
 }
 
-fn write_down(mut file: File, dir: PathBuf, rx: Receiver<Job>) {
+/// `slowest`: the slowest write since it was last told, ms.
+fn write_down(mut file: File, dir: PathBuf, rx: Receiver<Job>, slowest: Arc<AtomicU32>) {
     for write in rx {
         let started = std::time::Instant::now();
         match write {
@@ -349,7 +349,7 @@ fn write_down(mut file: File, dir: PathBuf, rx: Receiver<Job>) {
                 }
             }
         }
-        SLOWEST.fetch_max(started.elapsed().as_millis() as u32, Ordering::Relaxed);
+        slowest.fetch_max(started.elapsed().as_millis() as u32, Ordering::Relaxed);
     }
 }
 
@@ -357,6 +357,7 @@ pub struct Journal {
     entries: VecDeque<Entry>,
     dir: Option<PathBuf>,
     writer: Option<(Sender<Job>, JoinHandle<()>)>,
+    slowest: Arc<AtomicU32>,
     written: u64,
     pub total: u64,
     pub previous: PreviousRun,
@@ -373,6 +374,7 @@ impl Journal {
             entries: VecDeque::with_capacity(CAPACITY),
             dir: dir.map(Path::to_path_buf),
             writer: None,
+            slowest: Arc::default(),
             written: 0,
             total: 0,
             previous: PreviousRun::FirstRun,
@@ -411,9 +413,9 @@ impl Journal {
         if let Ok(file) = OpenOptions::new().create(true).append(true).open(&current) {
             SIGNAL_FD.store(file.as_raw_fd(), Ordering::Relaxed);
             let (tx, rx) = channel();
-            let dir = dir.to_path_buf();
+            let (dir, slowest) = (dir.to_path_buf(), Arc::clone(&journal.slowest));
             let thread = std::thread::Builder::new().name("kpuppy-journal".into());
-            journal.writer = thread.spawn(move || write_down(file, dir, rx)).ok().map(|t| (tx, t));
+            journal.writer = thread.spawn(move || write_down(file, dir, rx, slowest)).ok().map(|t| (tx, t));
         }
         journal
     }
@@ -454,7 +456,7 @@ impl Journal {
         } else {
             Job::Line(line + "\n")
         });
-        let slowest = SLOWEST.swap(0, Ordering::Relaxed);
+        let slowest = self.slowest.swap(0, Ordering::Relaxed);
         if slowest > SLOW_WRITE {
             self.log(time_ms, "warn", &format!("the TV's storage kept a journal line waiting for {slowest} ms"));
         }
