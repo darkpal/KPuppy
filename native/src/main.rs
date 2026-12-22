@@ -71,6 +71,7 @@ mod theme;
 mod ui;
 #[cfg(feature = "test-channel")]
 mod video_probe;
+mod voice;
 mod watching_page;
 
 use std::ffi::{CStr, c_void};
@@ -557,6 +558,12 @@ fn main() {
     // Test builds: the made-up KinoPub for this launch, with its own folder.
     #[cfg(feature = "test-channel")]
     let fake = test_build::fake_kinopub(&mut app, &mut net_dir);
+    #[cfg(feature = "test-channel")]
+    if fake.is_some() {
+        // Nobody speaks to a test: these words are heard.
+        let words = std::env::var("KPUPPY_SAYS").unwrap_or_else(|_| "при".into());
+        app.listener = Box::new(move |_| voice::Voice::pretend(&words, Duration::from_millis(220)));
+    }
     // Pictures of the interface: no banner, no frame-rate line, a fixed clock.
     #[cfg(feature = "test-channel")]
     let showcase = fake.as_ref().and_then(|f| f.showcase.as_ref());
@@ -1882,6 +1889,7 @@ mod test_build {
                     app.pointer_to(x, y, now);
                     format!("{{\"ok\":true,\"pointer_active\":{}}}", app.browse.pointer_active)
                 }
+                Command::Ears => crate::voice::probe(),
                 Command::Click => {
                     app.click(now);
                     format!("{{\"ok\":true,\"screen\":\"{}\"}}", screen_name(app, app.top()))

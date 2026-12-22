@@ -407,7 +407,7 @@ impl Pages {
 
     /// The microphone key was pressed on a page's keyboard.
     pub fn take_system_keyboard(&mut self) -> bool {
-        std::mem::take(&mut self.search.system_keyboard) | std::mem::take(&mut self.bookmarks.system_keyboard)
+        std::mem::take(&mut self.bookmarks.system_keyboard)
     }
 
     /// What was shown has changed on the server (after watching): lists

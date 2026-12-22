@@ -117,26 +117,27 @@ impl Transport for Http {
             if let Some(token) = &request.bearer {
                 call = call.set("Authorization", &format!("Bearer {token}"));
             }
-            match &request.body {
+            let answer = match &request.body {
                 None => call.call(),
                 Some(Body::Form(form)) => {
                     call.set("Content-Type", "application/x-www-form-urlencoded").send_string(form)
                 }
                 Some(Body::Json(json)) => call.set("Content-Type", "application/json").send_string(json),
-            }
+            };
+            answer.map_err(Box::new)
         };
         let mut result = attempt();
         // In its first half second the app may be told that a host has no
         // address (seen on the TV, 22 Dec 2026). Nothing was sent yet.
         for wait in [150, 400] {
-            let no_address = |e: &ureq::Error| e.kind() == ureq::ErrorKind::Dns;
-            if !result.as_ref().is_err_and(no_address) || started.elapsed() > Duration::from_secs(2) {
+            let no_address = matches!(&result, Err(e) if e.kind() == ureq::ErrorKind::Dns);
+            if !no_address || started.elapsed() > Duration::from_secs(2) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(wait));
             result = attempt();
         }
-        let response = match result {
+        let response = match result.map_err(|e| *e) {
             Ok(r) => r,
             Err(ureq::Error::Status(_, r)) => r,
             Err(ureq::Error::Transport(t)) => {

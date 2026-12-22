@@ -3,8 +3,8 @@
 //! native app does not get, so the app draws one: letters in alphabetical
 //! order as TV apps lay them out for the remote, Russian, Ukrainian and
 //! English, digits, space, delete, clear and «Done». The microphone key
-//! opens the TV's own keyboard, whose voice input (the Magic Remote's
-//! microphone) types into the same field (proposal 16).
+//! lets the words be spoken (src/voice.rs), or opens the TV's own keyboard,
+//! whose voice input types into the same field (proposal 16).
 
 use crate::browse_ui::{Painter, WHITE};
 use crate::i18n::{Lang, tr};
@@ -83,7 +83,7 @@ pub enum KeyOut {
     Typed,
     /// «Done» or Back: typing is over.
     Done,
-    /// The microphone key: the TV's keyboard is wanted.
+    /// The microphone key.
     System,
     /// The focus leaves the keyboard: up from its first row, left from its
     /// first column, right from its last, down from its last row.

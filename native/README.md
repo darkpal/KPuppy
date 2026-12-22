@@ -382,6 +382,7 @@ without the owner. It is in `src/control.rs`, behind the Cargo feature
 | `POINTER <x>,<y>` | moves the pointer to a point in 1920×1080 units, as the Magic Remote does |
 | `CLICK` | the wheel pressed where the pointer is |
 | `AWAY`, `BACK` | the app believes it went to the background, and came back |
+| `EARS` | whether the TV lets the app use its speech recognition: what it answers when asked for its languages; the microphone stays off |
 | `LOSE <n>` | the next pretended streams, the one that plays first, lose their decoder to another app (off the TV) |
 | `WHEEL <n>` | wheel notches where the pointer is |
 | `SCREEN <page>\|probe\|diagnostics\|report` | opens a menu page (`home`, `movies`, `series`, …, `user`) or that screen (`report` builds a new report) |

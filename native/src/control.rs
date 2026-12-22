@@ -70,6 +70,8 @@ pub enum Command {
     Pointer(f32, f32),
     /// The wheel pressed where the pointer is.
     Click,
+    /// Whether the TV lets the app listen (the microphone stays off).
+    Ears,
     /// Wheel notches where the pointer is; positive scrolls the content up.
     Wheel(i32),
     /// Player research: plays an address one way (`PLAY luna https://…`),
@@ -184,6 +186,7 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
             }
         }
         "CLICK" => Command::Click,
+        "EARS" => Command::Ears,
         "AWAY" => Command::Away(true),
         "BACK" => Command::Away(false),
         "LOSE" => {

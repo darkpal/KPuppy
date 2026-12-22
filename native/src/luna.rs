@@ -85,6 +85,8 @@ struct Lib {
     loop_new: unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void,
     loop_run: unsafe extern "C" fn(*mut c_void),
     loop_quit: unsafe extern "C" fn(*mut c_void),
+    loop_unref: unsafe extern "C" fn(*mut c_void),
+    context_unref: unsafe extern "C" fn(*mut c_void),
     context_invoke: unsafe extern "C" fn(*mut c_void, unsafe extern "C" fn(*mut c_void) -> c_int, *mut c_void),
 }
 
@@ -134,6 +136,8 @@ impl Lib {
                 loop_new: symbol(glib, "g_main_loop_new")?,
                 loop_run: symbol(glib, "g_main_loop_run")?,
                 loop_quit: symbol(glib, "g_main_loop_quit")?,
+                loop_unref: symbol(glib, "g_main_loop_unref")?,
+                context_unref: symbol(glib, "g_main_context_unref")?,
                 context_invoke: symbol(glib, "g_main_context_invoke")?,
             })
         }
@@ -148,6 +152,7 @@ enum Request {
 /// What a call's callback needs; freed when the call ends.
 struct CallCtx {
     call: u64,
+    payload_of: unsafe extern "C" fn(*mut c_void) -> *const c_char,
     tx: Sender<Reply>,
 }
 
@@ -170,9 +175,8 @@ pub struct Luna {
 }
 
 unsafe extern "C" fn on_reply(_sh: *mut c_void, msg: *mut c_void, ctx: *mut c_void) -> bool {
-    let Some(shared) = SHARED.get() else { return true };
     let call = unsafe { &*(ctx as *const CallCtx) };
-    let payload = unsafe { (shared.lib.message_payload)(msg) };
+    let payload = unsafe { (call.payload_of)(msg) };
     if !payload.is_null() {
         let payload = unsafe { CStr::from_ptr(payload) }.to_string_lossy().into_owned();
         let _ = call.tx.send(Reply { call: call.call, payload });
@@ -181,14 +185,16 @@ unsafe extern "C" fn on_reply(_sh: *mut c_void, msg: *mut c_void, ctx: *mut c_vo
 }
 
 /// Runs on the loop thread: carries out the queued calls and cancels.
-unsafe extern "C" fn drain(_data: *mut c_void) -> c_int {
-    let Some(shared) = SHARED.get() else { return 0 };
+/// `data`: the connection's [`Shared`], which its loop thread keeps.
+unsafe extern "C" fn drain(data: *mut c_void) -> c_int {
+    let shared = unsafe { &*(data as *const Shared) };
     let requests: Vec<Request> = shared.queue.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
     let handle = shared.handle as *mut c_void;
     for request in requests {
         match request {
             Request::Call { call, uri, payload, subscribe, tx } => {
-                let ctx = Box::into_raw(Box::new(CallCtx { call, tx: tx.clone() }));
+                let ctx = CallCtx { call, payload_of: shared.lib.message_payload, tx: tx.clone() };
+                let ctx = Box::into_raw(Box::new(ctx));
                 let mut token: c_ulong = 0;
                 let mut err = LsError::new(&shared.lib);
                 let caller = if subscribe { shared.lib.call } else { shared.lib.call_one_reply };
@@ -222,17 +228,10 @@ unsafe extern "C" fn drain(_data: *mut c_void) -> c_int {
     0
 }
 
-/// One bus connection per process: luna-service2's callbacks get no
-/// pointer to it, so they reach it here.
-static SHARED: std::sync::OnceLock<Arc<Shared>> = std::sync::OnceLock::new();
-
 impl Luna {
     /// Connects to the bus under `name` (anonymously without one). The
     /// bus gives a client its permissions by name.
     pub fn start(name: Option<&str>) -> Result<Luna, String> {
-        if SHARED.get().is_some() {
-            return Err("the bus connection is already open".into());
-        }
         let lib = Lib::load()?;
         let name = name.map(CString::new).transpose().map_err(|_| "bad name".to_owned())?;
         let (ready_tx, ready_rx) = channel::<Result<Arc<Shared>, String>>();
@@ -261,7 +260,6 @@ impl Luna {
                     queue: Mutex::new(Vec::new()),
                     running: Mutex::new(HashMap::new()),
                 });
-                let _ = SHARED.set(shared.clone());
                 let _ = ready_tx.send(Ok(shared.clone()));
                 (shared.lib.loop_run)(main_loop);
                 let mut err = LsError::new(&shared.lib);
@@ -279,7 +277,8 @@ impl Luna {
             q.push(request);
         }
         unsafe {
-            (self.shared.lib.context_invoke)(self.shared.context as *mut c_void, drain, std::ptr::null_mut());
+            let data = Arc::as_ptr(&self.shared) as *mut c_void;
+            (self.shared.lib.context_invoke)(self.shared.context as *mut c_void, drain, data);
         }
     }
 
@@ -316,8 +315,13 @@ impl Drop for Luna {
             self.submit(Request::Cancel { call });
         }
         unsafe { (self.shared.lib.loop_quit)(self.shared.main_loop as *mut c_void) };
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        if let Some(t) = self.thread.take()
+            && t.join().is_ok()
+        {
+            unsafe {
+                (self.shared.lib.loop_unref)(self.shared.main_loop as *mut c_void);
+                (self.shared.lib.context_unref)(self.shared.context as *mut c_void);
+            }
         }
     }
 }

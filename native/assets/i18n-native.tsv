@@ -86,3 +86,8 @@ ofTimeLeft	of {total}, {left} left	из {total}, осталось {left}	з {tot
 placeFrom	{place}, from {time}	{place}, с {time}	{place}, з {time}	{place}, ab {time}
 qualityShort	Quality	Качество	Якість	Qualität
 moreInGenres	More in genres	Ещё в жанрах	Ще в жанрах	Mehr in Genres
+byVoice	By voice	Голосом	Голосом	Per Sprache
+voiceSpeak	Speak…	Говорите…	Говоріть…	Sprechen Sie…
+voiceNothing	Nothing was heard, try again	Ничего не слышно, попробуйте ещё раз	Нічого не чути, спробуйте ще раз	Nichts gehört, bitte noch einmal
+voiceFailed	The TV cannot recognise speech now	Телевизор сейчас не распознаёт речь	Телевізор зараз не розпізнає мовлення	Der Fernseher erkennt gerade keine Sprache
+voiceMicrophone	The remote's microphone is not available	Микрофон пульта недоступен	Мікрофон пульта недоступний	Mikrofon der Fernbedienung nicht verfügbar

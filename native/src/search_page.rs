@@ -21,10 +21,11 @@ use crate::input::Button;
 use crate::keyboard::{KeyOut, Keyboard};
 use crate::lists::{ContentType, Sort, sorted};
 use crate::look::{self, alpha};
-use crate::motion::{Key as MotionKey, LAYER, mix};
+use crate::motion::{FADE, Key as MotionKey, LAYER, mix};
 use crate::pages::{PageOut, UNDER_TABS, heading, hints_at_right, layer, sort_hints};
 use crate::text::{MEDIUM, REGULAR};
 use crate::theme;
+use crate::voice::Heard;
 
 static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -95,6 +96,25 @@ impl Recent {
     }
 }
 
+/// The words are being spoken: what the TV hears of them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hearing {
+    /// The microphone is on.
+    pub on: bool,
+    pub level: f32,
+    pub words: String,
+}
+
+/// What the page asks the app of the TV's ears.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ears {
+    Listen,
+    Stop,
+}
+
+/// How long the field says that nothing was heard.
+const UNHEARD_FOR: f64 = 4.0;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Area {
     #[default]
@@ -131,8 +151,12 @@ pub struct SearchPage {
     seq: u64,
     /// Opened for an actor or director from a card: Back returns there.
     pub over_card: bool,
-    /// The microphone key was pressed: the app opens the TV's keyboard.
-    pub system_keyboard: bool,
+    /// The words are being spoken; why nothing came of it, and when.
+    pub hearing: Option<Hearing>,
+    unheard: Option<(&'static str, f64)>,
+    /// They were spoken: what is found takes the focus.
+    spoken: bool,
+    pub ears: Option<Ears>,
     pub lang: Lang,
     pub wanted: Vec<(Call, Ticket)>,
     types_requested: bool,
@@ -169,7 +193,10 @@ impl Default for SearchPage {
             due: None,
             seq: 0,
             over_card: false,
-            system_keyboard: false,
+            hearing: None,
+            unheard: None,
+            spoken: false,
+            ears: None,
             lang: Lang::default(),
             wanted: Vec::new(),
             types_requested: false,
@@ -272,6 +299,9 @@ impl SearchPage {
                         self.grid.order = order;
                         self.grid.focus(keep.min(self.grid.len().saturating_sub(1)));
                         self.searched = true;
+                        if std::mem::take(&mut self.spoken) && !self.wide && !self.grid.is_empty() {
+                            self.enter_results();
+                        }
                         if self.area == Area::Retry {
                             let back = if self.wide { Area::Again } else { Area::Query };
                             self.area = if self.grid.is_empty() { back } else { Area::Results };
@@ -334,7 +364,73 @@ impl SearchPage {
         self.searching = true;
     }
 
+    /// The microphone key or the green one: the words are spoken.
+    fn listen(&mut self) {
+        if self.wide {
+            self.enter_query();
+        }
+        self.area = Area::Query;
+        self.unheard = None;
+        self.hearing = Some(Hearing::default());
+        self.ears = Some(Ears::Listen);
+    }
+
+    /// The language of the words: the one the keyboard types.
+    pub fn spoken(&self) -> Lang {
+        match self.keyboard.layouts[self.keyboard.layout] {
+            crate::keyboard::Layout::Ru => Lang::Ru,
+            crate::keyboard::Layout::Uk => Lang::Uk,
+            crate::keyboard::Layout::En if self.lang == Lang::De => Lang::De,
+            crate::keyboard::Layout::En => Lang::En,
+        }
+    }
+
+    /// The page is left, or another app comes in front.
+    pub fn stop_listening(&mut self) {
+        if self.hearing.take().is_some() {
+            self.ears = Some(Ears::Stop);
+        }
+    }
+
+    /// What the TV has heard.
+    pub fn heard(&mut self, what: Heard, now: f64) {
+        let Some(h) = &mut self.hearing else { return };
+        match what {
+            Heard::Listening => h.on = true,
+            Heard::Level(level) => h.level = level,
+            Heard::Words(words) => h.words = words,
+            Heard::Said(words) => {
+                self.hearing = None;
+                self.keyboard.text = words.chars().take(PER_PAGE_LIMIT).collect();
+                self.query = self.keyboard.text.clone();
+                self.grid.set(Vec::new(), Vec::new());
+                self.spoken = true;
+                self.changed(now, false);
+            }
+            Heard::Nothing(why) => {
+                self.hearing = None;
+                self.unheard = Some((why, now));
+            }
+            // The TV's keyboard ends with Enter, which comes here as OK: on
+            // «Done» it leaves for the results.
+            Heard::Refused => {
+                self.hearing = None;
+                self.keyboard.focus_done();
+            }
+            Heard::Note(_) => {}
+        }
+    }
+
     pub fn press(&mut self, b: Button, view: (f32, f32), now: f64) -> PageOut {
+        if self.hearing.is_some() {
+            // Whichever key: enough heard.
+            self.stop_listening();
+            return PageOut::None;
+        }
+        if b == Button::Green && self.dropdown.is_none() {
+            self.listen();
+            return PageOut::None;
+        }
         if matches!(b, Button::Yellow | Button::Blue) && self.dropdown.is_none() && self.area != Area::Retry {
             self.set_sort(if b == Button::Yellow { Sort::Year } else { Sort::Rating });
             return PageOut::None;
@@ -371,6 +467,7 @@ impl SearchPage {
                 }
                 match self.keyboard.press(b) {
                     KeyOut::Typed => {
+                        self.spoken = false;
                         self.query = self.keyboard.text.clone();
                         self.changed(now, true);
                     }
@@ -384,12 +481,7 @@ impl SearchPage {
                     KeyOut::Up => self.area = Area::Type,
                     KeyOut::Left => return PageOut::Menu,
                     KeyOut::Right if !self.recent.borrow().words.is_empty() => self.area = Area::Recent(0),
-                    KeyOut::System => {
-                        // The TV's keyboard ends with Enter, which comes here
-                        // as OK: on «Done» it leaves for the results.
-                        self.system_keyboard = true;
-                        self.keyboard.focus_done();
-                    }
+                    KeyOut::System => self.listen(),
                     KeyOut::None | KeyOut::Right => {}
                 }
             }
@@ -485,6 +577,10 @@ impl SearchPage {
 
     pub fn pointer(&mut self, x: f32, y: f32) -> bool {
         let inside = |r: &[f32; 4]| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
+        if self.hearing.is_some() {
+            // A click ends it, wherever.
+            return true;
+        }
         if self.dropdown.is_some() {
             // An option of the open list takes the highlight; a click
             // chooses it.
@@ -641,11 +737,46 @@ impl SearchPage {
         let lang = p.lang;
         let [x, y, w, h] = FIELD;
         p.round_rect(x, y, w, h, theme::BUTTON_RADIUS, theme::CHIP);
-        p.icon(Icon::Search, x + 26.0, y + 22.0, 40.0, theme::TEXT_2);
+        // While it listens the microphone takes the sign's place, and its
+        // ring grows with the voice.
+        let listens = if self.hearing.is_some() { 1.0 } else { 0.0 };
+        let ears = p.motion.to(MotionKey("search", 2, 0), listens, LAYER).clamp(0.0, 1.0);
+        let level = self.hearing.as_ref().map_or(0.0, |h| h.level);
+        let level = p.motion.to(MotionKey("search", 3, 0), level, FADE).clamp(0.0, 1.0);
+        let (mx, my) = (x + 46.0, y + h / 2.0);
+        p.icon(Icon::Search, x + 26.0, y + 22.0, 40.0, alpha(theme::TEXT_2, 1.0 - ears));
+        if ears > 0.01 {
+            let on = self.hearing.as_ref().is_some_and(|h| h.on);
+            let on = p.motion.to(MotionKey("search", 4, 0), if on { 1.0 } else { 0.35 }, FADE);
+            let halo = 32.0 + 30.0 * level;
+            p.round_rect(mx - halo, my - halo, 2.0 * halo, 2.0 * halo, halo, alpha(theme::ACCENT, 0.32 * ears * on));
+            let r = 30.0 * (0.7 + 0.3 * ears);
+            p.round_rect(mx - r, my - r, 2.0 * r, 2.0 * r, r, alpha(theme::ACCENT, ears * on));
+            p.icon(Icon::Mic, mx - 20.0, my - 20.0, 40.0, alpha(WHITE, ears));
+        }
         let tx = x + 86.0;
-        let room = w - 86.0 - 80.0;
+        // The green key does it from anywhere on the page.
+        let by_voice = tr(lang, "byVoice");
+        let hint_w = look::hint_width(p, by_voice, false) + 26.0;
+        if self.hearing.is_none() {
+            let base = p.gfx.alpha;
+            p.gfx.alpha = base * (1.0 - ears);
+            hints_at_right(p, x + w - 26.0 + theme::RIGHT, my, &[(2, by_voice, false)]);
+            p.gfx.alpha = base;
+        }
+        let room = w - 86.0 - 80.0 - hint_w;
         let mut caret = tx;
-        if self.query.is_empty() {
+        let unheard = self.unheard.filter(|u| p.now - u.1 < UNHEARD_FOR);
+        if let Some(hearing) = &self.hearing {
+            if hearing.words.is_empty() {
+                p.text_box(REGULAR, 34.0, h, tx + 10.0, y, tr(lang, "voiceSpeak"), theme::TEXT_BODY, room);
+            } else {
+                let shown = tail_fit(p, &hearing.words, w - 120.0);
+                p.text_box(MEDIUM, 40.0, h, tx + 10.0, y, &shown, WHITE, w - 100.0);
+            }
+        } else if let Some((why, _)) = unheard {
+            p.text_box(REGULAR, 32.0, h, tx + 10.0, y, tr(lang, why), theme::TEXT_BODY, room + 40.0);
+        } else if self.query.is_empty() {
             p.text_box(REGULAR, 34.0, h, tx + 10.0, y, tr(lang, "searchPlaceholder"), theme::TEXT_3, room);
         } else {
             // The end of a long query stays in view.
@@ -653,13 +784,17 @@ impl SearchPage {
             caret += p.text_box(MEDIUM, 40.0, h, tx, y, &shown, WHITE, room + 20.0) + 6.0;
         }
         if self.searching {
-            look::waiting(p, x + w - 44.0, y + h / 2.0, 16.0, theme::TEXT_2);
+            look::waiting(p, x + w - 44.0 - hint_w, y + h / 2.0, 16.0, theme::TEXT_2);
         }
-        if has_focus && self.area == Area::Query {
+        let has_focus = has_focus && self.hearing.is_none();
+        if has_focus && self.area == Area::Query && unheard.is_none() {
             // The caret breathes instead of blinking.
             let a = (p.now * 5.2).sin() as f32 * 0.4 + 0.6;
             p.rect(caret, y + 19.0, 4.0, 46.0, alpha(theme::ACCENT, a));
         }
+        // Nothing else takes a key while it listens.
+        let base = p.gfx.alpha;
+        p.gfx.alpha = base * (1.0 - 0.65 * ears);
         let mut cx = x + w + 32.0;
         let sets = [self.kind.is_some(), self.field.is_some()];
         // Under one another where a line is too short for both.
@@ -706,6 +841,7 @@ impl SearchPage {
             }
         }
         *self.recents.borrow_mut() = boxes;
+        p.gfx.alpha = base;
     }
 
     /// The list of types or of places to look in: a panel at the right.
@@ -750,7 +886,8 @@ impl SearchPage {
             Area::Recent(_) => "recent",
         };
         format!(
-            "{{\"role\":\"search\",\"area\":\"{area}\",\"keyboard\":\"{}\",\"layout\":\"{}\",\"query_chars\":{},\"field\":\"{}\",\"type_set\":{},\"types\":{},\"dropdown\":{},\"searching\":{},\"searched\":{},\"failed\":{},\"sort\":\"{:?}\",\"over_card\":{},\"recent\":{},\"grid\":{}}}",
+            "{{\"role\":\"search\",\"area\":\"{area}\",\"hearing\":{},\"keyboard\":\"{}\",\"layout\":\"{}\",\"query_chars\":{},\"field\":\"{}\",\"type_set\":{},\"types\":{},\"dropdown\":{},\"searching\":{},\"searched\":{},\"failed\":{},\"sort\":\"{:?}\",\"over_card\":{},\"recent\":{},\"grid\":{}}}",
+            self.hearing.is_some(),
             self.keyboard.focus_name(),
             self.keyboard.layouts[self.keyboard.layout].name(),
             self.query.chars().count(),

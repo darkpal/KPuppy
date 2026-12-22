@@ -28,12 +28,13 @@ use crate::net::Transport;
 use crate::pages::PageOut;
 use crate::player::{Opener, Player, Stream};
 use crate::sdl::{Event, event_type_name, window_event, window_event_name};
-use crate::search_page::SearchPage;
+use crate::search_page::{Ears, SearchPage};
 use crate::seasons::SeasonsPage;
 use crate::session::Session;
 use crate::settings::Local;
 use crate::stats::FrameStats;
 use crate::store::Store;
+use crate::voice::{Heard, Voice};
 
 /// The home screen of the last run, in the app's data folder (proposal 4).
 pub const HOME_FILE: &str = "home.json";
@@ -218,6 +219,11 @@ pub struct App {
     pub text_input: Option<bool>,
     /// The TV's keyboard was asked for and not closed since.
     text_input_on: bool,
+    /// The TV listens for the search page's words; it does not let the app
+    /// (known since it was asked first); how it is asked.
+    voice: Option<Voice>,
+    no_voice: bool,
+    pub listener: Box<dyn Fn(Lang) -> Voice>,
     /// Cards left for a person's search, newest last.
     pub nav: Vec<NavEntry>,
     pub left: Left,
@@ -332,6 +338,9 @@ impl App {
             tv_player: None,
             text_input: None,
             text_input_on: false,
+            voice: None,
+            no_voice: false,
+            listener: Box::new(Voice::start),
         }
     }
 
@@ -711,6 +720,48 @@ impl App {
         let home = std::mem::take(&mut self.browse.feed.home_changed).then(|| self.browse.feed.save_home())?;
         let dir = self.network.as_ref()?.dir.clone()?;
         Some(move || write_private(&dir, HOME_FILE, home.json().as_bytes()))
+    }
+
+    /// The search page's words are spoken: the TV listens for it. True if
+    /// it does not let the app, and its keyboard is wanted instead.
+    fn listen(&mut self, now: f64) -> bool {
+        let searching = *self.top() == Screen::Browse && self.browse.menu.selected == MenuId::Search;
+        if !searching || !self.visible {
+            self.browse.pages.search.stop_listening();
+        }
+        let page = &mut self.browse.pages.search;
+        match page.ears.take() {
+            Some(Ears::Listen) if self.no_voice => {
+                page.heard(Heard::Refused, now);
+                return true;
+            }
+            Some(Ears::Listen) => {
+                self.journal.log(ms(now), "info", "voice: the TV is asked to listen");
+                self.voice = Some((self.listener)(page.spoken()));
+            }
+            Some(Ears::Stop) => self.voice = None,
+            None => {}
+        }
+        let Some(voice) = &self.voice else { return false };
+        for heard in voice.poll() {
+            match &heard {
+                Heard::Note(line) => {
+                    self.journal.log(ms(now), "info", line);
+                    continue;
+                }
+                Heard::Refused => self.no_voice = true,
+                Heard::Said(_) | Heard::Nothing(_) => {}
+                _ => {
+                    page.heard(heard, now);
+                    continue;
+                }
+            }
+            let refused = heard == Heard::Refused;
+            page.heard(heard, now);
+            self.voice = None;
+            return refused;
+        }
+        false
     }
 
     /// Focus moves of the browsing screens: test builds write them to
@@ -1662,9 +1713,11 @@ impl App {
             self.nav.clear();
             self.browse.pages.search.over_card = false;
         }
-        // The TV's keyboard (proposal 16): opened by the microphone key,
-        // closed once no field takes its text.
-        if self.browse.pages.take_system_keyboard() {
+        // The TV's keyboard (proposal 16): opened by the microphone key
+        // where the TV does not let the app listen by itself, closed once no
+        // field takes its text.
+        let refused = self.listen(now);
+        if self.browse.pages.take_system_keyboard() | refused {
             self.text_input = Some(true);
             self.text_input_on = true;
             self.journal.log(ms(now), "info", "the TV's keyboard asked for");
@@ -1797,7 +1850,9 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{DIAGNOSTICS_COMBO, SC_DOWN, SC_LEFT, SC_RETURN, SC_RIGHT, SC_UP, SC_WEBOS_BACK, SC_WEBOS_EXIT};
+    use crate::input::{
+        DIAGNOSTICS_COMBO, SC_DOWN, SC_LEFT, SC_RETURN, SC_RIGHT, SC_UP, SC_WEBOS_BACK, SC_WEBOS_EXIT, SC_WEBOS_GREEN,
+    };
 
     struct Names;
     impl KeyNames for Names {
@@ -2101,8 +2156,49 @@ mod tests {
     }
 
     #[test]
+    fn spoken_words_are_searched_for_and_never_logged() {
+        let mut app = with_data();
+        app.listener = Box::new(|_| Voice::pretend("ночной прилив", std::time::Duration::ZERO));
+        app.browse.select(MenuId::Search, 0.5);
+        app.update(0.6);
+        // One press of the green key, wherever the focus is.
+        press(&mut app, SC_WEBOS_GREEN, 1.0);
+        assert!(app.browse.pages.search.hearing.is_some());
+        let begun = std::time::Instant::now();
+        while app.browse.pages.search.hearing.is_some() && begun.elapsed().as_secs() < 5 {
+            app.update(1.1);
+        }
+        let page = &app.browse.pages.search;
+        assert_eq!((page.query.as_str(), app.voice.is_none(), app.text_input), ("ночной прилив", true, None));
+        assert!(app.journal.entries().all(|e| !e.text.contains("прилив")));
+        // Found: the results take the page.
+        app.browse.pages.search.tick(1.2);
+        let ticket = app.browse.pages.search.wanted.pop().unwrap().1;
+        let items = vec![crate::kinopub::Item { id: 7, ..Default::default() }];
+        app.browse.pages.search.answer(&ticket, &Ok(Arc::new(crate::api::Data::Items(items))));
+        assert!(app.browse.pages.search.wide);
+        // Any key ends the listening; so does leaving for another section.
+        app.listener = Box::new(|_| Voice::pretend("долго", std::time::Duration::from_secs(9)));
+        for leave in [false, true] {
+            press(&mut app, SC_WEBOS_GREEN, 2.0);
+            app.update(2.1);
+            assert!(app.voice.is_some());
+            if leave {
+                app.browse.select(MenuId::Home, 2.2);
+            } else {
+                press(&mut app, SC_WEBOS_BACK, 2.2);
+            }
+            app.update(2.3);
+            app.update(2.4);
+            assert!(app.voice.is_none() && app.browse.pages.search.hearing.is_none(), "{leave}");
+        }
+    }
+
+    #[test]
     fn the_tv_s_keyboard_types_into_the_search() {
         let mut app = with_data();
+        // The TV does not let the app listen by itself.
+        app.listener = Box::new(|_| Voice::refused());
         app.browse.select(MenuId::Search, 0.5);
         app.update(0.6);
         // The microphone key on the on-screen keyboard's last row.
