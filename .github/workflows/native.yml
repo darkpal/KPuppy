@@ -32,7 +32,8 @@ jobs:
         # A mirror that hangs costs seconds, not a quarter of an hour.
         run: |
           printf 'Acquire::Retries "5";\nAcquire::http::Timeout "20";\n' | sudo tee /etc/apt/apt.conf.d/99patience
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+            gcc-arm-linux-gnueabi libc6-dev-armel-cross qemu-user
 
       - name: Install the pinned Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
@@ -45,6 +46,18 @@ jobs:
 
       - name: Reach real servers as the app does
         run: cargo test --locked --features test-channel -- --ignored --nocapture real_servers_are_reached
+
+      # With the flags of scripts/build-webos.sh, but this machine's own newer
+      # glibc.
+      - name: The same tests as code of the TV's processor, emulated
+        env:
+          CFLAGS_armv7_unknown_linux_gnueabi: -fno-stack-protector -march=armv7-a -mfpu=neon -mfloat-abi=softfp
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_RUSTFLAGS: -C target-feature=-soft-float,+vfp3,+d32,+neon
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_RUNNER: qemu-arm -L /usr/arm-linux-gnueabi
+        run: |
+          cargo test --locked --features test-channel --target armv7-unknown-linux-gnueabi
+          cargo test --locked --features test-channel --target armv7-unknown-linux-gnueabi -- \
+            --ignored --nocapture real_servers_are_reached
 
       - name: Check the scenario scripts
         run: python3 -m py_compile scenarios/*.py
