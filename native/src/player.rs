@@ -20,6 +20,8 @@
 //! details on the "0" key (12), the stream prepared while "Play" has the
 //! focus (13), errors without the stream's address (15).
 
+use std::time::Duration;
+
 use crate::api::{Answer, Call, Data, Ticket};
 use crate::details::{self, Audio, Details, File, Subtitle, Video, Watching};
 use crate::input::Button;
@@ -52,6 +54,12 @@ const PLACE_PATIENCE: f64 = 3.0;
 const DEVICE_PATIENCE: f64 = 1.5;
 /// New addresses are asked for by itself no more often than this.
 const ANEW_AFTER: f64 = 120.0;
+/// Each answer to the app's own look at a stream has so long; at one of
+/// another server the shorter time, as a good one plays within it.
+const ASKING: (Duration, Duration) = (Duration::from_secs(10), Duration::from_secs(4));
+/// The list of the servers, or the change to another one, is waited for this
+/// long.
+const SERVER_PATIENCE: f64 = 12.0;
 /// The app's own look at a stream that did not play is waited for this long:
 /// it takes half a second, but on a poor network connections hang. A server
 /// that has not answered by then is a silent one.
@@ -84,6 +92,8 @@ pub const PAUSE_SCREEN_AFTER: f64 = 5.0;
 const HOLD_DELAY: f64 = 0.4;
 /// The time stays on screen this long after the key goes up.
 pub const SEEK_NOTE: f64 = 0.9;
+/// The line about another server stays this long.
+pub const MOVED_NOTE: f64 = 7.0;
 const HOLD_FINE_UNTIL: f64 = 0.9;
 const HOLD_DOUBLING: f64 = 0.3;
 const HOLD_BASE_SPEED: f64 = 50.0;
@@ -494,6 +504,12 @@ pub struct Player {
     doubt: Option<Doubt>,
     /// The app looks for a stream that does not come.
     slow: bool,
+    /// The device's settings, with the list of the servers.
+    device: Option<details::Device>,
+    servers: Option<Servers>,
+    /// Another server is kept, as the first does not give video here: both
+    /// their names and since when, for a line on the screen.
+    pub moved: Option<(String, String, f64)>,
     links: Option<details::MediaLinks>,
     progress: Option<Watching>,
     streaming_type: Option<String>,
@@ -511,8 +527,9 @@ pub struct Player {
     pub playing: bool,
     pub buffering: bool,
     pub started: bool,
-    /// The player has taken the screen: its picture was there, or it goes on
-    /// from another episode. A stream asked for anew does not give it back.
+    /// The player has taken the screen: its picture was there, it goes on
+    /// from another episode, or it tells that it looks for a server. A stream
+    /// asked for anew does not give it back.
     pub on_screen: bool,
     /// The app is in the background.
     away: bool,
@@ -593,6 +610,37 @@ pub struct Player {
     pub opened_at: f64,
 }
 
+/// The servers of Kino.watch, tried one after another as the one that is set
+/// does not give the film.
+struct Servers {
+    step: Step,
+    since: f64,
+    /// What the first one did: the page tells it if no other helps.
+    problem: Problem,
+    why: String,
+    device: u64,
+    first: details::Choice,
+    now: details::Choice,
+    /// Not tried yet, the next one last.
+    left: Vec<details::Choice>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    /// The list of them is awaited.
+    List,
+    /// The device is being set to the next one; true or false once it is.
+    Set(Option<bool>),
+    /// Its addresses are awaited, or its stream.
+    Try,
+    /// One was found, or none.
+    Over,
+}
+
+fn set_server(device: u64, server: u64) -> (Call, Ticket) {
+    (Call::DeviceSettings(device, serde_json::json!({ "serverLocation": server }).to_string()), Ticket::Server)
+}
+
 /// A stream that did not play, or broke off, until the app's own look at it
 /// tells why.
 struct Doubt {
@@ -632,6 +680,9 @@ impl Player {
             way: None,
             doubt: None,
             slow: false,
+            device: None,
+            servers: None,
+            moved: None,
             links: None,
             progress: None,
             streaming_type: None,
@@ -817,13 +868,22 @@ impl Player {
                 self.resolve(store);
                 true
             }
-            Ticket::Device if self.waiting[2] => {
-                self.waiting[2] = false;
+            Ticket::Device => {
                 if let Ok(Data::Device(d)) = answer.as_deref() {
-                    self.streaming_type = d.streaming_type();
+                    self.device = Some(d.clone());
                 }
-                self.resolve(store);
+                if self.waiting[2] {
+                    self.waiting[2] = false;
+                    self.streaming_type = self.device.as_ref().and_then(details::Device::streaming_type);
+                    self.resolve(store);
+                }
                 false
+            }
+            Ticket::Server => {
+                if let Some(Servers { step: Step::Set(done), .. }) = &mut self.servers {
+                    *done = Some(answer.is_ok());
+                }
+                true
             }
             Ticket::Live => {
                 if let (Some(c), Ok(Data::Live(found))) = (&mut self.channel, answer.as_deref()) {
@@ -959,7 +1019,13 @@ impl Player {
             self.fail(Problem::NoStream, "no stream address among the new ones");
             return;
         };
-        self.playback.url = details::with_audio_index(&url, self.playback.audio);
+        let url = details::with_audio_index(&url, self.playback.audio);
+        if self.trying_a_server() {
+            // Whether the change had an effect at all.
+            let same = crate::net::host(&url) == crate::net::host(&self.playback.url);
+            self.log.push(format!("its addresses are of {} host", if same { "the same" } else { "another" }));
+        }
+        self.playback.url = url;
         self.playback.files = files;
         // The next frame opens it, if this app is in front.
         self.lost = true;
@@ -968,8 +1034,14 @@ impl Player {
 
     /// The app goes the stream's way itself, on a thread of the API's.
     fn look(&mut self, url: String) {
+        let limit = if self.trying_a_server() { ASKING.1 } else { ASKING.0 };
         self.way = None;
-        self.wanted.push((Call::Look(url), Ticket::Look));
+        self.wanted.push((Call::Look(url, limit), Ticket::Look));
+    }
+
+    /// The stream is of a server that is only tried.
+    fn trying_a_server(&self) -> bool {
+        self.servers.as_ref().is_some_and(|s| s.step == Step::Try)
     }
 
     /// New addresses did not help, or not for long.
@@ -990,6 +1062,7 @@ impl Player {
     /// The server that has the stream does not give it, says the media
     /// server.
     fn refused(&mut self, status: Option<u16>, store: &mut Store, now: f64) {
+        let had_begun = self.started;
         let url = self.stop_at_place(store, now);
         let why = refusal(status);
         if self.away {
@@ -1002,8 +1075,147 @@ impl Player {
             // For the journal, and for the page if nobody else tells the status.
             self.look(url);
             if self.lately(now) || !self.ask_anew(now) {
-                self.fail(Problem::Refused(status), &why);
+                self.or_another_server(Problem::Refused(status), &why, had_begun, now);
             }
+        }
+    }
+
+    /// The page, unless another server may give the film. At its start only:
+    /// one that began to play and broke off says nothing of the server.
+    fn or_another_server(&mut self, problem: Problem, why: &str, had_begun: bool, now: f64) {
+        if !had_begun && self.another_server(problem, why, now) {
+            return;
+        }
+        match &self.servers {
+            Some(s) if self.tried_all_servers() => {
+                let (problem, why) = (s.problem, format!("{}; no other server gives it", s.why));
+                self.fail(problem, &why);
+            }
+            _ => self.fail(problem, why),
+        }
+    }
+
+    /// Which servers give video differs with the country: to two TVs in
+    /// Russia (23 December 2026) the Netherlands, which a new device is set
+    /// to, said 403. False if there is none to try.
+    fn another_server(&mut self, problem: Problem, why: &str, now: f64) -> bool {
+        if self.trailer.is_some() || self.system || self.media_id().is_none() {
+            return false;
+        }
+        match &self.servers {
+            Some(s) if s.step != Step::Try => false,
+            Some(_) => self.next_server(now),
+            None => {
+                self.servers = Some(Servers {
+                    step: Step::List,
+                    since: now,
+                    problem,
+                    why: why.to_owned(),
+                    device: 0,
+                    first: details::Choice::default(),
+                    now: details::Choice::default(),
+                    left: Vec::new(),
+                });
+                if self.device.is_some() {
+                    return self.next_server(now);
+                }
+                // It was done without, or got lost.
+                self.wanted.push((Call::Device, Ticket::Device));
+                self.wait_for_the_decoder(now);
+                self.lost = false;
+                true
+            }
+        }
+    }
+
+    fn next_server(&mut self, now: f64) -> bool {
+        let (Some(s), Some(device)) = (&mut self.servers, &self.device) else { return false };
+        if s.step == Step::List {
+            let list = &device.server_location;
+            let at = list.iter().position(|c| c.selected).unwrap_or(0);
+            s.device = device.id;
+            s.first = list.get(at).cloned().unwrap_or_default();
+            s.now = s.first.clone();
+            // Those after it in the list, then those before it.
+            s.left = list.iter().cycle().skip(at + 1).take(list.len().saturating_sub(1)).cloned().collect();
+            s.left.reverse();
+        }
+        let Some(next) = s.left.pop() else {
+            self.put_the_server_back();
+            return false;
+        };
+        self.log.push(format!("another server is tried: {} after {}", next.label, s.now.label));
+        self.wanted.push(set_server(s.device, next.id));
+        s.now = next;
+        s.step = Step::Set(None);
+        s.since = now;
+        self.wait_for_the_decoder(now);
+        // Not for the decoder: for the server.
+        self.lost = false;
+        self.on_screen = true;
+        true
+    }
+
+    /// The device keeps the server it had, unless a better one was found.
+    pub fn put_the_server_back(&mut self) {
+        let Some(s) = &mut self.servers else { return };
+        if s.step != Step::Over && s.now.id != s.first.id {
+            self.wanted.push(set_server(s.device, s.first.id));
+            self.log.push(format!("back to the server {}", s.first.label));
+        }
+        s.step = Step::Over;
+    }
+
+    /// The server that is being tried, for a line on the screen: the search
+    /// takes longer than a start does.
+    pub fn trying(&self) -> Option<&details::Choice> {
+        let s = self.servers.as_ref()?;
+        (matches!(s.step, Step::Set(_) | Step::Try) && !self.started).then_some(&s.now)
+    }
+
+    /// All the servers there are were tried, and none gave the film.
+    pub fn tried_all_servers(&self) -> bool {
+        self.servers.as_ref().is_some_and(|s| s.step == Step::Over && s.left.is_empty() && s.now.id != s.first.id)
+    }
+
+    /// The search for a server goes on from frame to frame.
+    fn mind_the_servers(&mut self, now: f64) {
+        let Some(s) = &mut self.servers else { return };
+        let late = now - s.since > SERVER_PATIENCE;
+        let (problem, why) = (s.problem, s.why.clone());
+        match s.step {
+            Step::List if self.device.is_some() => {
+                if !self.next_server(now) {
+                    self.fail(problem, &why);
+                }
+            }
+            Step::Set(Some(true)) => {
+                s.step = Step::Try;
+                self.ask_anew(now);
+            }
+            // The list does not come, or the server cannot be set.
+            Step::Set(Some(false)) => {
+                self.put_the_server_back();
+                self.fail(problem, &why);
+            }
+            Step::List | Step::Set(None) if late => {
+                self.put_the_server_back();
+                self.fail(problem, &why);
+            }
+            Step::Try if self.started => {
+                self.trouble = Some(format!("{why}; another server gives it: {}", s.now.label));
+                // A film that one server does not have says nothing of the
+                // server: the device keeps it.
+                if matches!(problem, Problem::Refused(Some(403) | None) | Problem::Silent) {
+                    s.step = Step::Over;
+                    self.moved = Some((s.first.label.clone(), s.now.label.clone(), now));
+                    self.log.push(format!("the server {} is kept", s.now.label));
+                }
+                self.put_the_server_back();
+                // The list shows the one that was set.
+                self.device = None;
+            }
+            _ => {}
         }
     }
 
@@ -1066,10 +1278,12 @@ impl Player {
         }
         match way {
             Some(Way::Refused(status)) => {
-                self.fail(Problem::Refused(status), &format!("{}; {why}", refusal(status)));
+                let why = format!("{}; {why}", refusal(status));
+                self.or_another_server(Problem::Refused(status), &why, had_begun, now);
             }
             Some(Way::Cut) | None => {
-                self.fail(Problem::Silent, &format!("the stream's server does not answer; {why}"));
+                let why = format!("the stream's server does not answer; {why}");
+                self.or_another_server(Problem::Silent, &why, had_begun, now);
                 if had_begun {
                     self.trouble = None;
                 }
@@ -1142,9 +1356,10 @@ impl Player {
             _ => None,
         };
         self.log.push(format!(
-            "stream: {}{} · {} qualities, {} · voice {} of {} ({}) · subtitles {} of {} · start {} s",
+            "stream: {}{} · server {} · {} qualities, {} · voice {} of {} ({}) · subtitles {} of {} · start {} s",
             stream_kind(&url),
             if url.starts_with("https:") { " over https" } else { "" },
+            self.device.as_ref().map_or("unknown", details::Device::server),
             qualities.len(),
             quality.as_deref().unwrap_or("—"),
             audio + 1,
@@ -1212,6 +1427,12 @@ impl Player {
                 self.position = self.playback.start as f64;
                 self.position_at = now;
                 self.log.push("stream asked for".into());
+                if self.trying_a_server() {
+                    // Is anybody there? At once, not after a while: there
+                    // may be more of them to try.
+                    self.look(self.playback.url.clone());
+                    self.slow = true;
+                }
                 if let Some(c) = &mut self.channel {
                     c.loads += 1;
                     c.loaded_at = now;
@@ -1331,6 +1552,7 @@ impl Player {
             self.settle(doubt, now);
         }
         self.mind_a_slow_start(store, now);
+        self.mind_the_servers(now);
         let free = self.stream.is_none() && self.releasing.is_empty();
         if self.lost && !self.away && free && now >= self.again_at {
             self.lost = false;
@@ -2037,6 +2259,7 @@ impl Player {
                         return Outcome::Close;
                     }
                     self.log.push("retry".into());
+                    self.servers = None;
                     self.phase = Phase::Loading;
                     self.started = false;
                     self.playback.start = self.position as u32;
@@ -2377,7 +2600,7 @@ impl Player {
              \"stream\":\"{}\",\"qualities\":{},\"quality\":{},\"audios\":{},\"audio\":{},\"tracks\":{},\"subtitles\":{},\"subtitle\":{},\"cues\":{},\
              \"series\":{},\"season\":{},\"video\":{},\"has_previous\":{},\"has_next\":{},\"resume_prompt\":{},\"next_card\":{},\"pause_screen\":{},\
              \"hold\":{},\"info\":{},\"start\":{},\"marks_waiting\":{},\"video_width\":{},\"video_height\":{},\"trailer\":{},\"windowed\":{},\
-             \"events\":{}}}",
+             \"trying\":{},\"moved\":{},\"events\":{}}}",
             self.time(now),
             self.duration,
             self.buffered,
@@ -2409,6 +2632,8 @@ impl Player {
             self.video_info.as_ref().map_or(0, |v| v.height),
             self.trailer.is_some(),
             self.window.is_some(),
+            self.trying().map_or(0, |c| c.id),
+            self.moved.as_ref().is_some_and(|(_, _, at)| now - at < MOVED_NOTE),
             serde_json::to_string(&self.stream.as_ref().map(|s| s.raw()).unwrap_or_default()).unwrap_or_default()
         )
     }
@@ -3202,7 +3427,7 @@ mod tests {
         assert_eq!(
             p.wanted,
             [
-                (Call::Look(old.into()), Ticket::Look),
+                (Call::Look(old.into(), ASKING.0), Ticket::Look),
                 (Call::FreshLinks(media_id.clone()), Ticket::MediaLinks { media_id }),
             ]
         );
@@ -3369,6 +3594,140 @@ mod tests {
         told.says(Event::Playing);
         p.update(&mut store, &open, 31.0);
         assert_eq!(p.phase, Phase::Playing);
+    }
+
+    const NL: u64 = 8;
+
+    /// A film that one server refuses, with new addresses as well; the
+    /// device knows three servers and is set to the middle one.
+    fn refused_by_one(told: &Told, store: &mut Store, status: u16, listed: bool) -> Player {
+        let mut p = ready(details::tests::SERIES, fresh_request(), store);
+        finish_preparing(&mut p, store, links_at("nl"), None);
+        p.device = listed.then(servers);
+        let open = told.opener();
+        p.attach("w", &open, 0.0);
+        p.wanted.clear();
+        for at in [0.5, 1.0] {
+            told.says(Event::Refused(Some(status)));
+            p.update(store, &open, at);
+            if at < 1.0 {
+                new_links(&mut p, store, Ok(links_at("nl2")));
+                p.update(store, &open, at + 0.2);
+            }
+        }
+        p
+    }
+
+    fn servers() -> details::Device {
+        let server = |id, label: &str| details::Choice { id, label: label.into(), selected: id == NL };
+        let list = vec![server(7, "Германия"), server(NL, "Нидерланды"), server(9, "Россия")];
+        details::Device { id: 42, server_location: list, ..Default::default() }
+    }
+
+    /// The server the device is being set to; its answer comes, and the next
+    /// frame.
+    fn set_to(p: &mut Player, store: &mut Store, open: &Opener, now: f64) -> u64 {
+        let at = p.wanted.iter().position(|(_, t)| *t == Ticket::Server).expect("a server is being set");
+        let (Call::DeviceSettings(42, json), _) = p.wanted.remove(at) else { panic!() };
+        p.answer(&Ticket::Server, &Ok(Arc::new(Data::Done)), store);
+        p.update(store, open, now);
+        serde_json::from_str::<serde_json::Value>(&json).unwrap()["serverLocation"].as_u64().unwrap()
+    }
+
+    #[test]
+    fn another_server_gives_the_film_and_is_kept() {
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        let mut p = refused_by_one(&told, &mut store, 403, true);
+        assert_eq!(p.phase, Phase::Loading);
+        assert_eq!(p.trying().unwrap().label, "Россия", "the screen tells it");
+        // The next one in the list, with addresses of its own.
+        assert_eq!(set_to(&mut p, &mut store, &open, 1.2), 9);
+        new_links(&mut p, &mut store, Ok(links_at("ru")));
+        p.update(&mut store, &open, 1.5);
+        assert_eq!(told.asked().last().unwrap(), "https://ru/1080p/master-v1a1.m3u8");
+        told.says(Event::Playing);
+        p.update(&mut store, &open, 2.0);
+        p.update(&mut store, &open, 2.1);
+        assert!(p.phase == Phase::Playing && p.trying().is_none());
+        let (from, to, _) = p.moved.clone().unwrap();
+        assert_eq!((from.as_str(), to.as_str()), ("Нидерланды", "Россия"));
+        assert_eq!(
+            p.trouble.as_deref(),
+            Some("the stream's server refused: HTTP 403; another server gives it: Россия")
+        );
+        assert!(!p.wanted.iter().any(|(_, t)| *t == Ticket::Server), "it stays");
+        p.put_the_server_back();
+        assert!(!p.wanted.iter().any(|(_, t)| *t == Ticket::Server), "at the end as well");
+    }
+
+    #[test]
+    fn where_no_server_gives_the_film_the_first_is_set_again() {
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        let mut p = refused_by_one(&told, &mut store, 403, true);
+        for (server, now) in [(9, 2.0), (7, 4.0)] {
+            assert_eq!(set_to(&mut p, &mut store, &open, now), server);
+            new_links(&mut p, &mut store, Ok(links_at("other")));
+            p.update(&mut store, &open, now + 0.2);
+            // The second one says something else: the page tells of the first.
+            told.says(Event::Refused(Some(if server == 9 { 403 } else { 410 })));
+            p.update(&mut store, &open, now + 0.5);
+        }
+        assert_eq!(p.phase, Phase::Failed(Problem::Refused(Some(403))));
+        assert!(p.tried_all_servers() && p.moved.is_none());
+        let (call, ticket) = p.wanted.iter().find(|(_, t)| *t == Ticket::Server).unwrap();
+        assert_eq!((call, ticket), (&set_server(42, NL).0, &Ticket::Server));
+        assert!(p.log.iter().all(|l| !l.contains("://")), "{:?}", p.log);
+    }
+
+    #[test]
+    fn a_film_that_one_server_lacks_does_not_move_the_device() {
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        let mut p = refused_by_one(&told, &mut store, 404, true);
+        assert_eq!(set_to(&mut p, &mut store, &open, 1.2), 9);
+        new_links(&mut p, &mut store, Ok(links_at("ru")));
+        p.update(&mut store, &open, 1.5);
+        told.says(Event::Playing);
+        p.update(&mut store, &open, 2.0);
+        p.update(&mut store, &open, 2.1);
+        assert!(p.phase == Phase::Playing && p.moved.is_none());
+        assert_eq!(set_to(&mut p, &mut store, &open, 2.2), NL);
+        assert_eq!(p.phase, Phase::Playing);
+    }
+
+    #[test]
+    fn the_search_for_a_server_ends_well_whatever_comes() {
+        let told = Told::default();
+        let open = told.opener();
+        // Closed in the middle: the device is set back.
+        let mut store = Store::open(None);
+        let mut p = refused_by_one(&told, &mut store, 403, true);
+        assert_eq!(set_to(&mut p, &mut store, &open, 1.2), 9);
+        p.put_the_server_back();
+        assert_eq!(set_to(&mut p, &mut store, &open, 1.3), NL);
+        // The list was done without at the start: it is asked for now.
+        let mut p = refused_by_one(&told, &mut store, 403, false);
+        assert!(p.phase == Phase::Loading && p.wanted.iter().any(|(_, t)| *t == Ticket::Device));
+        p.answer(&Ticket::Device, &Ok(Arc::new(Data::Device(servers()))), &mut store);
+        p.update(&mut store, &open, 1.4);
+        assert_eq!(set_to(&mut p, &mut store, &open, 1.5), 9);
+        // It does not come, the server cannot be set, there is only one.
+        let mut p = refused_by_one(&told, &mut store, 403, false);
+        p.update(&mut store, &open, 1.1 + SERVER_PATIENCE);
+        assert_eq!(p.phase, Phase::Failed(Problem::Refused(Some(403))));
+        let mut p = refused_by_one(&told, &mut store, 403, true);
+        p.answer(&Ticket::Server, &Err(crate::api::Failure::Http(500)), &mut store);
+        p.update(&mut store, &open, 1.4);
+        assert_eq!(p.phase, Phase::Failed(Problem::Refused(Some(403))));
+        assert!(!p.tried_all_servers());
+        let mut p = refused_by_one(&told, &mut store, 403, false);
+        p.answer(&Ticket::Device, &Ok(Arc::new(Data::Device(details::Device::default()))), &mut store);
+        p.update(&mut store, &open, 1.4);
+        assert_eq!(p.phase, Phase::Failed(Problem::Refused(Some(403))));
+        assert!(!p.tried_all_servers());
+        assert!(!p.wanted.iter().any(|(_, t)| *t == Ticket::Server));
     }
 
     #[test]

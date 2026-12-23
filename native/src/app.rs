@@ -973,6 +973,7 @@ impl App {
     fn finish_player(&mut self, mut p: Player, now: f64) -> Player {
         // Prepared before this playback, it holds the old place.
         self.prepared = None;
+        p.put_the_server_back();
         for line in p.log.drain(..) {
             self.journal.log(ms(now), "play", &line);
         }
@@ -980,7 +981,7 @@ impl App {
         let id = p.request.id;
         if let Some(api) = &mut self.api {
             for (call, ticket) in p.wanted.drain(..) {
-                if matches!(call, Call::MarkTime { .. }) {
+                if matches!(call, Call::MarkTime { .. } | Call::DeviceSettings(..)) {
                     api.request(call, ticket);
                 }
             }
@@ -2542,7 +2543,10 @@ mod tests {
         app.connect(Network { transport, base, dir: None, hardware: String::new(), photos: None }, 0.0);
         let look = |app: &mut App| {
             let api = app.api.as_mut().unwrap();
-            api.request(Call::Look("https://cdn/secret/9.m3u8".into()), Ticket::Look);
+            api.request(
+                Call::Look("https://cdn/secret/9.m3u8".into(), std::time::Duration::from_secs(1)),
+                Ticket::Look,
+            );
         };
         app.untold.push(("refused".into(), 1.0));
         app.update(1.0);

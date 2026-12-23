@@ -160,6 +160,9 @@ pub struct Fake {
     /// server that answers so.
     pub refuse: std::sync::atomic::AtomicU32,
     pub refuse_with: std::sync::atomic::AtomicU32,
+    /// FAKE servers:<status>:<id>…: these servers answer so, to every
+    /// address made while the device is set to one of them.
+    pub bad_servers: Mutex<(u32, Vec<u64>)>,
     /// The servers of the public streams are real, and so is a look at them.
     net: OnceLock<Http>,
 }
@@ -345,6 +348,7 @@ impl Fake {
             delay_ms: Default::default(),
             refuse: Default::default(),
             refuse_with: 403.into(),
+            bad_servers: Mutex::default(),
             net: OnceLock::new(),
         };
         if let Some(showcase) = Showcase::from_env() {
@@ -667,8 +671,10 @@ impl Fake {
                 let v = self.video(&s, id, season, number, "", true);
                 use std::sync::atomic::Ordering::Relaxed;
                 let mut files = v["files"].to_string();
-                if self.refuse.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok() {
-                    let status = self.refuse_with.load(Relaxed);
+                let bad = self.bad_servers.lock().unwrap_or_else(|e| e.into_inner());
+                let bad = bad.1.contains(&s.server).then_some(bad.0);
+                let counted = self.refuse.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok();
+                if let Some(status) = bad.or(counted.then(|| self.refuse_with.load(Relaxed))) {
                     let at = if status == NOBODY { "http://127.0.0.1:1" } else { refusing() };
                     let there = format!("{at}/refused-{status}");
                     let bipbop = BIPBOP.rsplit_once('/').map_or(BIPBOP, |(folder, _)| folder);
@@ -1088,9 +1094,9 @@ impl Transport for Fake {
         }
     }
 
-    fn ask(&self, url: &str) -> Result<(Response, String), NetError> {
+    fn ask(&self, url: &str, limit: std::time::Duration) -> Result<(Response, String), NetError> {
         match self.real(url) {
-            Some(net) => net.ask(url),
+            Some(net) => net.ask(url, limit),
             None => Ok((self.made_up(url)?, String::new())),
         }
     }

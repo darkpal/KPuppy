@@ -55,6 +55,8 @@ pub enum Ticket {
     },
     /// What a stream's server says to the app itself.
     Look,
+    /// The player sets the device to another server.
+    Server,
     Similar {
         id: u64,
     },
@@ -164,7 +166,7 @@ pub enum Call {
     FreshLinks(String),
     /// Whether a stream's server gives the app what it does not give the
     /// media server: for the journal, the answer is not read.
-    Look(String),
+    Look(String, Duration),
     Similar(u64),
     WatchingSerials,
     ToggleWatchlist(u64),
@@ -261,7 +263,7 @@ impl Call {
             }
             Call::Tv => Some("tv".into()),
             Call::ClearHistory(_) | Call::CreateFolder(_) | Call::RemoveFolder(_) | Call::Live(_) => None,
-            Call::FreshLinks(_) | Call::Look(_) => None,
+            Call::FreshLinks(_) | Call::Look(..) => None,
             Call::DeviceCode
             | Call::Poll(_)
             | Call::Notify(_)
@@ -462,8 +464,8 @@ impl Api {
             self.look_at_live(id, url);
             return;
         }
-        if let Call::Look(url) = call {
-            self.look_at_stream(id, url);
+        if let Call::Look(url, limit) = call {
+            self.look_at_stream(id, url, limit);
             return;
         }
         let (lock, wake) = &*self.queue;
@@ -492,11 +494,11 @@ impl Api {
     }
 
     /// Asks a stream's server on a thread of its own: it may take long.
-    fn look_at_stream(&self, id: u64, url: String) {
+    fn look_at_stream(&self, id: u64, url: String, limit: Duration) {
         let (transport, done) = (Arc::clone(&self.transport), self.done.clone());
         let look = move || {
             crate::images::lower_thread_priority();
-            let (way, said) = live::walk(transport.as_ref(), &url);
+            let (way, said) = live::walk(transport.as_ref(), &url, limit);
             let log = vec![format!("the stream's servers answer the app itself: {said}")];
             let _ = done.send(Finished { id, answer: Ok(Arc::new(Data::Look(way))), log });
         };
@@ -538,6 +540,13 @@ impl Api {
                         }
                     }
                 }
+            }
+            let setting =
+                |t: &Ticket| matches!(t, Ticket::Server | Ticket::DeviceSettings | Ticket::SettingsSave { .. });
+            if done.answer.is_ok() && tickets.iter().any(setting) {
+                // Addresses are made for the server and the types it had.
+                self.invalidate("device:info");
+                self.invalidate("media-links:");
             }
             for ticket in tickets {
                 out.push((ticket, done.answer.clone()));
@@ -878,7 +887,7 @@ fn run(call: &Call, transport: &dyn Transport, session: &Session, base: &str, lo
             Data::Items(details::parse_items(&r.body).map_err(bad)?)
         }
         // Never queued (Api::request).
-        Call::Live(_) | Call::Look(_) | Call::FreshLinks(_) => Data::Done,
+        Call::Live(_) | Call::Look(..) | Call::FreshLinks(_) => Data::Done,
         Call::Tv => {
             let r = ok(send(lists::tv_request(base), true, transport, session, base, log)?)?;
             Data::Channels(lists::parse_channels(&r.body).map_err(bad)?)
@@ -931,11 +940,28 @@ mod tests {
         assert_eq!(ask(Call::MediaLinks("7".into())), "https://c/2");
     }
 
+    /// The addresses in the cache are of the server the device had.
+    #[test]
+    fn another_server_takes_the_kept_addresses_along() {
+        let links = |n: u32| {
+            answer(200, format!(r#"{{"files":[{{"quality":"{n}p","urls":{{"hls":"https://c/{n}.m3u8"}}}}]}}"#))
+        };
+        let t = Arc::new(Script::new(vec![links(1), answer(200, r#"{"status":200}"#)]));
+        let mut api = Api::new(t, logged_in(), "https://h".into(), 1);
+        let ticket = || Ticket::MediaLinks { media_id: "9".into() };
+        api.request(Call::MediaLinks("9".into()), ticket());
+        wait(&mut api, 1);
+        assert!(api.cached(&Call::MediaLinks("9".into())));
+        api.request(Call::DeviceSettings(1, r#"{"serverLocation":9}"#.into()), Ticket::Server);
+        assert_eq!(wait(&mut api, 1)[0].0, Ticket::Server);
+        assert!(!api.cached(&Call::MediaLinks("9".into())));
+    }
+
     #[test]
     fn a_stream_s_server_is_asked_without_a_word_of_its_address() {
         let t = Arc::new(Script::new(vec![answer(403, "")]));
         let mut api = Api::new(t, logged_in(), "https://h".into(), 1);
-        api.request(Call::Look("https://cdn/secret/9.m3u8".into()), Ticket::Look);
+        api.request(Call::Look("https://cdn/secret/9.m3u8".into(), Duration::from_secs(1)), Ticket::Look);
         assert!(api.looking());
         assert_eq!(wait(&mut api, 1), [(Ticket::Look, Ok(Arc::new(Data::Look(live::Way::Refused(Some(403))))))]);
         assert!(!api.looking());

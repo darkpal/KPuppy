@@ -91,7 +91,7 @@ pub enum Command {
     Lose(u32),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum FakeCommand {
     Next,
     Off,
@@ -101,6 +101,9 @@ pub enum FakeCommand {
     /// So many times a video's addresses are refused by their server, with
     /// this status; 0: it says nothing, 1: there is none.
     Refuse(u32, u32),
+    /// The servers with these ids answer with this status; none: all give
+    /// their videos.
+    Servers(u32, Vec<u64>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -172,7 +175,16 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
                     ("refuse", [Some(n @ 0..=1000), Some(status @ (0 | 1 | 200..=599))]) => {
                         Command::Fake(FakeCommand::Refuse(*n, *status))
                     }
-                    _ => return Err(format!("FAKE {other}: next, off, state, slow:<ms> or refuse:<n>:<status>")),
+                    ("servers", [Some(status @ (0 | 1 | 200..=599)), ids @ ..]) if ids.iter().all(Option::is_some) => {
+                        Command::Fake(FakeCommand::Servers(
+                            *status,
+                            ids.iter().flatten().map(|id| (*id).into()).collect(),
+                        ))
+                    }
+                    _ => {
+                        let known = "next, off, state, slow:<ms>, refuse:<n>:<status> or servers:<status>:<id>:…";
+                        return Err(format!("FAKE {other}: {known}"));
+                    }
                 }
             }
         },
@@ -550,6 +562,10 @@ mod tests {
         assert_eq!(parse_command("FAKE refuse:2"), Ok(Command::Fake(FakeCommand::Refuse(2, 403))));
         assert_eq!(parse_command("FAKE refuse:1:404"), Ok(Command::Fake(FakeCommand::Refuse(1, 404))));
         assert!(parse_command("FAKE refuse:1:9").is_err() && parse_command("FAKE slow:1:1").is_err());
+        let servers = |s: &str| parse_command(s).map_err(|_| ());
+        assert_eq!(servers("FAKE servers:403:8:7"), Ok(Command::Fake(FakeCommand::Servers(403, vec![8, 7]))));
+        assert_eq!(servers("FAKE servers:403"), Ok(Command::Fake(FakeCommand::Servers(403, vec![]))));
+        assert_eq!(servers("FAKE servers:403:x"), Err(()));
         assert_eq!(parse_command("PLAY stop"), Ok(Command::Play(PlayCommand::Stop)));
         assert_eq!(parse_command("PLAY pause"), Ok(Command::Play(PlayCommand::Pause)));
         assert_eq!(parse_command("PLAY seek 90.5"), Ok(Command::Play(PlayCommand::Seek(90.5))));

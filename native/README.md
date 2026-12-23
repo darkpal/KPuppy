@@ -250,11 +250,21 @@ took a fifth of a second):
 - If the servers refuse, or the film had begun and everything is there, new
   addresses are asked for and it goes on at its place with the same quality
   and voice: once in two minutes by itself, and at every «Retry».
-- If that does not help, the page tells what was found: the server refused,
-  with its status; it does not answer; or the TV cannot play the stream. With
-  403 it names a likely cause: a VPN or a way around blocking that covers the
-  catalogue but not the servers with the video. To the first two it advises
-  another server in the settings (the owner's idea).
+- If that does not help at a film's start, the other servers of Kino.watch
+  are tried, one after another (the owner's idea). The Netherlands, which a
+  new device is set to as by the web app, may not work in Russia: two TVs
+  with a Russian system language got 403 on 23 December 2026. The device is
+  set to the next server, whose name stands under the ring, its addresses are
+  asked for, and the stream is opened; the app looks at once whether anybody
+  is there, and waits 4 s for each answer instead of 10. The first that plays
+  is kept, and a line on the screen says so. If the film was only missing
+  (404) or no server gives it, the device gets back the one it had, also when
+  the player is closed in the middle. A film that broke off never moves the
+  device. «Apply recommended settings» leaves the server alone.
+- If nothing helps, the page tells what was found: the server refused, with
+  its status; it does not answer; or the TV cannot play the stream. After all
+  the servers it names a likely cause: a VPN or a way around blocking that
+  does not cover the servers with the video.
 - The journal has it in one line, and an error is told to Sentry once the
   look is back, 20 s later at most: «the stream's servers answer the app
   itself: playlist 200; nginx, IPv4 of 2 IPv4 and 1 IPv6; level 200; a piece:
@@ -646,7 +656,9 @@ film and says how long the picture took. `--parts refused` (made-up KinoPub)
 plays what refusals of the stream's server lead to: `FAKE refuse:<n>:<status>`
 makes the next n answers name files on a server of the test build that
 answers with that status. `--parts silent` does the same with a server that is
-not there (status 1) and one that takes the connection and says nothing (0). `--kinopub fake` restarts the app
+not there (status 1) and one that takes the connection and says nothing (0).
+`--parts servers` has some of Kino.watch's servers refuse: `FAKE
+servers:<status>:<id>:…` (7, 8 and 9 are the made-up ones). `--kinopub fake` restarts the app
 once with the made-up KinoPub and normally at the end; `--kinopub real`
 uses the owner's account and opens and plays only titles rated below 5 on
 IMDb. Before it starts it checks that no other app is in front and that

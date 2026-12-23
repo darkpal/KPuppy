@@ -57,9 +57,10 @@ pub fn draw(p: &mut Painter, app: &App, view: (f32, f32)) {
         if let Some(player) = app.player.as_ref().filter(|_| shows).or(closed.map(|(player, _)| player)) {
             let ready = shows && video > 0.8;
             p.live = ready;
-            if !player.on_screen || !shows {
-                // It failed before there was a picture: the message comes in
-                // as the page goes. Closed, it goes as the page comes.
+            if !player.started || !shows {
+                // There was no picture, and it failed or looks for a server:
+                // that comes in as the page goes. Closed, it goes as the page
+                // comes.
                 p.gfx.alpha = video;
             }
             player_ui::draw(p, player, view, ready);

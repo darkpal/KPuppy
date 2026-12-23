@@ -84,9 +84,9 @@ pub trait Transport: Send + Sync {
         Ok((r.status, Some(r.body.len() as u64), Box::new(std::io::Cursor::new(r.body))))
     }
 
-    /// Gets a page and tells who gave it, for the journal: the server's kind
-    /// and the way there, nothing of the address.
-    fn ask(&self, url: &str) -> Result<(Response, String), NetError> {
+    /// Gets a page within `limit` and tells who gave it, for the journal: the
+    /// server's kind and the way there, nothing of the address.
+    fn ask(&self, url: &str, _limit: Duration) -> Result<(Response, String), NetError> {
         Ok((self.send(&Request::get(url.to_owned()))?, String::new()))
     }
 }
@@ -99,9 +99,6 @@ const MAX_BODY: u64 = 16 << 20;
 /// of a TV in Russia (23 Dec 2026) every tenth hung in the handshake for the
 /// whole answer's 20 s, while the others took a fifth of a second.
 const CONNECT: Duration = Duration::from_secs(5);
-
-/// A page that is asked for only to see whether it is there.
-const ASKING: Duration = Duration::from_secs(10);
 
 /// The handshake with a limit of its own: ureq has one for the TCP
 /// connection and one for the whole answer.
@@ -208,7 +205,9 @@ impl Http {
                 // In its first half second the app may be told that a host
                 // has no address (seen on the TV, 22 Dec 2026).
                 Some(ureq::ErrorKind::Dns) => Duration::from_secs(2),
-                Some(ureq::ErrorKind::ConnectionFailed) => self.insist.unwrap_or_default(),
+                Some(ureq::ErrorKind::ConnectionFailed) => {
+                    self.insist.unwrap_or_default().min(limit.unwrap_or(Duration::MAX))
+                }
                 _ => break,
             };
             if started.elapsed() > until {
@@ -250,8 +249,8 @@ impl Transport for Http {
         self.fetch(request, None).map(|(response, _)| response)
     }
 
-    fn ask(&self, url: &str) -> Result<(Response, String), NetError> {
-        let (response, who) = self.fetch(&Request::get(url.to_owned()), Some(ASKING))?;
+    fn ask(&self, url: &str, limit: Duration) -> Result<(Response, String), NetError> {
+        let (response, who) = self.fetch(&Request::get(url.to_owned()), Some(limit))?;
         Ok((response, format!("{who}{}", ways_to(url))))
     }
 
@@ -267,7 +266,7 @@ impl Transport for Http {
     }
 }
 
-fn host(url: &str) -> &str {
+pub fn host(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     rest.split(['/', '?', '#']).next().unwrap_or("")
 }
@@ -498,7 +497,8 @@ mod tests {
                 b"HTTP/1.1 403 Forbidden\r\nServer: nginx/1.24 (https://x.y)\r\nContent-Length: 2\r\n\r\nno",
             );
         });
-        let (r, who) = Http::new("test".into()).ask(&format!("http://127.0.0.1:{port}/secret/9.m3u8")).unwrap();
+        let url = format!("http://127.0.0.1:{port}/secret/9.m3u8");
+        let (r, who) = Http::new("test".into()).ask(&url, Duration::from_secs(5)).unwrap();
         assert_eq!((r.status, r.body.as_slice()), (403, &b"no"[..]));
         assert_eq!(who, "nginx/1.24 https//x.y, IPv4 of 1 IPv4 and 0 IPv6");
         assert_eq!(host("https://a.b:8/c?d"), "a.b:8");
@@ -511,11 +511,12 @@ mod tests {
     fn real_servers_are_reached() {
         let http = Http::new("KPuppy-checks (https://github.com/darkpal/KPuppy)".into());
         for url in ["https://github.com/robots.txt", "https://www.wikipedia.org/robots.txt"] {
-            let mut answer = http.ask(url);
+            let ask = || http.ask(url, Duration::from_secs(10));
+            let mut answer = ask();
             for _ in 0..2 {
                 if answer.is_err() {
                     std::thread::sleep(Duration::from_secs(5));
-                    answer = http.ask(url);
+                    answer = ask();
                 }
             }
             let (r, who) = answer.unwrap();

@@ -2162,6 +2162,14 @@ mod test_build {
                             }
                             None => "{\"ok\":false,\"error\":\"not the made-up KinoPub\"}".to_owned(),
                         },
+                        (FakeCommand::Servers(status, ids), _) => match fake {
+                            Some(f) => {
+                                let answer = format!("{{\"ok\":true,\"bad_servers\":{}}}", ids.len());
+                                *f.bad_servers.lock().unwrap_or_else(|e| e.into_inner()) = (status, ids);
+                                answer
+                            }
+                            None => "{\"ok\":false,\"error\":\"not the made-up KinoPub\"}".to_owned(),
+                        },
                         (FakeCommand::Next, Some(m)) => match std::fs::write(&m, "1") {
                             Ok(()) => "{\"ok\":true,\"next_launch\":\"fake\"}".to_owned(),
                             Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e.to_string())),

@@ -115,15 +115,16 @@ pub enum Way {
 
 /// Goes a stream's way: its playlist, its best level, the head of a piece.
 /// For when the media server did not play it: is it the TV, the servers, or
-/// the net? What was found, and the journal's line, without an address.
-pub fn walk(transport: &dyn Transport, url: &str) -> (Way, String) {
+/// the net? What was found, and the journal's line, without an address. Each
+/// answer has `limit` to come.
+pub fn walk(transport: &dyn Transport, url: &str, limit: Duration) -> (Way, String) {
     let mut said: Vec<String> = Vec::new();
     let mut at = url.to_owned();
     for what in ["playlist", "level"] {
         if !at.split(['?', '#']).next().unwrap_or("").ends_with(".m3u8") {
             break;
         }
-        let (answer, who) = match transport.ask(&at) {
+        let (answer, who) = match transport.ask(&at, limit) {
             Ok(answered) => answered,
             Err(e) => {
                 said.push(format!("{what}: {}", Refusal::Net(e)));
@@ -661,7 +662,7 @@ mod tests {
             "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=9\nhigh/i.m3u8?t=1\n";
         let list = "#EXTM3U\n#EXTINF:6,\nseg-1.ts\n#EXTINF:6,\nseg-2.ts\n";
         let t = Script::new(vec![says(200, master), says(200, list), says(403, "")]);
-        let found = walk(&t, "https://cdn/secret/9.m3u8");
+        let found = walk(&t, "https://cdn/secret/9.m3u8", Duration::ZERO);
         assert_eq!(found, (Way::Refused(Some(403)), "playlist 200; level 200; a piece: 403".into()));
         let asked: Vec<String> = t.seen.lock().unwrap().iter().map(|r| r.url.clone()).collect();
         assert_eq!(asked[1..], ["https://cdn/secret/high/i.m3u8?t=1", "https://cdn/secret/high/seg-1.ts"]);
@@ -675,7 +676,8 @@ mod tests {
             (vec![Err(NetError::Timeout), says(200, "")], "9.mp4", Way::Open, "a piece: 200"),
             (vec![Err(NetError::Timeout); 2], "9.mp4", Way::Cut, "a piece: no answer"),
         ] {
-            assert_eq!(walk(&Script::new(answers), &format!("https://cdn/{file}")), (way, said.into()));
+            let found = walk(&Script::new(answers), &format!("https://cdn/{file}"), Duration::ZERO);
+            assert_eq!(found, (way, said.into()));
         }
     }
 

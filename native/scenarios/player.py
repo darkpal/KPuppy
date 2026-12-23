@@ -366,7 +366,7 @@ class PlayerRun(Scenario):
         self.press("OK", pause=0.05)
         p = self.wait_player(lambda p: str(p.get("phase")).startswith("failed"), 30.0, "failed")
         self.check(label + ": it is told why", p.get("phase") == "failed-refused-403", "{} after {:.1f} s".format(p.get("phase"), time.monotonic() - t0))
-        self.check(label + ": the second address was tried", left() == 998, "{} refusals left".format(left()))
+        self.check(label + ": new addresses and the other servers were tried", left() == 996, "{} refusals left".format(left()))
         time.sleep(0.8)
         self.snapshot("refused", self.info)
         self.c.call("FAKE refuse:0")
@@ -389,6 +389,11 @@ class PlayerRun(Scenario):
             time.sleep(1.0)
             t0 = time.monotonic()
             self.press("OK", pause=0.05)
+            if status == 0:
+                p = self.wait_player(lambda p: p.get("trying"), 25.0, "another server")
+                self.check(name + ": the screen tells that another is tried", bool(p.get("trying")), str(p.get("trying")))
+                time.sleep(0.5)
+                self.snapshot("silent-trying", self.info)
             p = self.wait_player(lambda p: str(p.get("phase")).startswith("failed"), 45.0, "failed")
             took = time.monotonic() - t0
             self.check(name + ": it is told", p.get("phase") == "failed-silent" and took < 35, "{} after {:.1f} s".format(p.get("phase"), took))
@@ -398,6 +403,46 @@ class PlayerRun(Scenario):
             self.start_playing(name + ", «Retry»")
             self.leave(name, "card")
             self.press("Back", pause=0.5)
+
+    def servers(self):
+        """The server of Kino.watch that the device is set to gives no video,
+        another one does, as with two TVs in Russia (23 December 2026): the
+        player finds it, and the device keeps it. If none does, the device
+        keeps the one it had."""
+        label = "servers"
+        if self.real:
+            return
+        state = lambda: self.c.call("FAKE state").get("fake") or {}
+        first = state().get("server")
+        self.c.call("FAKE servers:403:{}".format(first))
+        if self.open_title("docs", 3) and self.start_playing(label) is not None:
+            time.sleep(0.5)
+            found = state().get("server")
+            self.check(label + ": another one is kept", found not in (None, first), "{} after {}".format(found, first))
+            moved = self.player().get("moved")
+            self.check(label + ": the screen tells of it", moved is True, str(moved))
+            self.snapshot("servers", self.info)
+            self.leave(label, "card")
+            self.press("Back", pause=0.5)
+            if self.open_title("docs", 4) and self.start_playing(label + ", the next film") is not None:
+                self.check(label + ": the next film asks no other", state().get("server") == found, str(state().get("server")))
+            self.leave(label, "card")
+            self.press("Back", pause=0.5)
+        had = state().get("server")
+        self.c.call("FAKE servers:403:7:8:9")
+        if not self.open_title("docs", 5):
+            return
+        time.sleep(1.0)
+        t0 = time.monotonic()
+        self.press("OK", pause=0.05)
+        p = self.wait_player(lambda p: str(p.get("phase")).startswith("failed"), 40.0, "failed")
+        self.check(label + ": none gives it", p.get("phase") == "failed-refused-403", "{} after {:.1f} s".format(p.get("phase"), time.monotonic() - t0))
+        time.sleep(1.0)
+        self.check(label + ": the device keeps the one it had", state().get("server") == had, "{} was {}".format(state().get("server"), had))
+        self.snapshot("servers-none", self.info)
+        self.c.call("FAKE servers:403")
+        self.press("Back", pause=0.8)
+        self.press("Back", pause=0.5)
 
     # ---- The film ----
 
@@ -621,6 +666,8 @@ def run(args):
                 s.refused()
             if "silent" in args.parts:
                 s.silent()
+            if "servers" in args.parts:
+                s.servers()
         except Stop as e:
             s.check("guard", False, str(e))
         except ControlError as e:
@@ -632,7 +679,7 @@ def run(args):
         if args.kinopub == "fake":
             state = control.call("FAKE state").get("fake") or {}
             summary["fake"] = state
-            if args.parts != {"silent"}:
+            if not args.parts <= {"silent", "servers"}:
                 s.check("progress reached KinoPub", state.get("marks", 0) > 0, "{} marks".format(state.get("marks")))
         summary["checks"] = s.checks
         summary["memory"] = s.memory

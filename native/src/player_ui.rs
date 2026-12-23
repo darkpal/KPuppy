@@ -161,6 +161,14 @@ pub fn draw(p: &mut Painter, pl: &Player, view: (f32, f32), ready: bool) {
     if pl.info {
         draw_info(p, pl);
     }
+    let moved = pl.moved.as_ref().filter(|(_, _, at)| now - at < crate::player::MOVED_NOTE);
+    let note =
+        p.motion.from(Key("player", 10, 0), 0.0, to(moved.is_some() && !panel && !seeking), FADE).clamp(0.0, 1.0);
+    if note > 0.004
+        && let Some((from, to, _)) = &pl.moved
+    {
+        draw_moved(p, pl, from, to, note);
+    }
     if low > 0.004 {
         draw_bottom(p, pl, view, low, quiet, seeking);
     }
@@ -207,6 +215,12 @@ fn draw_behind(p: &mut Painter, pl: &Player, view: (f32, f32), light: f32, a: f3
 fn draw_waiting(p: &mut Painter, pl: &Player, view: (f32, f32), a: f32) {
     draw_behind(p, pl, view, 0.34, a);
     look::waiting(p, view.0 / 2.0, view.1 / 2.0, 36.0, alpha(WHITE, a));
+    if let Some(server) = pl.trying() {
+        let text = tr_with(p.lang, "serverTried", &[("a", &server.label)]);
+        let a = a * look::appear(p, "trying", server.id);
+        let x = (view.0 - p.measure(REGULAR, 28.0, &text)) / 2.0;
+        p.text_box(REGULAR, 28.0, 42.0, x, view.1 / 2.0 + 84.0, &text, alpha(theme::TEXT_BODY, a), view.0);
+    }
 }
 
 /// The title in the app's language; a channel's name as it is.
@@ -911,6 +925,17 @@ fn draw_next(p: &mut Painter, pl: &Player, at: f64, focus: usize, view: (f32, f3
     p.text_box(REGULAR, 44.0, 54.0, x, y + 66.0, &title, alpha(WHITE, a), right - x - 20.0);
 }
 
+/// Another server gives the film: under the title, out of the way of the
+/// subtitles and of the bar.
+fn draw_moved(p: &mut Painter, pl: &Player, from: &str, to: &str, v: f32) {
+    let text = tr_with(p.lang, "serverChanged", &[("a", from), ("b", to)]);
+    let lined = episode_line(pl, p.lang).is_some() || pl.version.is_some();
+    let w = p.measure(REGULAR, 28.0, &text) + 56.0;
+    let y = if lined { 172.0 } else { 140.0 };
+    p.round_rect(LEFT, y, w, 68.0, 14.0, Color([30, 31, 38, (246.0 * v) as u8]));
+    p.text_box(REGULAR, 28.0, 68.0, LEFT + 28.0, y, &text, alpha(WHITE, v), w);
+}
+
 fn draw_info(p: &mut Painter, pl: &Player) {
     let lang = p.lang;
     let mut lines = vec![tr(lang, "streamInfo").to_owned()];
@@ -959,6 +984,8 @@ fn draw_error(p: &mut Painter, pl: &Player, problem: Problem, view: (f32, f32)) 
         Problem::Refused(None) => tr(lang, "problemRefusedPlain"),
     };
     let hint = match problem {
+        Problem::Refused(_) if pl.tried_all_servers() => Some("problemRefusedAll"),
+        Problem::Silent if pl.tried_all_servers() => Some("problemSilentAll"),
         Problem::Refused(Some(403)) => Some("problemRefusedWhy"),
         Problem::Refused(_) => Some("problemRefusedLater"),
         Problem::Silent => Some("problemSilentWhy"),

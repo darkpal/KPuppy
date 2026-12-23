@@ -436,6 +436,11 @@ pub struct Device {
 }
 
 impl Device {
+    /// The server its videos come from, by its name in the list.
+    pub fn server(&self) -> &str {
+        self.server_location.iter().find(|c| c.selected).map_or("unknown", |c| &c.label)
+    }
+
     /// The streaming type chosen for the device, lower case ("hls4").
     pub fn streaming_type(&self) -> Option<String> {
         self.streaming_type.iter().find(|c| c.selected).map(|c| c.label.to_lowercase())

@@ -386,7 +386,14 @@ impl SettingsPage {
                     self.device = Some(d.clone());
                     // The save counts for this press.
                     self.saving -= 1;
-                    self.save_device(details::preferred_settings(d, crate::probe::shows_4k()), true);
+                    let mut settings = details::preferred_settings(d, crate::probe::shows_4k());
+                    // Not the server: which of them give video differs with
+                    // the country, and the player finds one (the owner, 23
+                    // Dec 2026).
+                    if let Some(s) = settings.as_object_mut() {
+                        s.remove("serverLocation");
+                    }
+                    self.save_device(settings, true);
                 }
                 _ => self.saving = self.saving.saturating_sub(1),
             },
@@ -786,7 +793,7 @@ mod tests {
         let (call, ticket) = s.wanted.pop().unwrap();
         let Call::DeviceSettings(42, json) = call else { panic!("{call:?}") };
         let sent: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!((sent["serverLocation"].as_u64(), sent["streamingType"].as_u64()), (Some(8), Some(1)));
+        assert_eq!((sent["serverLocation"].as_u64(), sent["streamingType"].as_u64()), (None, Some(1)));
         s.answer(&ticket, &Ok(Arc::new(Data::Done)), 0.0);
         assert_eq!(s.wanted.pop().unwrap(), (Call::Device, Ticket::SettingsDevice));
         assert_eq!((s.saving, s.status), (1, None));
