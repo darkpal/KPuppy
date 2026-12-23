@@ -765,6 +765,13 @@ of the repository in the VM, and their output goes to that folder.
   the same version.
 - Homebrew Channel's SSH server kept accepting passwords after a key was
   added and the TV restarted.
+- Turned off over SSH (`luna://com.webos.service.tvpower/power/powerOff`,
+  with the owner's leave for that time only), the TV did not wake over the
+  network any more; an hour before, not turned off this way, it had woken at
+  once. The call may end in a full power-off: [Glasshouse measured
+  it](https://rorygallagher2024.github.io/glasshouse/development/TV-RESEARCH/)
+  on a G5 with Quick Start+ off. So see at once whether it still wakes, or
+  leave the turning off to the remote.
 - Nothing else runs on the TV: no system files or settings, no other apps or
   their data, no reboots, no packages or services, nothing about root access
   or the firmware.
