@@ -782,9 +782,9 @@ fn run_luna(
                     s.stage = "failed".into();
                     s.error.get_or_insert(e);
                 }),
-                Event::Http(status) => update(&state, |s| {
+                Event::Refused(status) => update(&state, |s| {
                     s.stage = "failed".into();
-                    s.error.get_or_insert(format!("the stream's server: HTTP {status}"));
+                    s.error.get_or_insert(crate::player::refusal(status));
                 }),
                 Event::Other(name) => note(&mut seen, &state, format!("event {name}")),
                 Event::Note(line) | Event::Trouble(line) => note(&mut seen, &state, line),

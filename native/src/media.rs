@@ -81,8 +81,9 @@ pub enum Event {
         fps: f32,
     },
     Error(String),
-    /// The server that has the stream answered the media server so.
-    Http(u16),
+    /// The server that has the stream does not give it: its HTTP status, if
+    /// the media server tells that.
+    Refused(Option<u16>),
     /// An event the player does not use yet, by name (for the journal).
     Other(String),
     /// A line for the journal.
@@ -419,6 +420,11 @@ impl Media {
                 for event in parse_events(&value) {
                     match event {
                         Event::Error(text) => events.push(self.no(text)),
+                        // It may be the way it was asked for.
+                        Event::Refused(None) => events.push(match self.no("Media Not Found".into()) {
+                            Event::Error(_) => Event::Refused(None),
+                            note => note,
+                        }),
                         Event::Playing if self.plane.is_some() && !self.seen => {
                             self.unseen.get_or_insert_with(Instant::now);
                         }
@@ -650,10 +656,15 @@ pub fn without_urls(text: &str) -> String {
     text.split_whitespace().map(|w| if w.contains("://") { "<address>" } else { w }).collect::<Vec<_>>().join(" ")
 }
 
-/// "server error:40403": the server that has the stream answered 403
-/// (an LG C6 with webOS 11.2, 23 Dec 2026).
-fn http_status(code: i64) -> Option<u16> {
-    (40_400..40_600).contains(&code).then_some((code - 40_000) as u16)
+/// What the media server says where the stream's server answers 403:
+/// "server error:40403" on webOS 11.2 (an LG C6), "Media Not Found" on 5.4
+/// (both seen on 23 Dec 2026). 100 and 203 follow on both.
+fn refusal(code: i64) -> Option<Event> {
+    match code {
+        202 => Some(Event::Refused(None)),
+        40_400..40_600 => Some(Event::Refused(Some((code - 40_000) as u16))),
+        _ => None,
+    }
 }
 
 fn number(v: &Value, keys: &[&str]) -> Option<i64> {
@@ -676,7 +687,7 @@ pub fn parse_events(value: &Value) -> Vec<Event> {
     // Errors also come as top-level fields: {"errorCode": 300, "errorText": "…"}.
     if let Some(code) = map.get("errorCode").and_then(Value::as_i64).filter(|c| *c != 0) {
         let text = error_text(value, "playback error");
-        events.push(http_status(code).map_or_else(|| Event::Error(format!("{code}: {text}")), Event::Http));
+        events.push(refusal(code).unwrap_or_else(|| Event::Error(format!("{code}: {text}"))));
     }
     for (key, v) in map {
         match key.as_str() {
@@ -732,8 +743,8 @@ pub fn parse_events(value: &Value) -> Vec<Event> {
                 fps: find(v, "frameRate").and_then(Value::as_f64).unwrap_or(0.0) as f32,
             }),
             "error" => {
-                let status = v.get("errorCode").and_then(Value::as_i64).and_then(http_status);
-                events.push(status.map_or_else(|| Event::Error(error_text(v, "playback error")), Event::Http));
+                let refused = v.get("errorCode").and_then(Value::as_i64).and_then(refusal);
+                events.push(refused.unwrap_or_else(|| Event::Error(error_text(v, "playback error"))));
             }
             other => events.push(Event::Other(other.to_owned())),
         }
@@ -751,8 +762,11 @@ mod tests {
         let of = |json: &str| parse_events(&serde_json::from_str(json).unwrap());
         // As an LG C6 with webOS 11.2 says it (23 Dec 2026).
         let c6 = r#"{"error":{"errorCode":40403,"errorText":"server error:40403","mediaId":"_x"}}"#;
-        assert_eq!(of(c6), [Event::Http(403)]);
-        assert_eq!(of(r#"{"errorCode":40410,"errorText":"server error"}"#), [Event::Http(410)]);
+        assert_eq!(of(c6), [Event::Refused(Some(403))]);
+        assert_eq!(of(r#"{"errorCode":40410,"errorText":"server error"}"#), [Event::Refused(Some(410))]);
+        // As the owner's GX with webOS 5.4 does.
+        let gx = r#"{"error":{"errorCode":202,"errorText":"Media Not Found","mediaId":"_x"}}"#;
+        assert_eq!(of(gx), [Event::Refused(None)]);
         assert_eq!(
             of(r#"{"error":{"errorCode":203,"errorText":"AV Type Not Founded"}}"#),
             [Event::Error("AV Type Not Founded".into())]

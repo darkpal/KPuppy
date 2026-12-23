@@ -18,12 +18,12 @@
 //! playback file in a separate folder.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::net::{Body, NetError, Request, Response, Transport};
+use crate::net::{Body, Http, NetError, Open, Request, Response, Transport};
 use crate::showcase::Showcase;
 
 /// Reserved, so nothing that slips past the fake can reach a real server.
@@ -159,6 +159,8 @@ pub struct Fake {
     /// FAKE refuse:<n>: so many times a video's addresses are such as their
     /// server does not give.
     pub refuse: std::sync::atomic::AtomicU32,
+    /// The servers of the public streams are real, and so is a look at them.
+    net: OnceLock<Http>,
 }
 
 /// A series' seasons and episodes: 2 seasons of 4 (3 seasons for every
@@ -341,6 +343,7 @@ impl Fake {
             state: Mutex::new(state),
             delay_ms: Default::default(),
             refuse: Default::default(),
+            net: OnceLock::new(),
         };
         if let Some(showcase) = Showcase::from_env() {
             fake.show(showcase);
@@ -1022,6 +1025,21 @@ impl Transport for Fake {
             "POST" => self.post(path, rest, request.body.as_ref()),
             _ => self.get(path, rest),
         }
+    }
+
+    fn ask(&self, url: &str) -> Result<(Response, String), NetError> {
+        if url.starts_with(BASE) {
+            return Ok((self.send(&Request::get(url.to_owned()))?, String::new()));
+        }
+        self.net.get_or_init(|| Http::new("KPuppy test".into())).ask(url)
+    }
+
+    fn open(&self, url: &str) -> Result<Open, NetError> {
+        if url.starts_with(BASE) {
+            let r = self.send(&Request::get(url.to_owned()))?;
+            return Ok((r.status, Some(r.body.len() as u64), Box::new(std::io::Cursor::new(r.body))));
+        }
+        self.net.get_or_init(|| Http::new("KPuppy test".into())).open(url)
     }
 }
 

@@ -362,8 +362,13 @@ class PlayerRun(Scenario):
         t0 = time.monotonic()
         self.press("OK", pause=0.05)
         p = self.wait_player(lambda p: str(p.get("phase")).startswith("failed"), 30.0, "failed")
-        self.check(label + ": it is told why", p.get("phase") == "failed-refused", "{} after {:.1f} s".format(p.get("phase"), time.monotonic() - t0))
+        self.check(label + ": it is told why", str(p.get("phase")).startswith("failed-refused"), "{} after {:.1f} s".format(p.get("phase"), time.monotonic() - t0))
         self.check(label + ": the second address was tried", left() == 998, "{} refusals left".format(left()))
+        if self.tv:
+            # On webOS 5 the media server does not tell what the server said:
+            # the app's own look does, a moment later.
+            p = self.wait_player(lambda p: str(p.get("phase")).endswith("403"), 10.0, "failed")
+            self.check(label + ": the server's answer is known", str(p.get("phase")).endswith("403"), p.get("phase"))
         time.sleep(0.8)
         self.snapshot("refused", self.info)
         self.c.call("FAKE refuse:0")

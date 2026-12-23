@@ -173,7 +173,7 @@ impl Stream for SimStream {
         if self.refused {
             // As an LG C6 with webOS 11.2 told of it, 23 Dec 2026.
             let error = |text: &str| Event::Error(text.to_owned());
-            self.events = vec![Event::Http(403), error("Playing error"), error("AV Type Not Founded")];
+            self.events = vec![Event::Refused(Some(403)), error("Playing error"), error("AV Type Not Founded")];
             return;
         }
         self.playing = true;
@@ -327,8 +327,9 @@ pub enum Problem {
     Unplayable,
     /// KinoPub gave no stream for it.
     NoStream,
-    /// The server that has the stream does not give it: its HTTP status.
-    Refused(u16),
+    /// The server that has the stream does not give it: its HTTP status, if
+    /// known.
+    Refused(Option<u16>),
     /// The live channel does not answer, or its stream does not come.
     Channel,
 }
@@ -470,6 +471,8 @@ pub struct Player {
     /// New addresses are on their way; when they were last asked for.
     anew: bool,
     anew_at: Option<f64>,
+    /// What the server that refused said to the app itself.
+    looked: Option<u16>,
     links: Option<details::MediaLinks>,
     progress: Option<Watching>,
     streaming_type: Option<String>,
@@ -569,6 +572,14 @@ pub struct Player {
     pub opened_at: f64,
 }
 
+/// A refusal of the stream's server, for the journal and the owner.
+pub fn refusal(status: Option<u16>) -> String {
+    match status {
+        Some(status) => format!("the stream's server refused: HTTP {status}"),
+        None => "the stream's server refused: Media Not Found".into(),
+    }
+}
+
 impl Player {
     pub fn new(request: PlayRequest, now: f64, store: &Store) -> Player {
         let mut p = Player {
@@ -588,6 +599,7 @@ impl Player {
             linked_at: None,
             anew: false,
             anew_at: None,
+            looked: None,
             links: None,
             progress: None,
             streaming_type: None,
@@ -743,7 +755,15 @@ impl Player {
                 }
                 false
             }
-            Ticket::Look => true,
+            Ticket::Look => {
+                if let Ok(Data::Look(Some(status))) = answer.as_deref() {
+                    self.looked = Some(*status);
+                    if let Phase::Failed(Problem::Refused(told @ None)) = &mut self.phase {
+                        *told = Some(*status);
+                    }
+                }
+                true
+            }
             Ticket::MediaLinks { media_id } if self.phase == Phase::Preparing && self.waiting[0] => {
                 if self.media_id() != Some(media_id.as_str()) {
                     return false;
@@ -913,13 +933,13 @@ impl Player {
     }
 
     /// The server that has the stream does not give it.
-    fn refused(&mut self, status: u16, store: &mut Store, now: f64) {
+    fn refused(&mut self, status: Option<u16>, store: &mut Store, now: f64) {
         self.position = self.time(now);
         self.mark(self.position, store);
         self.explain();
         let url = self.playback.url.clone();
         self.release_stream();
-        let why = format!("the stream's server refused: HTTP {status}");
+        let why = refusal(status);
         if self.channel_again(now) {
             return;
         }
@@ -930,11 +950,13 @@ impl Player {
         let lately = self.anew_at.is_some_and(|at| now - at < ANEW_AFTER);
         if !lately {
             self.log.push(why.clone());
-            // For the journal: is it the media server, or the TV's place on the net?
+            // Is it the media server they do not like, or the TV's place on
+            // the net? For the journal, and for the page if nobody else tells.
+            self.looked = None;
             self.wanted.push((Call::Look(url), Ticket::Look));
         }
         if lately || !self.ask_anew(now) {
-            self.fail(Problem::Refused(status), &why);
+            self.fail(Problem::Refused(status.or(self.looked)), &why);
         }
     }
 
@@ -1342,7 +1364,7 @@ impl Player {
                     }
                 }
             }
-            Event::Http(status) => self.refused(status, store, now),
+            Event::Refused(status) => self.refused(status, store, now),
             Event::Note(line) => self.log.push(line),
             Event::Trouble(text) => {
                 self.log.push(text.clone());
@@ -1947,7 +1969,13 @@ impl Player {
         if problem != Problem::NoStream && !self.playback.url.is_empty() {
             a.push(ErrorAction::Retry);
         }
-        if problem == Problem::Unplayable && self.playback.qualities.len() > 1 {
+        // One quality may not be there; 403 is said to all of them.
+        let of_the_stream = match problem {
+            Problem::Unplayable => true,
+            Problem::Refused(status) => status != Some(403),
+            _ => false,
+        };
+        if of_the_stream && self.playback.qualities.len() > 1 {
             a.push(ErrorAction::Quality);
         }
         a.push(ErrorAction::Back);
@@ -2222,7 +2250,8 @@ impl Player {
             Phase::Playing if self.ended => "ended".to_owned(),
             Phase::Playing if self.playing => "playing".to_owned(),
             Phase::Playing => "paused".to_owned(),
-            Phase::Failed(Problem::Refused(_)) => "failed-refused".into(),
+            Phase::Failed(Problem::Refused(None)) => "failed-refused".into(),
+            Phase::Failed(Problem::Refused(Some(status))) => format!("failed-refused-{status}"),
             Phase::Failed(p) => format!("failed-{p:?}").to_lowercase(),
             Phase::System => "system".to_owned(),
         };
@@ -3046,7 +3075,7 @@ mod tests {
         p.attach("w", &open, 0.0);
         p.wanted.clear();
         let refusal = || {
-            told.says(Event::Http(403));
+            told.says(Event::Refused(Some(403)));
             told.says(Event::Error("Playing error".into()));
             told.says(Event::Error("AV Type Not Founded".into()));
         };
@@ -3085,10 +3114,45 @@ mod tests {
         p.trouble = None;
         refusal();
         p.update(&mut store, &open, 9001.0);
-        assert_eq!(p.phase, Phase::Failed(Problem::Refused(403)));
+        assert_eq!(p.phase, Phase::Failed(Problem::Refused(Some(403))));
         assert_eq!(p.trouble.as_deref(), Some("the stream's server refused: HTTP 403"));
-        assert_eq!(p.error_actions(Problem::Refused(403)), [ErrorAction::Retry, ErrorAction::Back]);
+        assert_eq!(p.error_actions(Problem::Refused(Some(403))), [ErrorAction::Retry, ErrorAction::Back]);
         assert!(p.log.iter().all(|l| !l.contains("://")), "{:?}", p.log);
+    }
+
+    /// webOS 5 says only "Media Not Found": the status is the app's to find.
+    #[test]
+    fn a_refusal_without_a_status_is_told_with_the_app_s_own() {
+        let mut store = Store::open(None);
+        let look = |status| (Ticket::Look, Ok(Arc::new(Data::Look(status))));
+        // It is back before the second refusal, after it, or finds nothing.
+        for (before, after, known) in [
+            (Some(403), None, Some(403)),
+            (None, Some(403), Some(403)),
+            (None, None, None),
+            (None, Some(404), Some(404)),
+        ] {
+            let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
+            finish_preparing(&mut p, &mut store, links_at("old"), None);
+            let told = Told::default();
+            let open = told.opener();
+            p.attach("w", &open, 0.0);
+            told.says(Event::Refused(None));
+            told.says(Event::Error("AV Type Not Founded".into()));
+            p.update(&mut store, &open, 0.6);
+            let (ticket, answer) = look(before);
+            p.answer(&ticket, &answer, &mut store);
+            new_links(&mut p, &mut store, Ok(links_at("new")));
+            p.update(&mut store, &open, 1.0);
+            assert_eq!(told.asked().len(), 2);
+            told.says(Event::Refused(None));
+            p.update(&mut store, &open, 1.6);
+            let (ticket, answer) = look(after);
+            p.answer(&ticket, &answer, &mut store);
+            assert_eq!(p.phase, Phase::Failed(Problem::Refused(known)));
+            let actions = p.error_actions(Problem::Refused(known));
+            assert_eq!(actions.contains(&ErrorAction::Quality), known != Some(403));
+        }
     }
 
     #[test]

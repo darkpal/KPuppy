@@ -240,9 +240,9 @@ took a fifth of a second):
 - Once a film's addresses are there it waits 1.5 s more for the device's
   settings and 3 s for the place on the server, then goes without: the TV
   keeps a place of its own.
-- If the server that has the stream refuses (the media server's error 40403
-  is HTTP 403), new addresses are asked for and the film goes on at its
-  place with the same quality and voice: once by itself, then by «Retry»,
+- If the server that has the stream refuses, new addresses are asked for and
+  the film goes on at its place with the same quality and voice: once by
+  itself, then by «Retry»,
   which always asks for new ones. If that does not help either, the page
   says so, and with 403 names a likely cause: a VPN or a way around blocking
   that covers the catalogue but not the servers with the video; without one,
@@ -254,6 +254,9 @@ took a fifth of a second):
   playlist that they refuse this place on the net. The numbers are of the
   addresses the server's name has: the media server may take another. The
   error is told to Sentry once this look is back, 20 s later at most.
+- The media server says HTTP 403 with the error 40403 on webOS 11.2 and with
+  202 «Media Not Found» on 5.4, both times followed by 100 and 203. After a
+  202 the page takes the status from the app's own look.
 
 Logging out deletes the tokens, the saved home screen, the recent searches
 and the list of photos. A refresh that
