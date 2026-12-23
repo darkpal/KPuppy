@@ -416,7 +416,9 @@ does the rest in about four minutes: it checks that the secrets `TMDB_KEY` and
 builds, publishes the GitHub release `native-v<version>` (GitHub shows it as
 Latest until the next release of either app), and only then points
 `com.kpuppy.native` in `homebrew/apps.json` at it with a commit of its own.
-If a step fails, users see nothing of it; fix it and press **Run workflow**
+Among the tests it sends Sentry a report as a TV would, «Report CHECK»: that
+issue is archived there for good, so that nobody gets mail of it. If a step
+fails, users see nothing of it; fix it and press **Run workflow**
 (Actions → Native release): what is done already is skipped. The name and the
 description in the feed are in `webos/homebrew.json`; `scripts/release.py`
 writes the entry and leaves the web app's as it is.

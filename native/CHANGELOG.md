@@ -3,6 +3,10 @@
 <!-- A first heading "## 0.6.0 — 22 декабря 2026", with the version of Cargo.toml, releases it to everybody:
 see README.md, Releasing. Only what users see, in Russian, against the last version that was out. -->
 
+## Следующая версия
+
+Пока ничего.
+
 ## 0.7.0 — 23 декабря 2026
 
 **webOS 3 и 4, пробно.** Приложение должно показывать видео и на телевизорах 2016–2019 годов. Таких телевизоров у меня
