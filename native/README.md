@@ -230,6 +230,31 @@ method, path with numbers replaced by `{id}`, parameter names without
 values, status, time and size; never tokens, codes, account names, titles
 or ids of what was watched.
 
+On a poor network (a TV in Russia, 23 December 2026: every tenth connection
+hung in the TLS handshake for all of the 20 s an answer may take, the others
+took a fifth of a second):
+
+- A connection has 5 s to come about. One that does not is tried again, up
+  to three times and not later than 8 s after the start: nothing of the
+  request was sent yet, so nothing is done twice.
+- Once a film's addresses are there it waits 1.5 s more for the device's
+  settings and 3 s for the place on the server, then goes without: the TV
+  keeps a place of its own.
+- If the server that has the stream refuses (the media server's error 40403
+  is HTTP 403), new addresses are asked for and the film goes on at its
+  place with the same quality and voice: once by itself, then by «Retry»,
+  which always asks for new ones. If that does not help either, the page
+  says so, and with 403 names a likely cause: a VPN or a way around blocking
+  that covers the catalogue but not the servers with the video; without one,
+  another server in the settings may help.
+- The app also goes the refused stream's way itself, for the journal: its
+  playlist, its best level, the head of a piece. «the stream's servers answer
+  the app itself: playlist 200; nginx, IPv4 of 2 IPv4 and 1 IPv6; level 200;
+  a piece 200» would mean that they refuse only the media server, 403 at the
+  playlist that they refuse this place on the net. The numbers are of the
+  addresses the server's name has: the media server may take another. The
+  error is told to Sentry once this look is back, 20 s later at most.
+
 Logging out deletes the tokens, the saved home screen, the recent searches
 and the list of photos. A refresh that
 fails for lack of network keeps the session (the web app would sign out);
@@ -610,7 +635,9 @@ subtitles, the pause screen, the stream details, leaving, going on from the
 place and «From the start» on the card, the seasons screen, CH+ and CH−,
 the next episode card, the move to the next episode and the question where
 from for an episode chosen from the list. `--parts start` only starts a
-film and says how long the picture took. `--kinopub fake` restarts the app
+film and says how long the picture took. `--parts refused` (made-up KinoPub)
+plays what a refusal of the stream's server leads to: `FAKE refuse:<n>` makes
+the next n answers name files that are not there. `--kinopub fake` restarts the app
 once with the made-up KinoPub and normally at the end; `--kinopub real`
 uses the owner's account and opens and plays only titles rated below 5 on
 IMDb. Before it starts it checks that no other app is in front and that

@@ -335,6 +335,42 @@ class PlayerRun(Scenario):
         self.position_moves(label)
         self.leave(label, "card")
 
+    # ---- A stream that its server does not give ----
+
+    def refused(self):
+        """The server that has the stream answers 403, as one did to a TV in
+        Russia (23 December 2026). New addresses are asked for: once without
+        a word, then by «Retry». Only with the made-up KinoPub, which names
+        files that are not there: their server says 403 to that, too."""
+        label = "refused"
+        if self.real:
+            return
+        left = lambda: (self.c.call("FAKE state").get("fake") or {}).get("refuse")
+        # Titles that the other parts did not play: good addresses are kept a
+        # while.
+        self.c.call("FAKE refuse:1")
+        if not self.open_title("docs") or self.start_playing(label + " once") is None:
+            return
+        self.check(label + " once: new addresses are asked for without a word", left() == 0, "{} refusals left".format(left()))
+        self.position_moves(label + " once", seconds=2.0)
+        self.leave(label + " once", "card")
+        self.press("Back", pause=0.5)
+        self.c.call("FAKE refuse:1000")
+        if not self.open_title("tvshows"):
+            return
+        time.sleep(1.0)
+        t0 = time.monotonic()
+        self.press("OK", pause=0.05)
+        p = self.wait_player(lambda p: str(p.get("phase")).startswith("failed"), 30.0, "failed")
+        self.check(label + ": it is told why", p.get("phase") == "failed-refused", "{} after {:.1f} s".format(p.get("phase"), time.monotonic() - t0))
+        self.check(label + ": the second address was tried", left() == 998, "{} refusals left".format(left()))
+        time.sleep(0.8)
+        self.snapshot("refused", self.info)
+        self.c.call("FAKE refuse:0")
+        self.start_playing(label + ", «Retry»")
+        self.leave(label, "card")
+        self.press("Back", pause=0.5)
+
     # ---- The film ----
 
     def film(self):
@@ -553,6 +589,8 @@ def run(args):
                 s.film()
             if "series" in args.parts:
                 s.series(args.screensaver_minutes)
+            if "refused" in args.parts:
+                s.refused()
         except Stop as e:
             s.check("guard", False, str(e))
         except ControlError as e:

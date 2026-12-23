@@ -98,6 +98,8 @@ pub enum FakeCommand {
     State,
     /// Answers wait this many milliseconds (loading states on screen).
     Slow(u64),
+    /// So many times a video's addresses are refused by their server.
+    Refuse(u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -155,14 +157,18 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
         "STATS" => Command::Stats,
         "TREE" => Command::Tree,
         "PLAYER" => Command::Player,
-        "FAKE" => match need("next, off, state or slow:<ms>")?.to_ascii_lowercase().as_str() {
+        "FAKE" => match need("next, off, state, slow:<ms> or refuse:<n>")?.to_ascii_lowercase().as_str() {
             "next" => Command::Fake(FakeCommand::Next),
             "off" => Command::Fake(FakeCommand::Off),
             "state" => Command::Fake(FakeCommand::State),
-            other => match other.strip_prefix("slow:").and_then(|ms| ms.parse::<u64>().ok()) {
-                Some(ms) if ms <= 60_000 => Command::Fake(FakeCommand::Slow(ms)),
-                _ => return Err(format!("FAKE {other}: next, off, state or slow:<ms>")),
-            },
+            other => {
+                let number = |what: &str| other.strip_prefix(what).and_then(|n| n.parse::<u64>().ok());
+                match (number("slow:"), number("refuse:")) {
+                    (Some(ms), _) if ms <= 60_000 => Command::Fake(FakeCommand::Slow(ms)),
+                    (_, Some(n)) if n <= 1000 => Command::Fake(FakeCommand::Refuse(n as u32)),
+                    _ => return Err(format!("FAKE {other}: next, off, state, slow:<ms> or refuse:<n>")),
+                }
+            }
         },
         "PRESS" | "HOLD" | "RELEASE" => {
             let name = need("a button")?;
@@ -535,6 +541,7 @@ mod tests {
         assert_eq!(parse_command("HOLD right"), Ok(Command::Hold(Button::Right, true)));
         assert_eq!(parse_command("RELEASE Right"), Ok(Command::Hold(Button::Right, false)));
         assert_eq!(parse_command("FAKE slow:1500"), Ok(Command::Fake(FakeCommand::Slow(1500))));
+        assert_eq!(parse_command("FAKE refuse:2"), Ok(Command::Fake(FakeCommand::Refuse(2))));
         assert_eq!(parse_command("PLAY stop"), Ok(Command::Play(PlayCommand::Stop)));
         assert_eq!(parse_command("PLAY pause"), Ok(Command::Play(PlayCommand::Pause)));
         assert_eq!(parse_command("PLAY seek 90.5"), Ok(Command::Play(PlayCommand::Seek(90.5))));

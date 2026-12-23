@@ -2154,6 +2154,13 @@ mod test_build {
                             }
                             None => "{\"ok\":false,\"error\":\"not the made-up KinoPub\"}".to_owned(),
                         },
+                        (FakeCommand::Refuse(n), _) => match fake {
+                            Some(f) => {
+                                f.refuse.store(n, std::sync::atomic::Ordering::Relaxed);
+                                format!("{{\"ok\":true,\"refuse\":{n}}}")
+                            }
+                            None => "{\"ok\":false,\"error\":\"not the made-up KinoPub\"}".to_owned(),
+                        },
                         (FakeCommand::Next, Some(m)) => match std::fs::write(&m, "1") {
                             Ok(()) => "{\"ok\":true,\"next_launch\":\"fake\"}".to_owned(),
                             Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e.to_string())),

@@ -43,6 +43,14 @@ const TAKE_TRIES: u8 = 5;
 /// The server's times are of the old place for so long after a seek, if it
 /// never says that the seek is done.
 const SEEK_WAIT: f64 = 3.0;
+/// A request can hang for long on a poor network (a TV in Russia, 23 Dec
+/// 2026: every tenth connection, for 20 s each). Once the links are there,
+/// the place on the server is waited for this long: the TV keeps its own;
+const PLACE_PATIENCE: f64 = 3.0;
+/// and the device's settings, which decide little for this player.
+const DEVICE_PATIENCE: f64 = 1.5;
+/// Refused, new addresses are asked for by itself no more often than this.
+const ANEW_AFTER: f64 = 120.0;
 /// Seconds after which a stream that has not started is explained in the
 /// journal.
 const SLOW_START: f64 = 8.0;
@@ -127,6 +135,9 @@ impl Stream for crate::media::Media {
 /// build and tests). Its length is 634 s unless the address ends in
 /// `#<seconds>`.
 pub struct SimStream {
+    /// Its address is of the kind that its server does not give (`FAKE
+    /// refuse`).
+    refused: bool,
     duration_ms: i64,
     time_ms: i64,
     playing: bool,
@@ -140,6 +151,7 @@ impl SimStream {
     pub fn new(uri: &str) -> SimStream {
         let duration = uri.rsplit_once('#').and_then(|(_, s)| s.parse::<i64>().ok()).unwrap_or(634);
         SimStream {
+            refused: uri.contains("/refused/"),
             duration_ms: duration * 1000,
             time_ms: 0,
             playing: false,
@@ -158,6 +170,12 @@ pub static TAKEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::n
 
 impl Stream for SimStream {
     fn play(&mut self) {
+        if self.refused {
+            // As an LG C6 with webOS 11.2 told of it, 23 Dec 2026.
+            let error = |text: &str| Event::Error(text.to_owned());
+            self.events = vec![Event::Http(403), error("Playing error"), error("AV Type Not Founded")];
+            return;
+        }
         self.playing = true;
         self.last = sim_clock();
         self.events.push(Event::Playing);
@@ -309,6 +327,8 @@ pub enum Problem {
     Unplayable,
     /// KinoPub gave no stream for it.
     NoStream,
+    /// The server that has the stream does not give it: its HTTP status.
+    Refused(u16),
     /// The live channel does not answer, or its stream does not come.
     Channel,
 }
@@ -445,6 +465,11 @@ pub struct Player {
     pub playback: Playback,
     /// Answers the preparation waits for: links, position, device.
     waiting: [bool; 3],
+    /// Since when only the last two were missing.
+    linked_at: Option<f64>,
+    /// New addresses are on their way; when they were last asked for.
+    anew: bool,
+    anew_at: Option<f64>,
     links: Option<details::MediaLinks>,
     progress: Option<Watching>,
     streaming_type: Option<String>,
@@ -560,6 +585,9 @@ impl Player {
             details: None,
             playback: Playback::default(),
             waiting: [false; 3],
+            linked_at: None,
+            anew: false,
+            anew_at: None,
             links: None,
             progress: None,
             streaming_type: None,
@@ -705,6 +733,17 @@ impl Player {
                 }
                 true
             }
+            Ticket::MediaLinks { media_id } if self.anew => {
+                if self.media_id() == Some(media_id.as_str()) {
+                    self.anew = false;
+                    match answer.as_deref() {
+                        Ok(Data::MediaLinks(l)) => self.go_on_at(l.files.clone()),
+                        _ => self.fail(Problem::NoConnection, "the new addresses did not come"),
+                    }
+                }
+                false
+            }
+            Ticket::Look => true,
             Ticket::MediaLinks { media_id } if self.phase == Phase::Preparing && self.waiting[0] => {
                 if self.media_id() != Some(media_id.as_str()) {
                     return false;
@@ -823,6 +862,82 @@ impl Player {
         (s, e)
     }
 
+    /// What does not come in time is done without.
+    fn hurry(&mut self, store: &mut Store, now: f64) {
+        if self.phase != Phase::Preparing || self.details.is_none() || self.waiting[0] || self.system {
+            return;
+        }
+        let waited = now - *self.linked_at.get_or_insert(now);
+        let late = [(1, PLACE_PATIENCE, "the place on the server"), (2, DEVICE_PATIENCE, "the device's settings")]
+            .into_iter()
+            .filter(|(i, patience, _)| self.waiting[*i] && waited >= *patience);
+        let late: Vec<_> = late.collect();
+        for (i, _, what) in &late {
+            self.waiting[*i] = false;
+            self.log.push(format!("not waited for any longer: {what}"));
+        }
+        if !late.is_empty() {
+            self.resolve(store);
+        }
+    }
+
+    /// Asks for new addresses of the same video, to go on at its place: an
+    /// address holds for some time only. False if there is nothing to ask.
+    fn ask_anew(&mut self, now: f64) -> bool {
+        if self.trailer.is_some() || self.system {
+            return false;
+        }
+        let Some(media_id) = self.media_id().map(str::to_owned) else { return false };
+        self.wait_for_the_decoder(now);
+        // Not for the decoder: for the answer.
+        self.lost = false;
+        self.anew = true;
+        self.anew_at = Some(now);
+        self.log.push("new addresses are asked for".into());
+        self.wanted.push((Call::FreshLinks(media_id.clone()), Ticket::MediaLinks { media_id }));
+        true
+    }
+
+    /// The new addresses: the same quality and voice, at the same place.
+    fn go_on_at(&mut self, files: Vec<File>) {
+        let kind = self.playback.streaming_type.as_deref();
+        let Some(url) = details::stream_url(&files, self.playback.quality.as_deref(), kind, true) else {
+            self.fail(Problem::NoStream, "no stream address among the new ones");
+            return;
+        };
+        self.playback.url = details::with_audio_index(&url, self.playback.audio);
+        self.playback.files = files;
+        // The next frame opens it, if this app is in front.
+        self.lost = true;
+        self.again_at = 0.0;
+    }
+
+    /// The server that has the stream does not give it.
+    fn refused(&mut self, status: u16, store: &mut Store, now: f64) {
+        self.position = self.time(now);
+        self.mark(self.position, store);
+        self.explain();
+        let url = self.playback.url.clone();
+        self.release_stream();
+        let why = format!("the stream's server refused: HTTP {status}");
+        if self.channel_again(now) {
+            return;
+        }
+        if self.channel.is_some() {
+            self.fail(Problem::Channel, &why);
+            return;
+        }
+        let lately = self.anew_at.is_some_and(|at| now - at < ANEW_AFTER);
+        if !lately {
+            self.log.push(why.clone());
+            // For the journal: is it the media server, or the TV's place on the net?
+            self.wanted.push((Call::Look(url), Ticket::Look));
+        }
+        if lately || !self.ask_anew(now) {
+            self.fail(Problem::Refused(status), &why);
+        }
+    }
+
     /// Everything is here: picks the stream, the voice, the quality and
     /// where to start (handlePlay).
     fn resolve(&mut self, store: &mut Store) {
@@ -925,7 +1040,7 @@ impl Player {
 
     fn fail(&mut self, problem: Problem, why: &str) {
         self.log.push(format!("cannot play: {why}"));
-        if matches!(problem, Problem::NoStream | Problem::Unplayable) {
+        if matches!(problem, Problem::NoStream | Problem::Unplayable | Problem::Refused(_)) {
             self.trouble = Some(why.to_owned());
         }
         self.phase = Phase::Failed(problem);
@@ -1060,7 +1175,12 @@ impl Player {
             if let Some(o) = self.event(e, store, now) {
                 return o;
             }
+            if self.stream.is_none() {
+                // It was let go: whatever else it said is of the same.
+                break;
+            }
         }
+        self.hurry(store, now);
         let free = self.stream.is_none() && self.releasing.is_empty();
         if self.lost && !self.away && free && now >= self.again_at {
             self.lost = false;
@@ -1222,6 +1342,7 @@ impl Player {
                     }
                 }
             }
+            Event::Http(status) => self.refused(status, store, now),
             Event::Note(line) => self.log.push(line),
             Event::Trouble(text) => {
                 self.log.push(text.clone());
@@ -1781,6 +1902,11 @@ impl Player {
                     self.log.push("retry".into());
                     self.phase = Phase::Loading;
                     self.started = false;
+                    self.playback.start = self.position as u32;
+                    if self.ask_anew(now) {
+                        // The address may be what does not work any more.
+                        return Outcome::None;
+                    }
                     if let Some(c) = &mut self.channel {
                         // From the beginning, by its own address.
                         *c = Channel { since: now, ..Channel::default() };
@@ -2096,6 +2222,7 @@ impl Player {
             Phase::Playing if self.ended => "ended".to_owned(),
             Phase::Playing if self.playing => "playing".to_owned(),
             Phase::Playing => "paused".to_owned(),
+            Phase::Failed(Problem::Refused(_)) => "failed-refused".into(),
             Phase::Failed(p) => format!("failed-{p:?}").to_lowercase(),
             Phase::System => "system".to_owned(),
         };
@@ -2893,6 +3020,123 @@ mod tests {
         fn asked(&self) -> Vec<String> {
             self.0.borrow().0.clone()
         }
+    }
+
+    /// The two qualities of an episode, with classic HLS on server `at`.
+    fn links_at(at: &str) -> details::MediaLinks {
+        let file =
+            |q: &str| File { quality: q.into(), hls: format!("https://{at}/{q}/master-v1a1.m3u8"), ..File::default() };
+        details::MediaLinks { files: vec![file("1080p"), file("720p")], subtitles: vec![] }
+    }
+
+    fn new_links(p: &mut Player, store: &mut Store, links: Result<details::MediaLinks, crate::api::Failure>) {
+        let ticket = Ticket::MediaLinks { media_id: p.media_id().unwrap().to_owned() };
+        p.answer(&ticket, &links.map(|l| Arc::new(Data::MediaLinks(l))), store);
+    }
+
+    /// An LG C6 with webOS 11.2 in Russia, 23 Dec 2026: the stream's server
+    /// answered 403.
+    #[test]
+    fn a_refused_address_is_asked_for_anew() {
+        let mut store = Store::open(None);
+        let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
+        finish_preparing(&mut p, &mut store, links_at("old"), None);
+        let told = Told::default();
+        let open = told.opener();
+        p.attach("w", &open, 0.0);
+        p.wanted.clear();
+        let refusal = || {
+            told.says(Event::Http(403));
+            told.says(Event::Error("Playing error".into()));
+            told.says(Event::Error("AV Type Not Founded".into()));
+        };
+        refusal();
+        p.update(&mut store, &open, 0.8);
+        let media_id = p.media_id().unwrap().to_owned();
+        assert_eq!(p.phase, Phase::Loading, "{:?}", p.log);
+        let old = "https://old/1080p/master-v1a1.m3u8";
+        assert_eq!(
+            p.wanted,
+            [
+                (Call::Look(old.into()), Ticket::Look),
+                (Call::FreshLinks(media_id.clone()), Ticket::MediaLinks { media_id }),
+            ]
+        );
+        p.update(&mut store, &open, 0.9);
+        assert_eq!(told.asked(), [old], "the old address is left alone");
+        new_links(&mut p, &mut store, Ok(links_at("new")));
+        p.update(&mut store, &open, 1.0);
+        assert_eq!(told.asked()[1..], ["https://new/1080p/master-v1a1.m3u8"]);
+        told.says(Event::Playing);
+        p.update(&mut store, &open, 2.0);
+        assert!(p.phase == Phase::Playing && p.playing && p.trouble.is_none());
+        // A long pause later the address holds no more: the film goes on
+        // where it stood, as it was, with the same quality.
+        p.playback.quality = Some("720p".into());
+        p.event(Event::Duration(2_400_000), &mut store, 2.0);
+        p.event(Event::Time(700_000), &mut store, 2.0);
+        refusal();
+        p.update(&mut store, &open, 9000.0);
+        new_links(&mut p, &mut store, Ok(links_at("newer")));
+        p.update(&mut store, &open, 9000.2);
+        assert_eq!(told.asked()[2..], ["https://newer/720p/master-v1a1.m3u8"]);
+        assert_eq!(p.playback.start, 701);
+        // Refused again at once: it is told, to the owner as well.
+        p.trouble = None;
+        refusal();
+        p.update(&mut store, &open, 9001.0);
+        assert_eq!(p.phase, Phase::Failed(Problem::Refused(403)));
+        assert_eq!(p.trouble.as_deref(), Some("the stream's server refused: HTTP 403"));
+        assert_eq!(p.error_actions(Problem::Refused(403)), [ErrorAction::Retry, ErrorAction::Back]);
+        assert!(p.log.iter().all(|l| !l.contains("://")), "{:?}", p.log);
+    }
+
+    #[test]
+    fn retry_asks_for_new_addresses() {
+        let mut store = Store::open(None);
+        let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
+        finish_preparing(&mut p, &mut store, links_at("old"), None);
+        let told = Told::default();
+        let open = told.opener();
+        p.attach("w", &open, 0.0);
+        told.says(Event::Error("100: Playing error".into()));
+        p.update(&mut store, &open, 1.0);
+        assert_eq!(p.phase, Phase::Failed(Problem::Unplayable));
+        p.press(Button::Ok, false, &mut store, &open, 2.0);
+        assert!(p.phase == Phase::Loading && p.anew);
+        // They do not come: that is told, and may be tried again.
+        new_links(&mut p, &mut store, Err(crate::api::Failure::Offline("no".into())));
+        assert_eq!(p.phase, Phase::Failed(Problem::NoConnection));
+        p.press(Button::Ok, false, &mut store, &open, 3.0);
+        new_links(&mut p, &mut store, Ok(links_at("new")));
+        // Not while another app is in front.
+        p.hidden(&mut store, 3.1);
+        p.update(&mut store, &open, 3.2);
+        assert_eq!(told.asked().len(), 1);
+        p.returned(4.0);
+        p.update(&mut store, &open, 5.0);
+        assert_eq!(told.asked()[1..], ["https://new/1080p/master-v1a1.m3u8"]);
+    }
+
+    /// The settings of the device kept that TV waiting for 11 s.
+    #[test]
+    fn a_film_does_not_wait_for_what_hangs() {
+        let mut store = Store::open(None);
+        let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
+        let told = Told::default();
+        let open = told.opener();
+        p.update(&mut store, &open, 5.0);
+        assert_eq!(p.phase, Phase::Preparing, "without its addresses it waits");
+        new_links(&mut p, &mut store, Ok(links_at("c")));
+        p.update(&mut store, &open, 6.0);
+        p.update(&mut store, &open, 6.0 + DEVICE_PATIENCE);
+        assert_eq!((&p.phase, p.waiting), (&Phase::Preparing, [false, true, false]));
+        p.update(&mut store, &open, 6.0 + PLACE_PATIENCE);
+        assert_eq!(p.phase, Phase::Loading);
+        // The late answers change nothing.
+        p.answer(&Ticket::Device, &Ok(Arc::new(Data::Device(details::Device::default()))), &mut store);
+        p.answer(&Ticket::Progress { id: 77 }, &Ok(Arc::new(Data::Progress(None))), &mut store);
+        assert_eq!(p.phase, Phase::Loading);
     }
 
     const CHANNEL: &str = "https://t/live.m3u8";

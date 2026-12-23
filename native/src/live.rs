@@ -101,6 +101,44 @@ pub fn look(transport: &dyn Transport, relay: &Relay, url: &str, on: &dyn Fn() -
     (found, said.join(", "))
 }
 
+/// What the servers of a film's stream say to the app itself, step by step.
+/// For the journal, once they refused the media server: is it the media
+/// server they do not like, or this place on the net?
+pub fn walk(transport: &dyn Transport, url: &str) -> String {
+    let mut said: Vec<String> = Vec::new();
+    let mut at = url.to_owned();
+    for what in ["playlist", "level"] {
+        if !at.split(['?', '#']).next().unwrap_or("").ends_with(".m3u8") {
+            break;
+        }
+        let (answer, who) = match transport.ask(&at) {
+            Ok(answered) => answered,
+            Err(e) => return [said, vec![format!("{what}: {}", Refusal::Net(e))]].concat().join("; "),
+        };
+        said.push(format!("{what} {}", answer.status));
+        if !who.is_empty() {
+            said.push(who);
+        }
+        if !answer.ok() {
+            return said.join("; ");
+        }
+        let text = String::from_utf8_lossy(&answer.body);
+        let first = || text.lines().map(str::trim).find(|l| is_address(l));
+        let next = best_level(&text).map(|(_, address)| address).or_else(first);
+        let Some(next) = next.filter(|_| text.trim_start().starts_with("#EXTM3U")) else {
+            said.push("which is no playlist".into());
+            return said.join("; ");
+        };
+        at = beside(&at, next);
+    }
+    // Its head is enough.
+    said.push(match transport.open(&at) {
+        Ok((status, ..)) => format!("a piece {status}"),
+        Err(e) => format!("a piece: {}", Refusal::Net(e)),
+    });
+    said.join("; ")
+}
+
 #[derive(Debug)]
 enum Refusal {
     Status(u16),
@@ -598,6 +636,23 @@ mod tests {
             out.extend(packet(0x103, None));
         }
         out
+    }
+
+    #[test]
+    fn a_refused_stream_is_walked_along() {
+        let master =
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=9\nhigh/i.m3u8?t=1\n";
+        let list = "#EXTM3U\n#EXTINF:6,\nseg-1.ts\n#EXTINF:6,\nseg-2.ts\n";
+        let t = Script::new(vec![says(200, master), says(200, list), says(403, "")]);
+        assert_eq!(walk(&t, "https://cdn/secret/9.m3u8"), "playlist 200; level 200; a piece 403");
+        let asked: Vec<String> = t.seen.lock().unwrap().iter().map(|r| r.url.clone()).collect();
+        assert_eq!(asked[1..], ["https://cdn/secret/high/i.m3u8?t=1", "https://cdn/secret/high/seg-1.ts"]);
+        let said = |answers, url| walk(&Script::new(answers), url);
+        assert_eq!(said(vec![says(403, "<html>")], "https://cdn/9.m3u8"), "playlist 403");
+        assert_eq!(said(vec![says(200, "<html>")], "https://cdn/9.m3u8"), "playlist 200; which is no playlist");
+        assert_eq!(said(vec![says(200, master)], "https://cdn/9.m3u8"), "playlist 200; level: no connection");
+        assert_eq!(said(vec![says(200, list), says(200, "")], "https://cdn/9.m3u8"), "playlist 200; a piece 200");
+        assert_eq!(said(vec![says(206, "")], "https://cdn/9.mp4"), "a piece 206");
     }
 
     #[test]

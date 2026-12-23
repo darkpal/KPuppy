@@ -81,6 +81,8 @@ pub enum Event {
         fps: f32,
     },
     Error(String),
+    /// The server that has the stream answered the media server so.
+    Http(u16),
     /// An event the player does not use yet, by name (for the journal).
     Other(String),
     /// A line for the journal.
@@ -648,6 +650,12 @@ pub fn without_urls(text: &str) -> String {
     text.split_whitespace().map(|w| if w.contains("://") { "<address>" } else { w }).collect::<Vec<_>>().join(" ")
 }
 
+/// "server error:40403": the server that has the stream answered 403
+/// (an LG C6 with webOS 11.2, 23 Dec 2026).
+fn http_status(code: i64) -> Option<u16> {
+    (40_400..40_600).contains(&code).then_some((code - 40_000) as u16)
+}
+
 fn number(v: &Value, keys: &[&str]) -> Option<i64> {
     if let Some(n) = v.as_i64() {
         return Some(n);
@@ -668,7 +676,7 @@ pub fn parse_events(value: &Value) -> Vec<Event> {
     // Errors also come as top-level fields: {"errorCode": 300, "errorText": "…"}.
     if let Some(code) = map.get("errorCode").and_then(Value::as_i64).filter(|c| *c != 0) {
         let text = error_text(value, "playback error");
-        events.push(Event::Error(format!("{code}: {text}")));
+        events.push(http_status(code).map_or_else(|| Event::Error(format!("{code}: {text}")), Event::Http));
     }
     for (key, v) in map {
         match key.as_str() {
@@ -723,7 +731,10 @@ pub fn parse_events(value: &Value) -> Vec<Event> {
                 hdr: find(v, "hdrType").and_then(Value::as_str).unwrap_or("").to_owned(),
                 fps: find(v, "frameRate").and_then(Value::as_f64).unwrap_or(0.0) as f32,
             }),
-            "error" => events.push(Event::Error(error_text(v, "playback error"))),
+            "error" => {
+                let status = v.get("errorCode").and_then(Value::as_i64).and_then(http_status);
+                events.push(status.map_or_else(|| Event::Error(error_text(v, "playback error")), Event::Http));
+            }
             other => events.push(Event::Other(other.to_owned())),
         }
     }
@@ -734,6 +745,19 @@ pub fn parse_events(value: &Value) -> Vec<Event> {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn a_refusal_of_the_stream_s_server_is_told_apart() {
+        let of = |json: &str| parse_events(&serde_json::from_str(json).unwrap());
+        // As an LG C6 with webOS 11.2 says it (23 Dec 2026).
+        let c6 = r#"{"error":{"errorCode":40403,"errorText":"server error:40403","mediaId":"_x"}}"#;
+        assert_eq!(of(c6), [Event::Http(403)]);
+        assert_eq!(of(r#"{"errorCode":40410,"errorText":"server error"}"#), [Event::Http(410)]);
+        assert_eq!(
+            of(r#"{"error":{"errorCode":203,"errorText":"AV Type Not Founded"}}"#),
+            [Event::Error("AV Type Not Founded".into())]
+        );
+    }
 
     #[test]
     fn reads_the_media_server_s_events() {

@@ -945,11 +945,22 @@ fn draw_info(p: &mut Painter, pl: &Player) {
 fn draw_error(p: &mut Painter, pl: &Player, problem: Problem, view: (f32, f32)) {
     let lang = p.lang;
     draw_behind(p, pl, view, 0.12, 1.0);
+    let refused;
     let reason = match problem {
         Problem::NoConnection => tr(lang, "noConnection"),
         Problem::Unplayable => tr(lang, "problemUnplayable"),
         Problem::NoStream => tr(lang, "problemNoStream"),
         Problem::Channel => tr(lang, "problemChannel"),
+        Problem::Refused(status) => {
+            refused = tr_with(lang, "problemRefused", &[("n", &status.to_string())]);
+            &refused
+        }
+    };
+    let hint = match problem {
+        Problem::Refused(403) => Some("problemRefusedWhy"),
+        Problem::Refused(_) => Some("problemRefusedLater"),
+        _ if pl.encrypted_on_an_old_tv(problem) => Some("problemSsl"),
+        _ => None,
     };
     let x = theme::LEFT;
     p.text_box(REGULAR, 34.0, 44.0, x, 316.0, shown_title(pl, lang), theme::TEXT_2, 1500.0);
@@ -968,8 +979,8 @@ fn draw_error(p: &mut Painter, pl: &Player, problem: Problem, view: (f32, f32)) 
         hit(rect, Hit::Error(i));
         bx += rect[2] + 24.0;
     }
-    if pl.encrypted_on_an_old_tv(problem) {
-        for (i, line) in p.lines(REGULAR, 26.0, tr(lang, "problemSsl"), 1180.0, 3).iter().enumerate() {
+    if let Some(hint) = hint {
+        for (i, line) in p.lines(REGULAR, 26.0, tr(lang, hint), 1180.0, 3).iter().enumerate() {
             p.text_box(REGULAR, 26.0, 38.0, x, 672.0 + i as f32 * 38.0, line, theme::TEXT_2, 1300.0);
         }
     }

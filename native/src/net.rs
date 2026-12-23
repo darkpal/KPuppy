@@ -8,6 +8,7 @@
 //! values, headers or bodies.
 
 use std::io::Read;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -82,42 +83,102 @@ pub trait Transport: Send + Sync {
         let r = self.send(&Request::get(url.to_owned()))?;
         Ok((r.status, Some(r.body.len() as u64), Box::new(std::io::Cursor::new(r.body))))
     }
+
+    /// Gets a page and tells who gave it, for the journal: the server's kind
+    /// and the way there, nothing of the address.
+    fn ask(&self, url: &str) -> Result<(Response, String), NetError> {
+        Ok((self.send(&Request::get(url.to_owned()))?, String::new()))
+    }
 }
 
 /// Bodies larger than this are refused (an API page is under 200 KB, a
 /// poster under 1 MB).
 const MAX_BODY: u64 = 16 << 20;
 
+/// A connection is there within this long, or it will not be. On the network
+/// of a TV in Russia (23 Dec 2026) every tenth hung in the handshake for the
+/// whole answer's 20 s, while the others took a fifth of a second.
+const CONNECT: Duration = Duration::from_secs(5);
+
+/// The handshake with a limit of its own: ureq has one for the TCP
+/// connection and one for the whole answer.
+struct Handshake {
+    tls: Arc<rustls::ClientConfig>,
+    limit: Duration,
+}
+
+impl Handshake {
+    fn within(limit: Duration) -> Arc<Handshake> {
+        // As ureq sets it up for itself; one for all, for its sessions.
+        static TLS: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+        let tls = TLS.get_or_init(|| {
+            // Out of favour for lack of post-quantum ciphers; ureq has it, too.
+            #[allow(deprecated)]
+            let ring = Arc::new(rustls::crypto::ring::default_provider());
+            let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+            let config = rustls::ClientConfig::builder_with_provider(ring)
+                .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
+                .expect("ring has ciphers for both");
+            Arc::new(config.with_root_certificates(roots).with_no_client_auth())
+        });
+        Arc::new(Handshake { tls: Arc::clone(tls), limit })
+    }
+}
+
+impl ureq::TlsConnector for Handshake {
+    fn connect(&self, name: &str, io: Box<dyn ureq::ReadWrite>) -> Result<Box<dyn ureq::ReadWrite>, ureq::Error> {
+        let whole = io.socket().and_then(|s| s.read_timeout().ok()).flatten();
+        if let Some(socket) = io.socket() {
+            let _ = socket.set_read_timeout(Some(whole.map_or(self.limit, |w| w.min(self.limit))));
+        }
+        let stream = self.tls.connect(name, io)?;
+        if let Some(socket) = stream.socket() {
+            let _ = socket.set_read_timeout(whole);
+        }
+        Ok(stream)
+    }
+}
+
 pub struct Http {
     agent: ureq::Agent,
     /// For what is read as it comes: no limit for the whole of it.
     long: ureq::Agent,
     user_agent: String,
+    /// A connection that does not come is tried again until so long after
+    /// the start; None: never.
+    insist: Option<Duration>,
 }
 
 impl Http {
     pub fn new(user_agent: String) -> Http {
         // As the web app's authFetch: 20 s for the whole answer.
-        Http::within(Duration::from_secs(20), user_agent)
+        Http::with(Duration::from_secs(20), CONNECT, true, user_agent)
     }
 
-    /// `limit`: for a whole answer.
+    /// `limit`: for a whole answer, whatever keeps it.
     pub fn within(limit: Duration, user_agent: String) -> Http {
+        Http::with(limit, CONNECT.min(limit), false, user_agent)
+    }
+
+    fn with(limit: Duration, connect: Duration, insist: bool, user_agent: String) -> Http {
         let agent = ureq::AgentBuilder::new()
-            .timeout_connect(limit.min(Duration::from_secs(10)))
+            .timeout_connect(connect)
+            .tls_connector(Handshake::within(connect))
             .timeout(limit)
             .max_idle_connections_per_host(4)
             .build();
         let long = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(10))
+            .timeout_connect(connect * 2)
+            .tls_connector(Handshake::within(connect * 2))
             .timeout_read(Duration::from_secs(15))
             .build();
-        Http { agent, long, user_agent }
+        // Time for a second one after a first that hung.
+        Http { agent, long, user_agent, insist: insist.then_some(connect * 8 / 5) }
     }
 }
 
-impl Transport for Http {
-    fn send(&self, request: &Request) -> Result<Response, NetError> {
+impl Http {
+    fn fetch(&self, request: &Request) -> Result<(Response, String), NetError> {
         let started = Instant::now();
         let attempt = || {
             let mut call = self.agent.request(request.method, &request.url).set("User-Agent", &self.user_agent);
@@ -135,11 +196,16 @@ impl Transport for Http {
             answer.map_err(Box::new)
         };
         let mut result = attempt();
-        // In its first half second the app may be told that a host has no
-        // address (seen on the TV, 22 Dec 2026). Nothing was sent yet.
+        // Once more, as long as nothing of the request was sent.
         for wait in [150, 400] {
-            let no_address = matches!(&result, Err(e) if e.kind() == ureq::ErrorKind::Dns);
-            if !no_address || started.elapsed() > Duration::from_secs(2) {
+            let until = match result.as_ref().err().map(|e| e.kind()) {
+                // In its first half second the app may be told that a host
+                // has no address (seen on the TV, 22 Dec 2026).
+                Some(ureq::ErrorKind::Dns) => Duration::from_secs(2),
+                Some(ureq::ErrorKind::ConnectionFailed) => self.insist.unwrap_or_default(),
+                _ => break,
+            };
+            if started.elapsed() > until {
                 break;
             }
             std::thread::sleep(Duration::from_millis(wait));
@@ -158,6 +224,7 @@ impl Transport for Http {
             }
         };
         let status = response.status();
+        let who = who(&response, &request.url);
         let mut body = Vec::new();
         let read = response.into_reader().take(MAX_BODY + 1).read_to_end(&mut body);
         match read {
@@ -168,7 +235,18 @@ impl Transport for Http {
             Ok(_) if body.len() as u64 > MAX_BODY => return Err(NetError::TooLarge),
             Ok(_) => {}
         }
-        Ok(Response { status, body, elapsed: started.elapsed() })
+        Ok((Response { status, body, elapsed: started.elapsed() }, who))
+    }
+}
+
+impl Transport for Http {
+    fn send(&self, request: &Request) -> Result<Response, NetError> {
+        self.fetch(request).map(|(response, _)| response)
+    }
+
+    fn ask(&self, url: &str) -> Result<(Response, String), NetError> {
+        let (response, who) = self.fetch(&Request::get(url.to_owned()))?;
+        Ok((response, format!("{who}{}", ways_to(url))))
     }
 
     fn open(&self, url: &str) -> Result<Open, NetError> {
@@ -181,6 +259,31 @@ impl Transport for Http {
         let length = r.header("Content-Length").and_then(|n| n.parse().ok());
         Ok((r.status(), length, r.into_reader()))
     }
+}
+
+fn host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    rest.split(['/', '?', '#']).next().unwrap_or("")
+}
+
+/// The kind of the server that answered, and whether over IPv4 or IPv6.
+fn who(r: &ureq::Response, asked: &str) -> String {
+    let plain = |c: &char| c.is_ascii_alphanumeric() || " ./-".contains(*c);
+    let kind: String = r.header("Server").unwrap_or("no name").chars().filter(plain).take(24).collect();
+    let way = if r.remote_addr().is_ipv4() { "IPv4" } else { "IPv6" };
+    let moved = if host(r.get_url()) == host(asked) { "" } else { " after a redirect" };
+    format!("{kind}, {way}{moved}")
+}
+
+/// How many addresses the server's name has: the media server may take
+/// another way than the app.
+fn ways_to(url: &str) -> String {
+    use std::net::ToSocketAddrs;
+    let host = host(url).rsplit('@').next().unwrap_or("");
+    let found = if host.contains(':') { host.to_socket_addrs() } else { (host, 443).to_socket_addrs() };
+    let Ok(found) = found else { return String::new() };
+    let (v4, v6): (Vec<_>, Vec<_>) = found.partition(|a| a.is_ipv4());
+    format!(" of {} IPv4 and {} IPv6", v4.len(), v6.len())
 }
 
 fn first_line(s: &str) -> String {
@@ -327,6 +430,72 @@ mod tests {
         assert_eq!(line, format!("GET {path} → 200 (120 ms, 40 KB)"));
         assert_eq!(sanitize_path("https://api.service-kp.com/v1/items/12345?nolinks=1"), "/v1/items/{id}?nolinks");
         assert_eq!(sanitize_path("https://api.service-kp.com"), "/");
+    }
+
+    /// A server that does `with` to every connection, and their number.
+    fn server(with: impl Fn(std::net::TcpStream) + Send + 'static) -> (u16, Arc<std::sync::atomic::AtomicU32>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let count = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counted = Arc::clone(&count);
+        std::thread::spawn(move || {
+            for connection in listener.incoming().flatten() {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                with(connection);
+            }
+        });
+        (port, count)
+    }
+
+    fn tries(count: &std::sync::atomic::AtomicU32) -> u32 {
+        count.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[test]
+    fn a_handshake_that_hangs_is_given_up_and_tried_again() {
+        let kept = std::sync::Mutex::new(Vec::new());
+        let (port, count) = server(move |c| kept.lock().unwrap().push(c));
+        let get = Request::get(format!("https://127.0.0.1:{port}/v1/items/77?q=x"));
+        let short = Duration::from_millis(600);
+        // The certificates are read once, which takes long under emulation.
+        Handshake::within(short);
+        let started = Instant::now();
+        let error = Http::with(Duration::from_secs(20), short, true, "test".into()).send(&get).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        assert_eq!(tries(&count), 2);
+        assert!(!error.to_string().contains("items/77"), "{error}");
+        // What is asked for in passing waits once.
+        Http::with(Duration::from_secs(20), short, false, "test".into()).send(&get).unwrap_err();
+        assert_eq!(tries(&count), 3);
+    }
+
+    #[test]
+    fn a_connection_that_breaks_off_is_tried_again_but_nothing_is_sent_twice() {
+        let (port, count) = server(drop);
+        let http = Http::new("test".into());
+        http.send(&Request::get(format!("https://127.0.0.1:{port}/"))).unwrap_err();
+        assert_eq!(tries(&count), 3, "the handshake: nothing was sent yet");
+        // The server read the request, and may have done what it says.
+        let (port, count) = server(|mut c| {
+            let _ = c.read(&mut [0; 1024]);
+        });
+        http.send(&Request::post(format!("http://127.0.0.1:{port}/"), Body::Form("a=1".into()))).unwrap_err();
+        assert_eq!(tries(&count), 1);
+    }
+
+    #[test]
+    fn who_answers_is_told_without_the_address() {
+        let (port, _) = server(|mut c| {
+            use std::io::Write;
+            let _ = c.read(&mut [0; 1024]);
+            let _ = c.write_all(
+                b"HTTP/1.1 403 Forbidden\r\nServer: nginx/1.24 (https://x.y)\r\nContent-Length: 2\r\n\r\nno",
+            );
+        });
+        let (r, who) = Http::new("test".into()).ask(&format!("http://127.0.0.1:{port}/secret/9.m3u8")).unwrap();
+        assert_eq!((r.status, r.body.as_slice()), (403, &b"no"[..]));
+        assert_eq!(who, "nginx/1.24 https//x.y, IPv4 of 1 IPv4 and 0 IPv6");
+        assert_eq!(host("https://a.b:8/c?d"), "a.b:8");
     }
 
     #[test]

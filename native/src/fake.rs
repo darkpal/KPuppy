@@ -156,6 +156,9 @@ pub struct Fake {
     state: Mutex<State>,
     /// FAKE slow:<ms>: every answer waits this long (on the network thread).
     pub delay_ms: std::sync::atomic::AtomicU64,
+    /// FAKE refuse:<n>: so many times a video's addresses are such as their
+    /// server does not give.
+    pub refuse: std::sync::atomic::AtomicU32,
 }
 
 /// A series' seasons and episodes: 2 seasons of 4 (3 seasons for every
@@ -332,7 +335,13 @@ impl Fake {
         for (i, t) in titles.iter().filter(|t| is_series(t.kind)).take(22).enumerate() {
             state.history.insert(i * 2 % (state.history.len() + 1), (t.id, 1 + i as u32 % 2, 1 + i as u32 % 4));
         }
-        let mut fake = Fake { titles, showcase: None, state: Mutex::new(state), delay_ms: Default::default() };
+        let mut fake = Fake {
+            titles,
+            showcase: None,
+            state: Mutex::new(state),
+            delay_ms: Default::default(),
+            refuse: Default::default(),
+        };
         if let Some(showcase) = Showcase::from_env() {
             fake.show(showcase);
         }
@@ -606,6 +615,7 @@ impl Fake {
             "history": s.history.len(),
             "history_cleared": s.history_cleared,
             "searches": s.searches,
+            "refuse": self.refuse.load(std::sync::atomic::Ordering::Relaxed),
         })
         .to_string()
     }
@@ -650,7 +660,14 @@ impl Fake {
                     return response(404, b"{}".to_vec());
                 };
                 let v = self.video(&s, id, season, number, "", true);
-                json_response(json!({"id": num("mid"), "files": v["files"], "subtitles": v["subtitles"]}))
+                use std::sync::atomic::Ordering::Relaxed;
+                let mut files = v["files"].to_string();
+                if self.refuse.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok() {
+                    // Nothing is there, and the servers say 403 to that.
+                    files = files.replace("/x36xhzz/", "/refused/").replace("/bipbop_16x9/", "/refused/");
+                }
+                let files: Value = serde_json::from_str(&files).unwrap_or_default();
+                json_response(json!({"id": num("mid"), "files": files, "subtitles": v["subtitles"]}))
             }
             "/v1/watching/movies" => {
                 let items: Vec<Value> = match &self.showcase {

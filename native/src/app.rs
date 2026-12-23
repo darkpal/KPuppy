@@ -190,6 +190,9 @@ pub struct App {
     pub report_requested: Option<AskedBy>,
     /// Crashes, errors and reports on their way to the owner.
     pub telling: Telling,
+    /// Errors of the player that wait for the app's own look at the stream's
+    /// servers, to be told with what it found; since when.
+    untold: Vec<(String, f64)>,
     pub exit: Option<String>,
     pub stats: FrameStats,
     pub browse: Browse,
@@ -278,6 +281,8 @@ const LEFT_FOR: f64 = 0.8;
 /// The last picture of a closed player stays under the page coming back for
 /// as long as that takes (scene.rs), then its stream unloads.
 const PICTURE_FOR: f64 = 0.5;
+/// An error waits so long for the look at the stream's servers.
+const LOOK_PATIENCE: f64 = 20.0;
 
 impl Default for App {
     fn default() -> Self {
@@ -335,6 +340,7 @@ impl App {
             size_changed: false,
             report_requested: None,
             telling: Telling::default(),
+            untold: Vec::new(),
             exit: None,
             stats: FrameStats::default(),
             browse: Browse::new(crate::probe::unix_now() as i64, Lang::Ru),
@@ -1902,10 +1908,15 @@ impl App {
             for line in lines {
                 self.journal.log(ms(now), "play", &line);
             }
-            if let Some(why) = trouble {
+            self.untold.extend(trouble.map(|why| (why, now)));
+            self.player_outcome(outcome, now);
+        }
+        // A look asked for just now is on its way from the next frame on.
+        let looking = self.api.as_ref().is_some_and(Api::looking);
+        if self.untold.first().is_some_and(|(_, at)| now > *at && !looking || now - at > LOOK_PATIENCE) {
+            for (why, _) in std::mem::take(&mut self.untold) {
                 self.trouble("Player", &why, now);
             }
-            self.player_outcome(outcome, now);
         }
         // In the background (Home, another app) a stream that started while
         // loading is paused at once, as one already playing was.
@@ -2512,6 +2523,47 @@ mod tests {
         app.sign_out(None, 2.0);
         assert!(words(&app).is_empty() && words(&started(&dir)).is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_error_is_told_with_what_the_look_found() {
+        struct Refusing;
+        impl Transport for Refusing {
+            fn send(&self, r: &crate::net::Request) -> Result<crate::net::Response, crate::net::NetError> {
+                if !r.url.contains("cdn") {
+                    return Err(crate::net::NetError::Timeout);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                Ok(crate::net::Response { status: 403, body: vec![], elapsed: Default::default() })
+            }
+        }
+        let mut app = App::default();
+        let (transport, base) = (Arc::new(Refusing), String::from("https://api.invalid"));
+        app.connect(Network { transport, base, dir: None, hardware: String::new(), photos: None }, 0.0);
+        let look = |app: &mut App| {
+            let api = app.api.as_mut().unwrap();
+            api.request(Call::Look("https://cdn/secret/9.m3u8".into()), Ticket::Look);
+        };
+        app.untold.push(("refused".into(), 1.0));
+        app.update(1.0);
+        look(&mut app);
+        app.update(1.1);
+        assert_eq!(app.untold.len(), 1, "the look is under way");
+        let begun = std::time::Instant::now();
+        while app.api.as_ref().unwrap().looking() && begun.elapsed().as_secs() < 5 {
+            app.network(1.2);
+        }
+        let found = |e: &crate::journal::Entry| e.text.ends_with("answer the app itself: playlist 403");
+        assert!(app.journal.entries().any(found));
+        app.update(1.3);
+        assert!(app.untold.is_empty());
+        // One that never ends does not keep it for good.
+        look(&mut app);
+        app.untold.push(("refused".into(), 2.0));
+        app.update(3.0);
+        assert_eq!(app.untold.len(), 1);
+        app.update(2.1 + LOOK_PATIENCE);
+        assert!(app.untold.is_empty());
     }
 
     #[test]

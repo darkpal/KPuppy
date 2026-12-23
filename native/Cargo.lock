@@ -374,9 +374,11 @@ dependencies = [
  "miniz_oxide",
  "mozjpeg-sys",
  "qrcode",
+ "rustls",
  "serde",
  "serde_json",
  "ureq",
+ "webpki-roots 0.26.11",
  "zune-core",
  "zune-png",
 ]

@@ -53,6 +53,8 @@ pub enum Ticket {
     MediaLinks {
         media_id: String,
     },
+    /// What a stream's server says to the app itself.
+    Look,
     Similar {
         id: u64,
     },
@@ -157,6 +159,12 @@ pub enum Call {
     User,
     Details(u64),
     MediaLinks(String),
+    /// The same asked for anew, whatever is cached: its addresses are no
+    /// good any more.
+    FreshLinks(String),
+    /// Whether a stream's server gives the app what it does not give the
+    /// media server: for the journal, the answer is not read.
+    Look(String),
     Similar(u64),
     WatchingSerials,
     ToggleWatchlist(u64),
@@ -253,6 +261,7 @@ impl Call {
             }
             Call::Tv => Some("tv".into()),
             Call::ClearHistory(_) | Call::CreateFolder(_) | Call::RemoveFolder(_) | Call::Live(_) => None,
+            Call::FreshLinks(_) | Call::Look(_) => None,
             Call::DeviceCode
             | Call::Poll(_)
             | Call::Notify(_)
@@ -415,6 +424,16 @@ impl Api {
     /// Asks for `call` on behalf of `ticket`: from the cache at the next
     /// poll, by joining a request already under way, or by a new one.
     pub fn request(&mut self, call: Call, ticket: Ticket) {
+        let call = match call {
+            Call::FreshLinks(media_id) => {
+                let call = Call::MediaLinks(media_id);
+                if let Some(key) = call.key() {
+                    self.invalidate_key(&key);
+                }
+                call
+            }
+            call => call,
+        };
         let key = call.key();
         if let Some(key) = &key {
             if let Some((at, data)) = self.cache.get(key) {
@@ -441,6 +460,10 @@ impl Api {
             self.look_at_live(id, url);
             return;
         }
+        if let Call::Look(url) = call {
+            self.look_at_stream(id, url);
+            return;
+        }
         let (lock, wake) = &*self.queue;
         if let Ok(mut q) = lock.lock() {
             let priority = call.priority();
@@ -464,6 +487,23 @@ impl Api {
             let _ = done.send(Finished { id, answer: Ok(Arc::new(Data::Live(found))), log });
         };
         let _ = std::thread::Builder::new().name("kpuppy-look".into()).spawn(look);
+    }
+
+    /// Asks a stream's server on a thread of its own: it may take long.
+    fn look_at_stream(&self, id: u64, url: String) {
+        let (transport, done) = (Arc::clone(&self.transport), self.done.clone());
+        let look = move || {
+            crate::images::lower_thread_priority();
+            let said = live::walk(transport.as_ref(), &url);
+            let log = vec![format!("the stream's servers answer the app itself: {said}")];
+            let _ = done.send(Finished { id, answer: Ok(Arc::new(Data::Done)), log });
+        };
+        let _ = std::thread::Builder::new().name("kpuppy-look".into()).spawn(look);
+    }
+
+    /// A look at a stream's servers is under way.
+    pub fn looking(&self) -> bool {
+        self.waiting.values().any(|(_, tickets)| tickets.contains(&Ticket::Look))
     }
 
     /// Nobody waits for a live channel any more.
@@ -836,7 +876,7 @@ fn run(call: &Call, transport: &dyn Transport, session: &Session, base: &str, lo
             Data::Items(details::parse_items(&r.body).map_err(bad)?)
         }
         // Never queued (Api::request).
-        Call::Live(_) => Data::Done,
+        Call::Live(_) | Call::Look(_) | Call::FreshLinks(_) => Data::Done,
         Call::Tv => {
             let r = ok(send(lists::tv_request(base), true, transport, session, base, log)?)?;
             Data::Channels(lists::parse_channels(&r.body).map_err(bad)?)
@@ -868,6 +908,40 @@ mod tests {
     }
 
     const PAGE: &str = r#"{"items":[{"id":1,"title":"A","posters":{"medium":"m"}}],"pagination":{"current":1,"total":3,"total_items":120,"perpage":48}}"#;
+
+    #[test]
+    fn fresh_links_pass_the_cache_by_and_take_its_place() {
+        let links =
+            |n: u32| answer(200, format!(r#"{{"files":[{{"quality":"720p","url":{{"hls":"https://c/{n}"}}}}]}}"#));
+        let t = Arc::new(Script::new(vec![links(1), links(2)]));
+        let mut api = Api::new(t, logged_in(), "https://h".into(), 1);
+        let ticket = || Ticket::MediaLinks { media_id: "7".into() };
+        let mut ask = |call: Call| {
+            api.request(call, ticket());
+            let got = wait(&mut api, 1);
+            let Ok(data) = &got[0].1 else { panic!("{got:?}") };
+            let Data::MediaLinks(l) = data.as_ref() else { panic!("{got:?}") };
+            l.files[0].hls.clone()
+        };
+        assert_eq!(ask(Call::MediaLinks("7".into())), "https://c/1");
+        assert_eq!(ask(Call::MediaLinks("7".into())), "https://c/1", "from the cache");
+        assert_eq!(ask(Call::FreshLinks("7".into())), "https://c/2");
+        assert_eq!(ask(Call::MediaLinks("7".into())), "https://c/2");
+    }
+
+    #[test]
+    fn a_stream_s_server_is_asked_without_a_word_of_its_address() {
+        let t = Arc::new(Script::new(vec![answer(403, "")]));
+        let mut api = Api::new(t, logged_in(), "https://h".into(), 1);
+        api.request(Call::Look("https://cdn/secret/9.m3u8".into()), Ticket::Look);
+        assert!(api.looking());
+        assert_eq!(wait(&mut api, 1), [(Ticket::Look, Ok(Arc::new(Data::Done)))]);
+        assert!(!api.looking());
+        assert_eq!(api.log, ["the stream's servers answer the app itself: playlist 403"]);
+        // The journal keeps all that a real server's answer has to say.
+        let line = "the stream's servers answer the app itself: playlist 200; nginx/1.24, IPv4 of 2 IPv4 and 1 IPv6; level 403";
+        assert_eq!(crate::journal::sanitize(line), line);
+    }
 
     #[test]
     fn caches_and_shares_requests() {
