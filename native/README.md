@@ -744,10 +744,10 @@ Facts the probe and the scenarios found on the OLED55GX3LA (webOS 5.4.1):
 
 ## webOS 3 and 4
 
-Trial support, and none of it has run on such a TV yet: the owner's has
-webOS 5.4.1, and volunteers will try it. It rests on what others measured and
-published (22 December 2026). Only the facts are used; their licences differ
-from this repository's, and no code of theirs is in it.
+Trial support since 0.7.0. When it came out none of it had run on such a TV:
+the owner's has webOS 5.4.1, and volunteers try it. It rests on what others
+measured and published (22 December 2026). Only the facts are used; their
+licences differ from this repository's, and no code of theirs is in it.
 
 | Where | What it tells |
 | --- | --- |
