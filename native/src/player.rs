@@ -52,8 +52,10 @@ const PLACE_PATIENCE: f64 = 3.0;
 const DEVICE_PATIENCE: f64 = 1.5;
 /// New addresses are asked for by itself no more often than this.
 const ANEW_AFTER: f64 = 120.0;
-/// The app's own look at a stream that did not play is waited for this long.
-const LOOK_FOR: f64 = 4.0;
+/// The app's own look at a stream that did not play is waited for this long:
+/// it takes half a second, but on a poor network connections hang. A server
+/// that has not answered by then is a silent one.
+const LOOK_FOR: f64 = 10.0;
 /// Seconds after which a stream that has not started is explained in the
 /// journal.
 const SLOW_START: f64 = 8.0;
@@ -1056,8 +1058,8 @@ impl Player {
         // Refused, or there but broken off: the network had a bad moment.
         let worth_it = match way {
             Some(Way::Refused(_)) => true,
-            Some(Way::Cut) => false,
-            Some(Way::Open) | None => had_begun,
+            Some(Way::Open) => had_begun,
+            Some(Way::Cut) | None => false,
         };
         if worth_it && !self.lately(now) && self.ask_anew(now) {
             return;
@@ -1066,13 +1068,13 @@ impl Player {
             Some(Way::Refused(status)) => {
                 self.fail(Problem::Refused(status), &format!("{}; {why}", refusal(status)));
             }
-            Some(Way::Cut) => {
+            Some(Way::Cut) | None => {
                 self.fail(Problem::Silent, &format!("the stream's server does not answer; {why}"));
                 if had_begun {
                     self.trouble = None;
                 }
             }
-            Some(Way::Open) | None => {
+            Some(Way::Open) => {
                 self.fail(Problem::Unplayable, &why);
                 if had_begun {
                     self.trouble = None;
@@ -3306,7 +3308,7 @@ mod tests {
         p.update(&mut store, &open, 0.9 + LOOK_FOR);
         assert_eq!(p.phase, Phase::Loading);
         p.update(&mut store, &open, 1.1 + LOOK_FOR);
-        assert_eq!(p.phase, Phase::Failed(Problem::Unplayable));
+        assert_eq!(p.phase, Phase::Failed(Problem::Silent));
 
         let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
         finish_preparing(&mut p, &mut store, links_at("c"), None);

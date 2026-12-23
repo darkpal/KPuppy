@@ -242,7 +242,7 @@ took a fifth of a second):
   keeps a place of its own.
 - When a stream does not play or breaks off, the app goes its way itself
   before it tells anything: the playlist, its best level, the head of a piece
-  (`live::walk`, waited for 4 s). It does the same when a stream has not come
+  (`live::walk`, waited for 10 s). It does the same when a stream has not come
   in 5 s: the media server may wait for ever for a server that is not there.
   The media server's own words are no guide: to an HTTP 403 webOS 11.2 says
   40403, to a 404 webOS 5.4 says 202 «Media Not Found», and both say 100

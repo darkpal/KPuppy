@@ -146,8 +146,8 @@ pub fn walk(transport: &dyn Transport, url: &str) -> (Way, String) {
         };
         at = beside(&at, next);
     }
-    // Its head is enough.
-    let (way, piece) = match transport.open(&at) {
+    // Its head is enough; once more, as a single connection may hang.
+    let (way, piece) = match transport.open(&at).or_else(|_| transport.open(&at)) {
         Ok((status @ 200..300, ..)) => (Way::Open, status.to_string()),
         Ok((status, ..)) => (Way::Refused(Some(status)), status.to_string()),
         Err(e) => (Way::Cut, Refusal::Net(e).to_string()),
@@ -672,6 +672,8 @@ mod tests {
             (vec![], "9.m3u8", Way::Cut, "playlist: no connection"),
             (vec![says(200, list), says(200, "")], "9.m3u8", Way::Open, "playlist 200; a piece: 200"),
             (vec![says(206, "")], "9.mp4", Way::Open, "a piece: 206"),
+            (vec![Err(NetError::Timeout), says(200, "")], "9.mp4", Way::Open, "a piece: 200"),
+            (vec![Err(NetError::Timeout); 2], "9.mp4", Way::Cut, "a piece: no answer"),
         ] {
             assert_eq!(walk(&Script::new(answers), &format!("https://cdn/{file}")), (way, said.into()));
         }
