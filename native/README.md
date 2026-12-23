@@ -256,11 +256,14 @@ took a fifth of a second):
   with a Russian system language got 403 on 23 December 2026. The device is
   set to the next server, whose name stands under the ring, its addresses are
   asked for, and the stream is opened; the app looks at once whether anybody
-  is there, and waits 4 s for each answer instead of 10. The first that plays
-  is kept, and a line on the screen says so. If the film was only missing
-  (404) or no server gives it, the device gets back the one it had, also when
-  the player is closed in the middle. A film that broke off never moves the
-  device. «Apply recommended settings» leaves the server alone.
+  is there, and waits 4 s for each answer instead of 10. The change may take a
+  moment to come through: while the new addresses name the old place (`loc=nl`
+  in KinoPub's), they are asked for again, three times 1.5 s apart. The first
+  server that plays is kept, and a line on the screen says so. If the film was
+  only missing (404), if no server gives it, or if the search ends in any
+  other way, the device gets back the one it had, also when the player is
+  closed in the middle. A film that broke off never moves the device. «Apply
+  recommended settings» leaves the server alone.
 - If nothing helps, the page tells what was found: the server refused, with
   its status; it does not answer; or the TV cannot play the stream. After all
   the servers it names a likely cause: a VPN or a way around blocking that

@@ -775,6 +775,14 @@ pub fn with_audio_index(url: &str, index: usize) -> String {
     format!("{}{}{}", &url[..digits_from], index + 1, &url[digits_from + digits..])
 }
 
+/// Where the server of an address is: "nl" of `…?loc=nl`, as KinoPub writes
+/// it. Empty if the address does not tell.
+pub fn place(url: &str) -> &str {
+    let query = url.split_once('?').map_or("", |(_, q)| q);
+    let place = query.split('&').find_map(|p| p.strip_prefix("loc=")).unwrap_or("");
+    if place.len() <= 3 && place.chars().all(|c| c.is_ascii_alphanumeric()) { place } else { "" }
+}
+
 /// Classic HLS with the voice in its address.
 pub fn audio_by_address(url: &str) -> bool {
     with_audio_index(url, 1) != url || with_audio_index(url, 0) != url
@@ -1034,6 +1042,20 @@ pub mod tests {
         "directors":[{"id":1,"name":"Режиссёр"}],"actors":[{"id":2,"title":"Актёр"}],
         "videos":[{"id":"501","number":1,"title":"","duration":5400,"watching":{"status":1,"time":5400}},
                   {"id":502,"number":2,"title":"Режиссёрская","duration":6000,"time":1200,"status":0}]}}"#;
+
+    #[test]
+    fn an_address_tells_where_its_server_is() {
+        for (url, said) in [
+            ("https://host/hls4/client/token/path/to/file.mp4?loc=de", "de"),
+            ("https://host/a/master-v1a1.m3u8?x=loc&loc=nl&y=1", "nl"),
+            ("https://host/loc=nl/a.m3u8", ""),
+            ("https://host/a.m3u8?loc=a-secret-token", ""),
+            ("https://host/a.m3u8?loc=%2F", ""),
+            ("https://host/a.m3u8", ""),
+        ] {
+            assert_eq!(place(url), said, "{url}");
+        }
+    }
 
     #[test]
     fn a_version_s_name_is_shortened_while_it_tells_it_from_the_others() {

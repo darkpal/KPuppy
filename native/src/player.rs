@@ -60,6 +60,9 @@ const ASKING: (Duration, Duration) = (Duration::from_secs(10), Duration::from_se
 /// The list of the servers, or the change to another one, is waited for this
 /// long.
 const SERVER_PATIENCE: f64 = 12.0;
+/// The change may take a moment to come through: while the addresses are of
+/// the old place, they are asked for so often more, at this distance.
+const STILL_THERE: (u8, f64) = (3, 1.5);
 /// The app's own look at a stream that did not play is waited for this long:
 /// it takes half a second, but on a poor network connections hang. A server
 /// that has not answered by then is a silent one.
@@ -623,6 +626,9 @@ struct Servers {
     now: details::Choice,
     /// Not tried yet, the next one last.
     left: Vec<details::Choice>,
+    /// How often its addresses were still of the place before, and whether
+    /// they are to be asked for again.
+    still_there: (u8, bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1020,10 +1026,16 @@ impl Player {
             return;
         };
         let url = details::with_audio_index(&url, self.playback.audio);
-        if self.trying_a_server() {
-            // Whether the change had an effect at all.
+        if let Some(s) = self.servers.as_mut().filter(|s| s.step == Step::Try) {
+            // Has the change had an effect?
+            let place = details::place(&url);
             let same = crate::net::host(&url) == crate::net::host(&self.playback.url);
-            self.log.push(format!("its addresses are of {} host", if same { "the same" } else { "another" }));
+            let host = if same { "the same" } else { "another" };
+            self.log.push(format!("its addresses: {host} host, place {}", if place.is_empty() { "—" } else { place }));
+            if !place.is_empty() && place == details::place(&self.playback.url) && s.still_there.0 < STILL_THERE.0 {
+                s.still_there = (s.still_there.0 + 1, true);
+                return;
+            }
         }
         self.playback.url = url;
         self.playback.files = files;
@@ -1115,6 +1127,7 @@ impl Player {
                     first: details::Choice::default(),
                     now: details::Choice::default(),
                     left: Vec::new(),
+                    still_there: (0, false),
                 });
                 if self.device.is_some() {
                     return self.next_server(now);
@@ -1149,6 +1162,7 @@ impl Player {
         s.now = next;
         s.step = Step::Set(None);
         s.since = now;
+        s.still_there = (0, false);
         self.wait_for_the_decoder(now);
         // Not for the decoder: for the server.
         self.lost = false;
@@ -1193,14 +1207,14 @@ impl Player {
                 s.step = Step::Try;
                 self.ask_anew(now);
             }
-            // The list does not come, or the server cannot be set.
-            Step::Set(Some(false)) => {
-                self.put_the_server_back();
-                self.fail(problem, &why);
-            }
-            Step::List | Step::Set(None) if late => {
-                self.put_the_server_back();
-                self.fail(problem, &why);
+            // The server cannot be set, or the list does not come.
+            Step::Set(Some(false)) => self.fail(problem, &why),
+            Step::List | Step::Set(None) if late => self.fail(problem, &why),
+            Step::Try if s.still_there.1 => {
+                if self.anew_at.is_none_or(|at| now - at > STILL_THERE.1) {
+                    s.still_there.1 = false;
+                    self.ask_anew(now);
+                }
             }
             Step::Try if self.started => {
                 self.trouble = Some(format!("{why}; another server gives it: {}", s.now.label));
@@ -1356,10 +1370,11 @@ impl Player {
             _ => None,
         };
         self.log.push(format!(
-            "stream: {}{} · server {} · {} qualities, {} · voice {} of {} ({}) · subtitles {} of {} · start {} s",
+            "stream: {}{} · server {}, place {} · {} qualities, {} · voice {} of {} ({}) · subtitles {} of {} · start {} s",
             stream_kind(&url),
             if url.starts_with("https:") { " over https" } else { "" },
             self.device.as_ref().map_or("unknown", details::Device::server),
+            if details::place(&url).is_empty() { "—" } else { details::place(&url) },
             qualities.len(),
             quality.as_deref().unwrap_or("—"),
             audio + 1,
@@ -1399,6 +1414,7 @@ impl Player {
     }
 
     fn fail(&mut self, problem: Problem, why: &str) {
+        self.put_the_server_back();
         self.log.push(format!("cannot play: {why}"));
         if matches!(problem, Problem::NoStream | Problem::Unplayable | Problem::Refused(_) | Problem::Silent) {
             self.trouble = Some(why.to_owned());
@@ -3681,6 +3697,52 @@ mod tests {
         assert!(p.log.iter().all(|l| !l.contains("://")), "{:?}", p.log);
     }
 
+    /// The change of the server may take a moment to come through.
+    #[test]
+    fn addresses_of_the_old_place_are_asked_for_again() {
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        let at = |place: &str| {
+            let mut links = links_at("cdn");
+            links.files.iter_mut().for_each(|f| f.hls += &format!("?loc={place}"));
+            links
+        };
+        let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
+        finish_preparing(&mut p, &mut store, at("nl"), None);
+        assert!(p.log.iter().any(|l| l.contains("server unknown, place nl")), "{:?}", p.log);
+        p.device = Some(servers());
+        p.attach("w", &open, 0.0);
+        for at_time in [0.5, 1.0] {
+            told.says(Event::Refused(Some(403)));
+            p.update(&mut store, &open, at_time);
+            new_links(&mut p, &mut store, Ok(at("nl")));
+            p.update(&mut store, &open, at_time + 0.2);
+        }
+        assert_eq!(set_to(&mut p, &mut store, &open, 1.4), 9);
+        let opened = told.asked().len();
+        p.wanted.clear();
+        new_links(&mut p, &mut store, Ok(at("nl")));
+        p.update(&mut store, &open, 1.6);
+        assert!(p.wanted.is_empty() && told.asked().len() == opened, "not at once: {:?}", p.wanted);
+        p.update(&mut store, &open, 3.0);
+        assert!(matches!(p.wanted[..], [(Call::FreshLinks(_), _)]), "{:?}", p.wanted);
+        new_links(&mut p, &mut store, Ok(at("ru")));
+        p.update(&mut store, &open, 3.1);
+        assert!(told.asked().last().unwrap().ends_with("loc=ru"));
+        // Where it never does, what comes is tried after a while.
+        told.says(Event::Refused(Some(403)));
+        p.update(&mut store, &open, 3.2);
+        assert_eq!(set_to(&mut p, &mut store, &open, 3.4), 7);
+        let opened = told.asked().len();
+        for n in 0..4 {
+            assert_eq!(told.asked().len(), opened, "{n}");
+            new_links(&mut p, &mut store, Ok(at("ru")));
+            p.update(&mut store, &open, 3.5 + 2.0 * n as f64);
+            p.update(&mut store, &open, 5.3 + 2.0 * n as f64);
+        }
+        assert_eq!(told.asked().len(), opened + 1);
+    }
+
     #[test]
     fn a_film_that_one_server_lacks_does_not_move_the_device() {
         let (mut store, told) = (Store::open(None), Told::default());
@@ -3713,6 +3775,12 @@ mod tests {
         p.answer(&Ticket::Device, &Ok(Arc::new(Data::Device(servers()))), &mut store);
         p.update(&mut store, &open, 1.4);
         assert_eq!(set_to(&mut p, &mut store, &open, 1.5), 9);
+        // The new addresses do not come: the device is set back here too.
+        let mut p = refused_by_one(&told, &mut store, 403, true);
+        assert_eq!(set_to(&mut p, &mut store, &open, 1.2), 9);
+        new_links(&mut p, &mut store, Err(crate::api::Failure::Http(500)));
+        assert_eq!(p.phase, Phase::Failed(Problem::NoConnection));
+        assert_eq!(set_to(&mut p, &mut store, &open, 1.4), NL);
         // It does not come, the server cannot be set, there is only one.
         let mut p = refused_by_one(&told, &mut store, 403, false);
         p.update(&mut store, &open, 1.1 + SERVER_PATIENCE);
