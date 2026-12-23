@@ -105,9 +105,10 @@ class PlayerRun(Scenario):
 
     # ---- Finding a title ----
 
-    def open_title(self, section):
+    def open_title(self, section, nth=0):
         """Opens a card of `section` (movies, series): in the owner's account
-        one rated above 0 and below 5 on IMDb, else the first one. Returns
+        one rated above 0 and below 5 on IMDb, else the first one, or the
+        `nth` of them. Returns
         the card element, or None."""
         self.c.screen(section)
         deadline = time.monotonic() + 15.0
@@ -118,11 +119,11 @@ class PlayerRun(Scenario):
         if not grid.get("items"):
             self.check(section + ": the grid loaded", False, json.dumps(grid)[:200])
             return None
-        target = 0
+        target = nth
         for _ in range(12):
             low = grid.get("imdb_below_5") or []
-            if low:
-                target = low[0]
+            if len(low) > nth:
+                target = low[nth]
                 break
             if not self.real:
                 break
@@ -373,6 +374,31 @@ class PlayerRun(Scenario):
         self.leave(label, "card")
         self.press("Back", pause=0.5)
 
+    def silent(self):
+        """The server that has the stream does not answer: there is none, or
+        it takes the connection and says nothing. Media servers wait long for
+        such a one, or for ever; the page is to tell in half a minute."""
+        label = "silent"
+        if self.real:
+            return
+        for nth, (status, what) in enumerate(((1, "no server"), (0, "a silent server"))):
+            name = "{}, {}".format(label, what)
+            self.c.call("FAKE refuse:1000:{}".format(status))
+            if not self.open_title("docs", nth + 1):
+                return
+            time.sleep(1.0)
+            t0 = time.monotonic()
+            self.press("OK", pause=0.05)
+            p = self.wait_player(lambda p: str(p.get("phase")).startswith("failed"), 45.0, "failed")
+            took = time.monotonic() - t0
+            self.check(name + ": it is told", p.get("phase") == "failed-silent" and took < 35, "{} after {:.1f} s".format(p.get("phase"), took))
+            time.sleep(0.8)
+            self.snapshot("silent-{}".format(status), self.info)
+            self.c.call("FAKE refuse:0")
+            self.start_playing(name + ", «Retry»")
+            self.leave(name, "card")
+            self.press("Back", pause=0.5)
+
     # ---- The film ----
 
     def film(self):
@@ -593,6 +619,8 @@ def run(args):
                 s.series(args.screensaver_minutes)
             if "refused" in args.parts:
                 s.refused()
+            if "silent" in args.parts:
+                s.silent()
         except Stop as e:
             s.check("guard", False, str(e))
         except ControlError as e:
@@ -604,7 +632,8 @@ def run(args):
         if args.kinopub == "fake":
             state = control.call("FAKE state").get("fake") or {}
             summary["fake"] = state
-            s.check("progress reached KinoPub", state.get("marks", 0) > 0, "{} marks".format(state.get("marks")))
+            if args.parts != {"silent"}:
+                s.check("progress reached KinoPub", state.get("marks", 0) > 0, "{} marks".format(state.get("marks")))
         summary["checks"] = s.checks
         summary["memory"] = s.memory
     finally:

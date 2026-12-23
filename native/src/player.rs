@@ -57,6 +57,9 @@ const LOOK_FOR: f64 = 4.0;
 /// Seconds after which a stream that has not started is explained in the
 /// journal.
 const SLOW_START: f64 = 8.0;
+/// After this long the app looks whether its server is there at all: films
+/// start within 1–2.5 s, the slowest seen on a TV took 7.7 s.
+const LOOK_AFTER: f64 = 5.0;
 /// A live channel the media server gave up is loaded again after this long;
 const CHANNEL_AGAIN: f64 = 1.0;
 /// so is one that has been there this long and shows nothing;
@@ -179,6 +182,7 @@ impl Stream for SimStream {
             // of the playlist.
             let error = |text: &str| Event::Error(text.to_owned());
             self.events = match status {
+                0 => vec![],
                 403 => vec![Event::Refused(Some(403)), error("Playing error"), error("AV Type Not Founded")],
                 404 => vec![Event::Refused(None), error("Playing error"), error("AV Type Not Founded")],
                 _ => vec![error("Playing error")],
@@ -339,6 +343,8 @@ pub enum Problem {
     /// The server that has the stream does not give it: its HTTP status, if
     /// known.
     Refused(Option<u16>),
+    /// The server that has the stream does not answer.
+    Silent,
     /// The live channel does not answer, or its stream does not come.
     Channel,
 }
@@ -484,6 +490,8 @@ pub struct Player {
     way: Option<Way>,
     /// The stream did not play, or broke off, and the look is to tell why.
     doubt: Option<Doubt>,
+    /// The app looks for a stream that does not come.
+    slow: bool,
     links: Option<details::MediaLinks>,
     progress: Option<Watching>,
     streaming_type: Option<String>,
@@ -621,6 +629,7 @@ impl Player {
             anew_at: None,
             way: None,
             doubt: None,
+            slow: false,
             links: None,
             progress: None,
             streaming_type: None,
@@ -1024,6 +1033,23 @@ impl Player {
         }
     }
 
+    /// The media server may wait long for a server that is not there, or for
+    /// ever: the app looks whether it is.
+    fn mind_a_slow_start(&mut self, store: &mut Store, now: f64) {
+        if self.stream.is_none() || self.started || self.away || self.channel.is_some() {
+            self.slow = false;
+        } else if !self.slow && now - self.position_at > LOOK_AFTER {
+            self.slow = true;
+            self.log.push("the stream takes long to come".into());
+            self.look(self.playback.url.clone());
+        } else if self.slow && matches!(self.way, Some(Way::Refused(_) | Way::Cut)) {
+            self.stop_at_place(store, now);
+            self.wait_for_the_decoder(now);
+            self.lost = false;
+            self.settle(Doubt { why: "it did not come".into(), since: now, had_begun: false }, now);
+        }
+    }
+
     /// What the look found decides: new addresses, or what the page says.
     fn settle(&mut self, Doubt { why, had_begun, .. }: Doubt, now: f64) {
         let way = self.way;
@@ -1040,7 +1066,12 @@ impl Player {
             Some(Way::Refused(status)) => {
                 self.fail(Problem::Refused(status), &format!("{}; {why}", refusal(status)));
             }
-            Some(Way::Cut) => self.fail(Problem::NoConnection, &format!("no server answers; {why}")),
+            Some(Way::Cut) => {
+                self.fail(Problem::Silent, &format!("the stream's server does not answer; {why}"));
+                if had_begun {
+                    self.trouble = None;
+                }
+            }
             Some(Way::Open) | None => {
                 self.fail(Problem::Unplayable, &why);
                 if had_begun {
@@ -1152,7 +1183,7 @@ impl Player {
 
     fn fail(&mut self, problem: Problem, why: &str) {
         self.log.push(format!("cannot play: {why}"));
-        if matches!(problem, Problem::NoStream | Problem::Unplayable | Problem::Refused(_)) {
+        if matches!(problem, Problem::NoStream | Problem::Unplayable | Problem::Refused(_) | Problem::Silent) {
             self.trouble = Some(why.to_owned());
         }
         self.phase = Phase::Failed(problem);
@@ -1297,6 +1328,7 @@ impl Player {
         if let Some(doubt) = self.doubt.take_if(|d| looked || now - d.since > LOOK_FOR) {
             self.settle(doubt, now);
         }
+        self.mind_a_slow_start(store, now);
         let free = self.stream.is_none() && self.releasing.is_empty();
         if self.lost && !self.away && free && now >= self.again_at {
             self.lost = false;
@@ -3253,8 +3285,9 @@ mod tests {
         let told = Told::default();
         let open = told.opener();
         let error = || told.says(Event::Error("Playing error".into()));
-        // Everything is there: the TV cannot play it. Nothing is there: the net.
-        for (way, problem) in [(Way::Open, Problem::Unplayable), (Way::Cut, Problem::NoConnection)] {
+        // Everything is there: the TV cannot play it. Nobody answers: another
+        // server may.
+        for (way, problem) in [(Way::Open, Problem::Unplayable), (Way::Cut, Problem::Silent)] {
             let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
             finish_preparing(&mut p, &mut store, links_at("c"), None);
             p.attach("w", &open, 0.0);
@@ -3262,7 +3295,7 @@ mod tests {
             p.update(&mut store, &open, 1.0);
             looked(&mut p, &mut store, way, 1.3);
             assert_eq!(p.phase, Phase::Failed(problem));
-            assert_eq!(p.trouble.is_some(), problem == Problem::Unplayable);
+            assert!(p.trouble.is_some());
         }
         // The look does not come back.
         let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
@@ -3298,6 +3331,42 @@ mod tests {
         looked(&mut p, &mut store, Way::Open, 9.2);
         assert_eq!(p.phase, Phase::Failed(Problem::Unplayable));
         assert!(p.trouble.is_none());
+    }
+
+    #[test]
+    fn a_stream_that_does_not_come_is_looked_for() {
+        let mut store = Store::open(None);
+        let told = Told::default();
+        let open = told.opener();
+        let started = |store: &mut Store| {
+            let mut p = ready(details::tests::SERIES, fresh_request(), store);
+            finish_preparing(&mut p, store, links_at("c"), None);
+            p.attach("w", &open, 0.0);
+            p.wanted.clear();
+            p.update(store, &open, LOOK_AFTER - 0.1);
+            assert!(p.wanted.is_empty(), "not yet");
+            p.update(store, &open, LOOK_AFTER + 0.1);
+            assert_eq!(p.phase, Phase::Loading);
+            p
+        };
+        // Nobody answers: the page says so, and the owner hears of it.
+        let mut p = started(&mut store);
+        looked(&mut p, &mut store, Way::Cut, 9.0);
+        assert_eq!(p.phase, Phase::Failed(Problem::Silent));
+        assert!(p.stream.is_none() && p.trouble.is_some());
+        assert_eq!(p.error_actions(Problem::Silent), [ErrorAction::Retry, ErrorAction::Back]);
+        // Refused, new addresses are asked for.
+        let mut p = started(&mut store);
+        looked(&mut p, &mut store, Way::Refused(Some(403)), 9.0);
+        assert!(p.anew && p.phase == Phase::Loading);
+        // It is there, only slow: it is waited for, and plays.
+        let mut p = started(&mut store);
+        looked(&mut p, &mut store, Way::Open, 9.0);
+        p.update(&mut store, &open, 30.0);
+        assert!(p.phase == Phase::Loading && p.stream.is_some() && p.wanted.is_empty());
+        told.says(Event::Playing);
+        p.update(&mut store, &open, 31.0);
+        assert_eq!(p.phase, Phase::Playing);
     }
 
     #[test]

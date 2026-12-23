@@ -242,17 +242,19 @@ took a fifth of a second):
   keeps a place of its own.
 - When a stream does not play or breaks off, the app goes its way itself
   before it tells anything: the playlist, its best level, the head of a piece
-  (`live::walk`, waited for 4 s). The media server's own words are no guide:
-  to an HTTP 403 webOS 11.2 says 40403, to a 404 webOS 5.4 says 202 «Media
-  Not Found», and both say 100 «Playing error» to much else.
+  (`live::walk`, waited for 4 s). It does the same when a stream has not come
+  in 5 s: the media server may wait for ever for a server that is not there.
+  The media server's own words are no guide: to an HTTP 403 webOS 11.2 says
+  40403, to a 404 webOS 5.4 says 202 «Media Not Found», and both say 100
+  «Playing error» to much else.
 - If the servers refuse, or the film had begun and everything is there, new
   addresses are asked for and it goes on at its place with the same quality
   and voice: once in two minutes by itself, and at every «Retry».
 - If that does not help, the page tells what was found: the server refused,
-  with its status; no connection; or the TV cannot play the stream. With 403
-  it names a likely cause: a VPN or a way around blocking that covers the
-  catalogue but not the servers with the video; without one, another server
-  in the settings may help.
+  with its status; it does not answer; or the TV cannot play the stream. With
+  403 it names a likely cause: a VPN or a way around blocking that covers the
+  catalogue but not the servers with the video. To the first two it advises
+  another server in the settings (the owner's idea).
 - The journal has it in one line, and an error is told to Sentry once the
   look is back, 20 s later at most: «the stream's servers answer the app
   itself: playlist 200; nginx, IPv4 of 2 IPv4 and 1 IPv6; level 200; a piece:
@@ -643,7 +645,8 @@ from for an episode chosen from the list. `--parts start` only starts a
 film and says how long the picture took. `--parts refused` (made-up KinoPub)
 plays what refusals of the stream's server lead to: `FAKE refuse:<n>:<status>`
 makes the next n answers name files on a server of the test build that
-answers with that status. `--kinopub fake` restarts the app
+answers with that status. `--parts silent` does the same with a server that is
+not there (status 1) and one that takes the connection and says nothing (0). `--kinopub fake` restarts the app
 once with the made-up KinoPub and normally at the end; `--kinopub real`
 uses the owner's account and opens and plays only titles rated below 5 on
 IMDb. Before it starts it checks that no other app is in front and that

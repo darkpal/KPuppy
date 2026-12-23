@@ -99,7 +99,7 @@ pub enum FakeCommand {
     /// Answers wait this many milliseconds (loading states on screen).
     Slow(u64),
     /// So many times a video's addresses are refused by their server, with
-    /// this status.
+    /// this status; 0: it says nothing, 1: there is none.
     Refuse(u32, u32),
 }
 
@@ -169,7 +169,7 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
                 match (what, numbers.as_slice()) {
                     ("slow", [Some(ms @ 0..=60_000)]) => Command::Fake(FakeCommand::Slow(u64::from(*ms))),
                     ("refuse", [Some(n @ 0..=1000)]) => Command::Fake(FakeCommand::Refuse(*n, 403)),
-                    ("refuse", [Some(n @ 0..=1000), Some(status @ 200..=599)]) => {
+                    ("refuse", [Some(n @ 0..=1000), Some(status @ (0 | 1 | 200..=599))]) => {
                         Command::Fake(FakeCommand::Refuse(*n, *status))
                     }
                     _ => return Err(format!("FAKE {other}: next, off, state, slow:<ms> or refuse:<n>:<status>")),

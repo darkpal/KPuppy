@@ -951,6 +951,7 @@ fn draw_error(p: &mut Painter, pl: &Player, problem: Problem, view: (f32, f32)) 
         Problem::Unplayable => tr(lang, "problemUnplayable"),
         Problem::NoStream => tr(lang, "problemNoStream"),
         Problem::Channel => tr(lang, "problemChannel"),
+        Problem::Silent => tr(lang, "problemSilent"),
         Problem::Refused(Some(status)) => {
             refused = tr_with(lang, "problemRefused", &[("n", &status.to_string())]);
             &refused
@@ -960,6 +961,7 @@ fn draw_error(p: &mut Painter, pl: &Player, problem: Problem, view: (f32, f32)) 
     let hint = match problem {
         Problem::Refused(Some(403)) => Some("problemRefusedWhy"),
         Problem::Refused(_) => Some("problemRefusedLater"),
+        Problem::Silent => Some("problemSilentWhy"),
         _ if pl.encrypted_on_an_old_tv(problem) => Some("problemSsl"),
         _ => None,
     };

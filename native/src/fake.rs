@@ -668,7 +668,9 @@ impl Fake {
                 use std::sync::atomic::Ordering::Relaxed;
                 let mut files = v["files"].to_string();
                 if self.refuse.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok() {
-                    let there = format!("{}/refused-{}", refusing(), self.refuse_with.load(Relaxed));
+                    let status = self.refuse_with.load(Relaxed);
+                    let at = if status == NOBODY { "http://127.0.0.1:1" } else { refusing() };
+                    let there = format!("{at}/refused-{status}");
                     let bipbop = BIPBOP.rsplit_once('/').map_or(BIPBOP, |(folder, _)| folder);
                     files = files.replace(MUX, &there).replace(bipbop, &there);
                 }
@@ -1014,9 +1016,13 @@ impl Fake {
     }
 }
 
+/// In place of a status: the server takes the connection and says nothing;
+/// there is no server.
+pub const SILENT: u32 = 0;
+pub const NOBODY: u32 = 1;
+
 /// The address of a server on this device that has nothing: to anything
-/// under `/refused-<status>/` it answers that status, to any other status
-/// than an error with a page.
+/// under `/refused-<status>/` it answers with that status and a page.
 fn refusing() -> &'static str {
     static AT: OnceLock<String> = OnceLock::new();
     AT.get_or_init(|| {
@@ -1024,12 +1030,17 @@ fn refusing() -> &'static str {
         let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else { return String::new() };
         let port = listener.local_addr().map_or(0, |a| a.port());
         let serve = move || {
+            let mut kept = Vec::new();
             for mut c in listener.incoming().flatten() {
                 let mut head = BufReader::new(&c).lines().map_while(Result::ok).take_while(|l| !l.is_empty());
                 let asked = head.next().unwrap_or_default();
                 head.for_each(drop);
                 let status = asked.split_once("/refused-").and_then(|(_, rest)| rest.split('/').next());
                 let status = status.unwrap_or("404");
+                if status == SILENT.to_string() {
+                    kept.push(c);
+                    continue;
+                }
                 let page = "<html>Not here</html>";
                 let _ = write!(
                     c,

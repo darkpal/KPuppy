@@ -100,6 +100,9 @@ const MAX_BODY: u64 = 16 << 20;
 /// whole answer's 20 s, while the others took a fifth of a second.
 const CONNECT: Duration = Duration::from_secs(5);
 
+/// A page that is asked for only to see whether it is there.
+const ASKING: Duration = Duration::from_secs(10);
+
 /// The handshake with a limit of its own: ureq has one for the TCP
 /// connection and one for the whole answer.
 struct Handshake {
@@ -178,10 +181,13 @@ impl Http {
 }
 
 impl Http {
-    fn fetch(&self, request: &Request) -> Result<(Response, String), NetError> {
+    fn fetch(&self, request: &Request, limit: Option<Duration>) -> Result<(Response, String), NetError> {
         let started = Instant::now();
         let attempt = || {
             let mut call = self.agent.request(request.method, &request.url).set("User-Agent", &self.user_agent);
+            if let Some(limit) = limit {
+                call = call.timeout(limit);
+            }
             if let Some(token) = &request.bearer {
                 call = call.set("Authorization", &format!("Bearer {token}"));
             }
@@ -241,11 +247,11 @@ impl Http {
 
 impl Transport for Http {
     fn send(&self, request: &Request) -> Result<Response, NetError> {
-        self.fetch(request).map(|(response, _)| response)
+        self.fetch(request, None).map(|(response, _)| response)
     }
 
     fn ask(&self, url: &str) -> Result<(Response, String), NetError> {
-        let (response, who) = self.fetch(&Request::get(url.to_owned()))?;
+        let (response, who) = self.fetch(&Request::get(url.to_owned()), Some(ASKING))?;
         Ok((response, format!("{who}{}", ways_to(url))))
     }
 
