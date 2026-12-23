@@ -498,6 +498,31 @@ mod tests {
         assert_eq!(host("https://a.b:8/c?d"), "a.b:8");
     }
 
+    /// The handshake with its own limit and the certificates inside, with
+    /// servers of different authorities.
+    #[test]
+    #[ignore = "needs the internet"]
+    fn real_servers_are_reached() {
+        let http = Http::new("KPuppy-checks (https://github.com/darkpal/KPuppy)".into());
+        for url in ["https://github.com/robots.txt", "https://www.wikipedia.org/robots.txt"] {
+            let mut answer = http.ask(url);
+            for _ in 0..2 {
+                if answer.is_err() {
+                    std::thread::sleep(Duration::from_secs(5));
+                    answer = http.ask(url);
+                }
+            }
+            let (r, who) = answer.unwrap();
+            assert!(r.ok() && !r.body.is_empty(), "{url}: {}", r.status);
+            println!("{url}: {} after {:?}, {who}", r.status, r.elapsed);
+            // The connection is kept for the next one.
+            let again = http.send(&Request::get(url.into())).unwrap();
+            println!("again after {:?}", again.elapsed);
+            let (status, ..) = http.open(url).unwrap();
+            assert_eq!(status, 200);
+        }
+    }
+
     #[test]
     fn form_encoding() {
         assert_eq!(encode("abc-_.~"), "abc-_.~");

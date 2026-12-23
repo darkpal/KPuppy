@@ -43,6 +43,9 @@ jobs:
       - name: Test the app with the control channel (test builds)
         run: cargo test --locked --features test-channel
 
+      - name: Reach real servers as the app does
+        run: cargo test --locked --features test-channel -- --ignored --nocapture real_servers_are_reached
+
       - name: Check the scenario scripts
         run: python3 -m py_compile scenarios/*.py
 
