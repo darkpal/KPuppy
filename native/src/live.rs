@@ -101,10 +101,22 @@ pub fn look(transport: &dyn Transport, relay: &Relay, url: &str, on: &dyn Fn() -
     (found, said.join(", "))
 }
 
-/// What the servers of a film's stream say to the app itself, step by step,
-/// once they refused the media server: is it the media server they do not
-/// like, or this place on the net? The first refusal, and the journal's line.
-pub fn walk(transport: &dyn Transport, url: &str) -> (Option<u16>, String) {
+/// How a film's stream met the app itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Way {
+    /// All of it is there.
+    Open,
+    /// A server does not give it: its HTTP status, or none if it gives
+    /// something else in its place, such as a page.
+    Refused(Option<u16>),
+    /// No server answers.
+    Cut,
+}
+
+/// Goes a stream's way: its playlist, its best level, the head of a piece.
+/// For when the media server did not play it: is it the TV, the servers, or
+/// the net? What was found, and the journal's line, without an address.
+pub fn walk(transport: &dyn Transport, url: &str) -> (Way, String) {
     let mut said: Vec<String> = Vec::new();
     let mut at = url.to_owned();
     for what in ["playlist", "level"] {
@@ -115,7 +127,7 @@ pub fn walk(transport: &dyn Transport, url: &str) -> (Option<u16>, String) {
             Ok(answered) => answered,
             Err(e) => {
                 said.push(format!("{what}: {}", Refusal::Net(e)));
-                return (None, said.join("; "));
+                return (Way::Cut, said.join("; "));
             }
         };
         said.push(format!("{what} {}", answer.status));
@@ -123,28 +135,25 @@ pub fn walk(transport: &dyn Transport, url: &str) -> (Option<u16>, String) {
             said.push(who);
         }
         if !answer.ok() {
-            return (Some(answer.status), said.join("; "));
+            return (Way::Refused(Some(answer.status)), said.join("; "));
         }
         let text = String::from_utf8_lossy(&answer.body);
         let first = || text.lines().map(str::trim).find(|l| is_address(l));
         let next = best_level(&text).map(|(_, address)| address).or_else(first);
         let Some(next) = next.filter(|_| text.trim_start().starts_with("#EXTM3U")) else {
             said.push("which is no playlist".into());
-            return (None, said.join("; "));
+            return (Way::Refused(None), said.join("; "));
         };
         at = beside(&at, next);
     }
     // Its head is enough.
-    match transport.open(&at) {
-        Ok((status, ..)) => {
-            said.push(format!("a piece {status}"));
-            ((!(200..300).contains(&status)).then_some(status), said.join("; "))
-        }
-        Err(e) => {
-            said.push(format!("a piece: {}", Refusal::Net(e)));
-            (None, said.join("; "))
-        }
-    }
+    let (way, piece) = match transport.open(&at) {
+        Ok((status @ 200..300, ..)) => (Way::Open, status.to_string()),
+        Ok((status, ..)) => (Way::Refused(Some(status)), status.to_string()),
+        Err(e) => (Way::Cut, Refusal::Net(e).to_string()),
+    };
+    said.push(format!("a piece: {piece}"));
+    (way, said.join("; "))
 }
 
 #[derive(Debug)]
@@ -647,28 +656,25 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_stream_is_walked_along() {
+    fn a_stream_is_walked_along() {
         let master =
             "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=9\nhigh/i.m3u8?t=1\n";
         let list = "#EXTM3U\n#EXTINF:6,\nseg-1.ts\n#EXTINF:6,\nseg-2.ts\n";
         let t = Script::new(vec![says(200, master), says(200, list), says(403, "")]);
         let found = walk(&t, "https://cdn/secret/9.m3u8");
-        assert_eq!(found, (Some(403), "playlist 200; level 200; a piece 403".into()));
+        assert_eq!(found, (Way::Refused(Some(403)), "playlist 200; level 200; a piece: 403".into()));
         let asked: Vec<String> = t.seen.lock().unwrap().iter().map(|r| r.url.clone()).collect();
         assert_eq!(asked[1..], ["https://cdn/secret/high/i.m3u8?t=1", "https://cdn/secret/high/seg-1.ts"]);
-        assert_eq!(
-            walk(&Script::new(vec![says(404, "<html>")]), "https://cdn/9.m3u8"),
-            (Some(404), "playlist 404".into())
-        );
-        let said = |answers, url| {
-            let (refused, said) = walk(&Script::new(answers), url);
-            assert_eq!(refused, None);
-            said
-        };
-        assert_eq!(said(vec![says(200, "<html>")], "https://cdn/9.m3u8"), "playlist 200; which is no playlist");
-        assert_eq!(said(vec![says(200, master)], "https://cdn/9.m3u8"), "playlist 200; level: no connection");
-        assert_eq!(said(vec![says(200, list), says(200, "")], "https://cdn/9.m3u8"), "playlist 200; a piece 200");
-        assert_eq!(said(vec![says(206, "")], "https://cdn/9.mp4"), "a piece 206");
+        for (answers, file, way, said) in [
+            (vec![says(404, "<html>")], "9.m3u8", Way::Refused(Some(404)), "playlist 404"),
+            (vec![says(200, "<html>")], "9.m3u8", Way::Refused(None), "playlist 200; which is no playlist"),
+            (vec![says(200, master)], "9.m3u8", Way::Cut, "playlist 200; level: no connection"),
+            (vec![], "9.m3u8", Way::Cut, "playlist: no connection"),
+            (vec![says(200, list), says(200, "")], "9.m3u8", Way::Open, "playlist 200; a piece: 200"),
+            (vec![says(206, "")], "9.mp4", Way::Open, "a piece: 206"),
+        ] {
+            assert_eq!(walk(&Script::new(answers), &format!("https://cdn/{file}")), (way, said.into()));
+        }
     }
 
     #[test]

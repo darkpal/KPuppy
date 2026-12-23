@@ -156,9 +156,10 @@ pub struct Fake {
     state: Mutex<State>,
     /// FAKE slow:<ms>: every answer waits this long (on the network thread).
     pub delay_ms: std::sync::atomic::AtomicU64,
-    /// FAKE refuse:<n>: so many times a video's addresses are such as their
-    /// server does not give.
+    /// FAKE refuse:<n>:<status>: so many times a video's addresses are of a
+    /// server that answers so.
     pub refuse: std::sync::atomic::AtomicU32,
+    pub refuse_with: std::sync::atomic::AtomicU32,
     /// The servers of the public streams are real, and so is a look at them.
     net: OnceLock<Http>,
 }
@@ -343,6 +344,7 @@ impl Fake {
             state: Mutex::new(state),
             delay_ms: Default::default(),
             refuse: Default::default(),
+            refuse_with: 403.into(),
             net: OnceLock::new(),
         };
         if let Some(showcase) = Showcase::from_env() {
@@ -666,8 +668,9 @@ impl Fake {
                 use std::sync::atomic::Ordering::Relaxed;
                 let mut files = v["files"].to_string();
                 if self.refuse.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok() {
-                    // Nothing is there, and the servers say 403 to that.
-                    files = files.replace("/x36xhzz/", "/refused/").replace("/bipbop_16x9/", "/refused/");
+                    let there = format!("{}/refused-{}", refusing(), self.refuse_with.load(Relaxed));
+                    let bipbop = BIPBOP.rsplit_once('/').map_or(BIPBOP, |(folder, _)| folder);
+                    files = files.replace(MUX, &there).replace(bipbop, &there);
                 }
                 let files: Value = serde_json::from_str(&files).unwrap_or_default();
                 json_response(json!({"id": num("mid"), "files": files, "subtitles": v["subtitles"]}))
@@ -1011,6 +1014,53 @@ impl Fake {
     }
 }
 
+/// The address of a server on this device that has nothing: to anything
+/// under `/refused-<status>/` it answers that status, to any other status
+/// than an error with a page.
+fn refusing() -> &'static str {
+    static AT: OnceLock<String> = OnceLock::new();
+    AT.get_or_init(|| {
+        use std::io::{BufRead, BufReader, Write};
+        let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else { return String::new() };
+        let port = listener.local_addr().map_or(0, |a| a.port());
+        let serve = move || {
+            for mut c in listener.incoming().flatten() {
+                let mut head = BufReader::new(&c).lines().map_while(Result::ok).take_while(|l| !l.is_empty());
+                let asked = head.next().unwrap_or_default();
+                head.for_each(drop);
+                let status = asked.split_once("/refused-").and_then(|(_, rest)| rest.split('/').next());
+                let status = status.unwrap_or("404");
+                let page = "<html>Not here</html>";
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 {status} Made up\r\nServer: made-up\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                    page.len()
+                );
+            }
+        };
+        let _ = std::thread::Builder::new().name("kpuppy-refusing".into()).spawn(serve);
+        format!("http://127.0.0.1:{port}")
+    })
+}
+
+impl Fake {
+    /// The network, for a server that is real: on the TV those of the public
+    /// streams, which the TV's media server plays; anywhere the one that
+    /// refuses.
+    fn real(&self, url: &str) -> Option<&Http> {
+        let real = !url.starts_with(BASE) && (cfg!(target_arch = "arm") || url.starts_with("http://127.0.0.1"));
+        real.then(|| self.net.get_or_init(|| Http::new("KPuppy test".into())))
+    }
+
+    /// What nobody is asked for: a public stream is there.
+    fn made_up(&self, url: &str) -> Result<Response, NetError> {
+        if url.starts_with(BASE) {
+            return self.send(&Request::get(url.to_owned()));
+        }
+        response(200, b"#EXTM3U\n#EXTINF:6,\nsegment.ts\n".to_vec())
+    }
+}
+
 impl Transport for Fake {
     fn send(&self, request: &Request) -> Result<Response, NetError> {
         let delay = self.delay_ms.load(std::sync::atomic::Ordering::Relaxed);
@@ -1028,18 +1078,18 @@ impl Transport for Fake {
     }
 
     fn ask(&self, url: &str) -> Result<(Response, String), NetError> {
-        if url.starts_with(BASE) {
-            return Ok((self.send(&Request::get(url.to_owned()))?, String::new()));
+        match self.real(url) {
+            Some(net) => net.ask(url),
+            None => Ok((self.made_up(url)?, String::new())),
         }
-        self.net.get_or_init(|| Http::new("KPuppy test".into())).ask(url)
     }
 
     fn open(&self, url: &str) -> Result<Open, NetError> {
-        if url.starts_with(BASE) {
-            let r = self.send(&Request::get(url.to_owned()))?;
-            return Ok((r.status, Some(r.body.len() as u64), Box::new(std::io::Cursor::new(r.body))));
+        if let Some(net) = self.real(url) {
+            return net.open(url);
         }
-        self.net.get_or_init(|| Http::new("KPuppy test".into())).open(url)
+        let r = self.made_up(url)?;
+        Ok((r.status, Some(r.body.len() as u64), Box::new(std::io::Cursor::new(r.body))))
     }
 }
 

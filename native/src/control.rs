@@ -98,8 +98,9 @@ pub enum FakeCommand {
     State,
     /// Answers wait this many milliseconds (loading states on screen).
     Slow(u64),
-    /// So many times a video's addresses are refused by their server.
-    Refuse(u32),
+    /// So many times a video's addresses are refused by their server, with
+    /// this status.
+    Refuse(u32, u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -157,16 +158,21 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
         "STATS" => Command::Stats,
         "TREE" => Command::Tree,
         "PLAYER" => Command::Player,
-        "FAKE" => match need("next, off, state, slow:<ms> or refuse:<n>")?.to_ascii_lowercase().as_str() {
+        "FAKE" => match need("next, off, state, slow:<ms> or refuse:<n>:<status>")?.to_ascii_lowercase().as_str() {
             "next" => Command::Fake(FakeCommand::Next),
             "off" => Command::Fake(FakeCommand::Off),
             "state" => Command::Fake(FakeCommand::State),
             other => {
-                let number = |what: &str| other.strip_prefix(what).and_then(|n| n.parse::<u64>().ok());
-                match (number("slow:"), number("refuse:")) {
-                    (Some(ms), _) if ms <= 60_000 => Command::Fake(FakeCommand::Slow(ms)),
-                    (_, Some(n)) if n <= 1000 => Command::Fake(FakeCommand::Refuse(n as u32)),
-                    _ => return Err(format!("FAKE {other}: next, off, state, slow:<ms> or refuse:<n>")),
+                let mut words = other.split(':');
+                let what = words.next().unwrap_or("");
+                let numbers: Vec<Option<u32>> = words.map(|n| n.parse().ok()).collect();
+                match (what, numbers.as_slice()) {
+                    ("slow", [Some(ms @ 0..=60_000)]) => Command::Fake(FakeCommand::Slow(u64::from(*ms))),
+                    ("refuse", [Some(n @ 0..=1000)]) => Command::Fake(FakeCommand::Refuse(*n, 403)),
+                    ("refuse", [Some(n @ 0..=1000), Some(status @ 200..=599)]) => {
+                        Command::Fake(FakeCommand::Refuse(*n, *status))
+                    }
+                    _ => return Err(format!("FAKE {other}: next, off, state, slow:<ms> or refuse:<n>:<status>")),
                 }
             }
         },
@@ -541,7 +547,9 @@ mod tests {
         assert_eq!(parse_command("HOLD right"), Ok(Command::Hold(Button::Right, true)));
         assert_eq!(parse_command("RELEASE Right"), Ok(Command::Hold(Button::Right, false)));
         assert_eq!(parse_command("FAKE slow:1500"), Ok(Command::Fake(FakeCommand::Slow(1500))));
-        assert_eq!(parse_command("FAKE refuse:2"), Ok(Command::Fake(FakeCommand::Refuse(2))));
+        assert_eq!(parse_command("FAKE refuse:2"), Ok(Command::Fake(FakeCommand::Refuse(2, 403))));
+        assert_eq!(parse_command("FAKE refuse:1:404"), Ok(Command::Fake(FakeCommand::Refuse(1, 404))));
+        assert!(parse_command("FAKE refuse:1:9").is_err() && parse_command("FAKE slow:1:1").is_err());
         assert_eq!(parse_command("PLAY stop"), Ok(Command::Play(PlayCommand::Stop)));
         assert_eq!(parse_command("PLAY pause"), Ok(Command::Play(PlayCommand::Pause)));
         assert_eq!(parse_command("PLAY seek 90.5"), Ok(Command::Play(PlayCommand::Seek(90.5))));

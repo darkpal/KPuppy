@@ -310,8 +310,8 @@ pub enum Data {
     /// A bookmark folder just made.
     Folder(Folder),
     Live(live::Found),
-    /// The first refusal on a stream's way, as the app itself met it.
-    Look(Option<u16>),
+    /// How a stream met the app itself.
+    Look(live::Way),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -496,9 +496,9 @@ impl Api {
         let (transport, done) = (Arc::clone(&self.transport), self.done.clone());
         let look = move || {
             crate::images::lower_thread_priority();
-            let (refused, said) = live::walk(transport.as_ref(), &url);
+            let (way, said) = live::walk(transport.as_ref(), &url);
             let log = vec![format!("the stream's servers answer the app itself: {said}")];
-            let _ = done.send(Finished { id, answer: Ok(Arc::new(Data::Look(refused))), log });
+            let _ = done.send(Finished { id, answer: Ok(Arc::new(Data::Look(way))), log });
         };
         let _ = std::thread::Builder::new().name("kpuppy-look".into()).spawn(look);
     }
@@ -937,7 +937,7 @@ mod tests {
         let mut api = Api::new(t, logged_in(), "https://h".into(), 1);
         api.request(Call::Look("https://cdn/secret/9.m3u8".into()), Ticket::Look);
         assert!(api.looking());
-        assert_eq!(wait(&mut api, 1), [(Ticket::Look, Ok(Arc::new(Data::Look(Some(403)))))]);
+        assert_eq!(wait(&mut api, 1), [(Ticket::Look, Ok(Arc::new(Data::Look(live::Way::Refused(Some(403))))))]);
         assert!(!api.looking());
         assert_eq!(api.log, ["the stream's servers answer the app itself: playlist 403"]);
         // The journal keeps all that a real server's answer has to say.

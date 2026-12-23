@@ -240,23 +240,25 @@ took a fifth of a second):
 - Once a film's addresses are there it waits 1.5 s more for the device's
   settings and 3 s for the place on the server, then goes without: the TV
   keeps a place of its own.
-- If the server that has the stream refuses, new addresses are asked for and
-  the film goes on at its place with the same quality and voice: once by
-  itself, then by «Retry»,
-  which always asks for new ones. If that does not help either, the page
-  says so, and with 403 names a likely cause: a VPN or a way around blocking
-  that covers the catalogue but not the servers with the video; without one,
-  another server in the settings may help.
-- The app also goes the refused stream's way itself, for the journal: its
-  playlist, its best level, the head of a piece. «the stream's servers answer
-  the app itself: playlist 200; nginx, IPv4 of 2 IPv4 and 1 IPv6; level 200;
-  a piece 200» would mean that they refuse only the media server, 403 at the
-  playlist that they refuse this place on the net. The numbers are of the
-  addresses the server's name has: the media server may take another. The
-  error is told to Sentry once this look is back, 20 s later at most.
-- The media server says HTTP 403 with the error 40403 on webOS 11.2 and with
-  202 «Media Not Found» on 5.4, both times followed by 100 and 203. After a
-  202 the page takes the status from the app's own look.
+- When a stream does not play or breaks off, the app goes its way itself
+  before it tells anything: the playlist, its best level, the head of a piece
+  (`live::walk`, waited for 4 s). The media server's own words are no guide:
+  to an HTTP 403 webOS 11.2 says 40403, to a 404 webOS 5.4 says 202 «Media
+  Not Found», and both say 100 «Playing error» to much else.
+- If the servers refuse, or the film had begun and everything is there, new
+  addresses are asked for and it goes on at its place with the same quality
+  and voice: once in two minutes by itself, and at every «Retry».
+- If that does not help, the page tells what was found: the server refused,
+  with its status; no connection; or the TV cannot play the stream. With 403
+  it names a likely cause: a VPN or a way around blocking that covers the
+  catalogue but not the servers with the video; without one, another server
+  in the settings may help.
+- The journal has it in one line, and an error is told to Sentry once the
+  look is back, 20 s later at most: «the stream's servers answer the app
+  itself: playlist 200; nginx, IPv4 of 2 IPv4 and 1 IPv6; level 200; a piece:
+  200» means that they refuse only the media server, «playlist 403» that they
+  refuse this place on the net. The numbers are of the addresses the server's
+  name has: the media server may take another than the app.
 
 Logging out deletes the tokens, the saved home screen, the recent searches
 and the list of photos. A refresh that
@@ -639,8 +641,9 @@ place and «From the start» on the card, the seasons screen, CH+ and CH−,
 the next episode card, the move to the next episode and the question where
 from for an episode chosen from the list. `--parts start` only starts a
 film and says how long the picture took. `--parts refused` (made-up KinoPub)
-plays what a refusal of the stream's server leads to: `FAKE refuse:<n>` makes
-the next n answers name files that are not there. `--kinopub fake` restarts the app
+plays what refusals of the stream's server lead to: `FAKE refuse:<n>:<status>`
+makes the next n answers name files on a server of the test build that
+answers with that status. `--kinopub fake` restarts the app
 once with the made-up KinoPub and normally at the end; `--kinopub real`
 uses the owner's account and opens and plays only titles rated below 5 on
 IMDb. Before it starts it checks that no other app is in front and that

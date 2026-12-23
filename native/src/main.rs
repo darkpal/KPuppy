@@ -2154,8 +2154,9 @@ mod test_build {
                             }
                             None => "{\"ok\":false,\"error\":\"not the made-up KinoPub\"}".to_owned(),
                         },
-                        (FakeCommand::Refuse(n), _) => match fake {
+                        (FakeCommand::Refuse(n, status), _) => match fake {
                             Some(f) => {
+                                f.refuse_with.store(status, std::sync::atomic::Ordering::Relaxed);
                                 f.refuse.store(n, std::sync::atomic::Ordering::Relaxed);
                                 format!("{{\"ok\":true,\"refuse\":{n}}}")
                             }
