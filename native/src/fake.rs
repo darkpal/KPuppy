@@ -163,9 +163,6 @@ pub struct Fake {
     /// FAKE servers:<status>:<id>…: these servers answer so, to every
     /// address made while the device is set to one of them.
     pub bad_servers: Mutex<(u32, Vec<u64>)>,
-    /// FAKE classic:<status>: the usual kinds of a stream are of a server
-    /// that answers so, the others come; 0 with no status.
-    pub bad_classic: std::sync::atomic::AtomicU32,
     /// FAKE account:<0 or 1>:<n>: whether the subscription is active, and
     /// how many devices the account has.
     pub account: Mutex<(bool, u32)>,
@@ -357,7 +354,6 @@ impl Fake {
             refuse: Default::default(),
             refuse_with: 403.into(),
             bad_servers: Mutex::default(),
-            bad_classic: Default::default(),
             account: Mutex::new((true, 2)),
             blocked: Default::default(),
             net: OnceLock::new(),
@@ -691,15 +687,7 @@ impl Fake {
                     let bipbop = BIPBOP.rsplit_once('/').map_or(BIPBOP, |(folder, _)| folder);
                     files = files.replace(MUX, &there).replace(bipbop, &there);
                 }
-                let mut files: Value = serde_json::from_str(&files).unwrap_or_default();
-                let status = self.bad_classic.load(Relaxed);
-                for url in files.as_array_mut().into_iter().flatten().map(|f| &mut f["url"]) {
-                    for kind in ["hls", "http"] {
-                        if status > 0 && url[kind].is_string() {
-                            url[kind] = format!("{}/refused-{status}/{kind}.m3u8", refusing()).into();
-                        }
-                    }
-                }
+                let files: Value = serde_json::from_str(&files).unwrap_or_default();
                 json_response(json!({"id": num("mid"), "files": files, "subtitles": v["subtitles"]}))
             }
             "/v1/watching/movies" => {

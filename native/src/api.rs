@@ -167,12 +167,8 @@ pub enum Call {
     /// good any more.
     FreshLinks(String),
     /// Whether a stream's servers give the app what they do not give the
-    /// media server, or another kind of the stream (src/live.rs).
-    Look {
-        url: String,
-        kinds: Vec<(&'static str, String)>,
-        limit: Duration,
-    },
+    /// media server (src/live.rs).
+    Look(String, Duration),
     /// How the account stands, when a stream is refused.
     Standing,
     Similar(u64),
@@ -271,7 +267,7 @@ impl Call {
             }
             Call::Tv => Some("tv".into()),
             Call::ClearHistory(_) | Call::CreateFolder(_) | Call::RemoveFolder(_) | Call::Live(_) => None,
-            Call::FreshLinks(_) | Call::Look { .. } | Call::Standing => None,
+            Call::FreshLinks(_) | Call::Look(..) | Call::Standing => None,
             Call::DeviceCode
             | Call::Poll(_)
             | Call::Notify(_)
@@ -473,8 +469,8 @@ impl Api {
             self.look_at_live(id, url);
             return;
         }
-        if let Call::Look { url, kinds, limit } = call {
-            self.look_at_stream(id, url, kinds, limit);
+        if let Call::Look(url, limit) = call {
+            self.look_at_stream(id, url, limit);
             return;
         }
         let (lock, wake) = &*self.queue;
@@ -503,11 +499,12 @@ impl Api {
     }
 
     /// Asks a stream's server on a thread of its own: it may take long.
-    fn look_at_stream(&self, id: u64, url: String, kinds: Vec<(&'static str, String)>, limit: Duration) {
+    fn look_at_stream(&self, id: u64, url: String, limit: Duration) {
         let (transport, done) = (Arc::clone(&self.transport), self.done.clone());
         let look = move || {
             crate::images::lower_thread_priority();
-            let (seen, log) = live::explore(&transport, &url, &kinds, limit);
+            let (seen, said) = live::walk(transport.as_ref(), &url, limit);
+            let log = vec![format!("the stream's servers answer the app itself: {said}")];
             let _ = done.send(Finished { id, answer: Ok(Arc::new(Data::Look(seen))), log });
         };
         let _ = std::thread::Builder::new().name("kpuppy-look".into()).spawn(look);
@@ -903,7 +900,7 @@ fn run(call: &Call, transport: &dyn Transport, session: &Session, base: &str, lo
             Data::Items(details::parse_items(&r.body).map_err(bad)?)
         }
         // Never queued (Api::request).
-        Call::Live(_) | Call::Look { .. } | Call::FreshLinks(_) => Data::Done,
+        Call::Live(_) | Call::Look(..) | Call::FreshLinks(_) => Data::Done,
         Call::Standing => {
             let mut ask = |request| ok(send(request, true, transport, session, base, log)?);
             let active = kinopub::parse_active(&ask(kinopub::user_request(base))?.body);
@@ -990,17 +987,15 @@ mod tests {
         let t = Arc::new(Script::new(vec![answer(403, "")]));
         let mut api = Api::new(t, logged_in(), "https://h".into(), 1);
         let url = "https://s1.cdn.net/secret/9.m3u8".to_owned();
-        api.request(Call::Look { url, kinds: vec![], limit: Duration::from_secs(1) }, Ticket::Look);
+        api.request(Call::Look(url, Duration::from_secs(1)), Ticket::Look);
         assert!(api.looking());
-        let seen = live::Seen { way: live::Way::Refused(Some(403)), domains: vec!["cdn.net".into()], kind: None };
+        let seen = live::Seen { way: live::Way::Refused(Some(403)), domains: vec!["cdn.net".into()] };
         assert_eq!(wait(&mut api, 1), [(Ticket::Look, Ok(Arc::new(Data::Look(seen))))]);
         assert!(!api.looking());
         assert_eq!(api.log, ["the stream's servers answer the app itself: playlist 403 “” from cdn.net"]);
         // The journal keeps all that a real server's answer has to say.
         let line = "the stream's servers answer the app itself: playlist 200; level 403 “403 Forbidden” from \
                     cdn2site.com → cdntogo.net (nginx/1.24, IPv4 after a redirect of 2 IPv4 and 1 IPv6)";
-        assert_eq!(crate::journal::sanitize(line), line);
-        let line = "its other kinds: hls4: a piece: 403 from cdn.net · hls2: playlist from cdn.net: no connection";
         assert_eq!(crate::journal::sanitize(line), line);
     }
 

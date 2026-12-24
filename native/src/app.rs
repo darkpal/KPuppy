@@ -2550,7 +2550,7 @@ mod tests {
         let look = |app: &mut App| {
             let api = app.api.as_mut().unwrap();
             let url = "https://cdn/secret/9.m3u8".to_owned();
-            api.request(Call::Look { url, kinds: vec![], limit: std::time::Duration::from_secs(1) }, Ticket::Look);
+            api.request(Call::Look(url, std::time::Duration::from_secs(1)), Ticket::Look);
         };
         app.untold.push(("refused".into(), 1.0));
         app.update(1.0);

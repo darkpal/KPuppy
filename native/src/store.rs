@@ -56,8 +56,6 @@ struct Data {
     titles: BTreeMap<u64, Title>,
     subtitle_size: usize,
     subtitle_background: bool,
-    /// The kind of stream that this TV gets, if not the usual one.
-    kind: Option<String>,
 }
 
 impl Default for Data {
@@ -68,7 +66,6 @@ impl Default for Data {
             titles: BTreeMap::new(),
             subtitle_size: 1,
             subtitle_background: true,
-            kind: None,
         }
     }
 }
@@ -118,18 +115,6 @@ impl Store {
             }
             *written = number;
         });
-    }
-
-    /// The kind of stream that came when the usual one was refused.
-    pub fn kind(&self) -> Option<&str> {
-        self.data.kind.as_deref()
-    }
-
-    pub fn set_kind(&mut self, kind: Option<&str>) {
-        if self.data.kind.as_deref() != kind {
-            self.data.kind = kind.map(str::to_owned);
-            self.save();
-        }
     }
 
     /// The last position saved here for a video.

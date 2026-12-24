@@ -2171,13 +2171,12 @@ mod test_build {
                             }
                             None => "{\"ok\":false,\"error\":\"not the made-up KinoPub\"}".to_owned(),
                         },
-                        (c @ (FakeCommand::Classic(_) | FakeCommand::Account(..) | FakeCommand::Blocked(_)), _) => {
+                        (c @ (FakeCommand::Account(..) | FakeCommand::Blocked(_)), _) => {
                             use std::sync::atomic::Ordering::Relaxed;
                             match (fake, c) {
                                 (None, _) => "{\"ok\":false,\"error\":\"not the made-up KinoPub\"}".to_owned(),
                                 (Some(f), c) => {
                                     match c {
-                                        FakeCommand::Classic(status) => f.bad_classic.store(status, Relaxed),
                                         FakeCommand::Blocked(on) => f.blocked.store(on, Relaxed),
                                         FakeCommand::Account(active, devices) => {
                                             *f.account.lock().unwrap_or_else(|e| e.into_inner()) = (active, devices);

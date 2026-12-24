@@ -201,7 +201,7 @@ installed in; on a computer, SDL's preference path):
 | `kinopub-session.json` | access and refresh tokens, mode 0600 | the app only: never read by tools, never in reports |
 | `home.json` | the last home screen, mode 0600 | the next start, shown until fresh rows arrive |
 | `posters/` | downloaded posters by a hash of their address, at most 150 MB (oldest go first) | the app |
-| `playback.json` | places, voices and qualities chosen, by title; the kind of stream this TV gets, if not the usual one; mode 0600 | the app |
+| `playback.json` | places, voices and qualities chosen, by title, mode 0600 | the app |
 | `searches.json` | recent searches, mode 0600 | the app |
 | `people.json` | whose photo is where, for three months, mode 0600 | the app |
 | `tmdb.txt` | one's own key for TMDB in place of the app's, put there by hand | the app only |
@@ -250,14 +250,9 @@ took a fifth of a second):
 - If the servers refuse, or the film had begun and everything is there, new
   addresses are asked for and it goes on at its place with the same quality
   and voice: once in two minutes by itself, and at every «Retry».
-- With the refused address the app looks at the stream's other kinds, all at
-  once (`live::explore`). KinoPub gives a video as hls4, hls2, classic hls and
-  a file; the player takes classic hls, as the web app does. The others may
-  come from other servers: the authors of another client (niazlv/
-  kinopub-downloader) note that the playlist of hls4 is on the API's host,
-  while the usual addresses are of servers in between that answer some clients
-  with 403. One that comes is played, before any other server is tried, and
-  films begin with it from then on.
+- The player takes classic hls, as the web app does, and stays with it. The
+  other kinds that KinoPub gives a video in (hls4, hls2, a file) are not tried
+  when a server refuses: the owner decided so on 24 December 2026.
 - At the first refusal the app asks how the account stands (the owner's idea).
   Without an active subscription no server gives anything: the page says so,
   and none is looked for. An account may have five devices, its users say:
@@ -681,11 +676,9 @@ plays what refusals of the stream's server lead to: `FAKE refuse:<n>:<status>`
 makes the next n answers name files on a server of the test build that
 answers with that status. `--parts silent` does the same with a server that is
 not there (status 1) and one that takes the connection and says nothing (0).
-`--parts kinds` has the usual kinds of a stream refused while hls4 comes
-(`FAKE classic:<status>`, without a status all come), `--parts account` tells
-of an ended subscription and of too many devices (`FAKE account:<0 or
-1>:<devices>`), and `FAKE blocked:<0 or 1>` cuts the connections to the
-made-up KinoPub as a provider does.
+`--parts account` tells of an ended subscription and of too many devices
+(`FAKE account:<0 or 1>:<devices>`), and `FAKE blocked:<0 or 1>` cuts the
+connections to the made-up KinoPub as a provider does.
 `--parts servers` has some of Kino.watch's servers refuse: `FAKE
 servers:<status>:<id>:…` (7, 8 and 9 are the made-up ones). `--kinopub fake` restarts the app
 once with the made-up KinoPub and normally at the end; `--kinopub real`
