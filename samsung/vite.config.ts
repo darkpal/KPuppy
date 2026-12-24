@@ -37,7 +37,8 @@ function forSamsung(): Plugin {
       window.setTimeout(() => {
         if (videoRef.current === video) reloadStream(withHlsAudioIndex(src, controls.selectedAudioIndex), at, false)
       }, 1000)
-    }
+    },
+    leave: onBack,
   })
 
 $1`, 'start'],
@@ -63,6 +64,12 @@ $1setPrimaryControlFocus(last => last !== 'play' ? last : availableQualities.len
     [/( {2}\{ id: 'language', .+\n)/, "$1  { id: 'journal', labelKey: 'language', type: 'action', section: 'local' },\n", 'journal row'],
     [/\{t\[item\.labelKey\]\}/, "{item.id === 'journal' ? samsung.journalLabel(language) : t[item.labelKey]}", 'journal label'],
     [/(const activateItem = useCallback\(async \(item: SettingItem\) => \{\n)/, "$1    if (item.id === 'journal') { samsung.showJournal(); return }\n", 'journal opens'],
+    // 4K, HEVC and HDR go together, and links given before a change are of no use after it.
+    [/ {2}\{ id: 'supportHevc', .+\n {2}\{ id: 'supportHdr', .+\n/, '', 'HEVC and HDR rows'],
+    [/updateDeviceSettings\(deviceId, \{ \[key\]: value \}\)/, 'updateDeviceSettings(deviceId, samsung.together(key, value))', 'one switch'],
+    [/(await response\.json\(\)\n {2}invalidateCache\('device:info'\))\n/, "$1\n  invalidateCache('media-links')\n  invalidateCache('item')\n", 'fresh links'],
+    // Asked again of TVs that signed in with an earlier trial.
+    [/'kpuppy_device_defaults_applied'/, "'kpuppy_device_defaults_samsung'", 'defaults once more'],
     // There is no player of the system to hand a film to, and the player here chooses the stream itself.
     [/ {2}\{ id: 'player', .+\n/, '', 'player row'],
     [/ {2}\{ id: 'streamingType', .+\n/, '', 'stream row'],

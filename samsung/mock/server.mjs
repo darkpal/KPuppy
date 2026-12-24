@@ -20,12 +20,13 @@ const item = (id) => ({
 })
 const audios = [{ id: 1, index: 1, codec: 'aac', channels: 2, lang: 'rus', type: { id: 1, title: 'Дубляж', short_title: 'Дуб' }, author: null }, { id: 2, index: 2, codec: 'aac', channels: 6, lang: 'eng', type: { id: 2, title: 'Оригинал', short_title: 'Ориг' }, author: null }]
 // The third word names the 4K file, and with it how it behaves in walk.js: «uhd» plays,
-// «slow-uhd» holds the page for a while first, «stuck-uhd» never starts. HEVC never does through HLS.
+// «slow-uhd» holds the page for a while first, «stuck-uhd» never starts. HEVC never does through
+// HLS, and with «no-hls» as the fourth word nothing does.
 const kind = process.argv[3], hls = (name) => `${origin}/clip/${name}/master.m3u8`
-const files = [
-  ...(kind ? [{ quality: '2160p', codec: 'h265', url: { http: `${origin}/clip/${kind}.mp4`, hls: hls('stuck') } }, { quality: '1080p', codec: 'h265', url: { hls: hls('stuck') } }] : []),
-  ...['1080p', '720p'].map((quality) => ({ quality, codec: 'h264', url: { hls: hls('hd'), hls4: hls('hd') } })),
-]
+const device = { support4k: 1, supportHevc: 1, supportHdr: 1, supportSsl: 1, mixedPlaylist: 0 }
+const files = () => device.supportHevc && kind
+  ? [{ quality: '2160p', codec: 'h265', url: { http: `${origin}/clip/${kind}.mp4`, hls: hls('stuck') } }, ...['1080p', '720p'].map((quality) => ({ quality, codec: 'h265', url: { http: `${origin}/clip/${kind}.mp4`, hls: hls('stuck') } }))]
+  : ['1080p', '720p'].map((quality) => ({ quality, codec: 'h264', url: { http: `${origin}/clip/hd.mp4`, hls: hls(process.argv[4] === 'no-hls' ? 'stuck' : 'hd') } }))
 const full = (id) => {
   const base = item(id)
   if (base.type === 'serial') base.seasons = [1, 2].map((number) => ({ number, title: `Сезон ${number}`, watching: { status: 0 }, episodes: Array.from({ length: 8 }, (_, e) => ({ id: id * 100 + number * 10 + e, number: e + 1, title: `Серия ${e + 1}`, thumbnail: `${origin}/poster/${e}.jpg`, duration: 2700, watching: { status: 0, time: e ? 0 : 600 }, audios, files: [] })) }))
@@ -40,10 +41,10 @@ let polls = 0
 const service = {
   'POST /oauth2/token': () => ({ access_token: 'made-up', refresh_token: 'made-up', expires_in: 86400 }),
   'GET /v1/user': () => ({ user: { username: 'proba', avatar: '', subscription: { active: true, end_time: 1900000000, days: 300 } } }),
-  'GET /v1/device/info': () => ({ device: { id: 1, settings: { support4k: { value: 1 }, supportHevc: { value: 1 }, supportHdr: { value: 0 }, supportSsl: { value: 1 }, mixedPlaylist: { value: 1 }, serverLocation: { value: [{ id: 1, label: 'Нидерланды', selected: 1 }, { id: 2, label: 'Россия', selected: 0 }] }, streamingType: { value: [{ id: 1, label: 'HLS', selected: 1 }, { id: 2, label: 'HLS4', selected: 0 }] } } } }),
+  'GET /v1/device/info': () => ({ device: { id: 1, settings: { ...Object.fromEntries(Object.entries(device).map(([name, value]) => [name, { value }])), serverLocation: { value: [{ id: 1, label: 'Нидерланды', selected: 1 }, { id: 2, label: 'Россия', selected: 0 }] }, streamingType: { value: [{ id: 1, label: 'HLS', selected: 1 }, { id: 2, label: 'HLS4', selected: 0 }] } } } }),
   'GET /v1/items': (q) => list(q), 'GET /v1/items/fresh': (q) => list(q, 40), 'GET /v1/items/hot': (q) => list(q, 80), 'GET /v1/items/popular': (q) => list(q, 120),
   'GET /v1/items/search': (q) => list(q, 7), 'GET /v1/items/similar': (q) => list(q, 200),
-  'GET /v1/items/media-links': () => ({ files, subtitles: [{ lang: 'rus', shift: 0, embed: false, forced: false, url: `${origin}/clip/words.srt`, file: 'words.srt' }] }),
+  'GET /v1/items/media-links': () => ({ files: files(), subtitles: [{ lang: 'rus', shift: 0, embed: false, forced: false, url: `${origin}/clip/words.srt`, file: 'words.srt' }] }),
   'GET /v1/watching/movies': () => ({ items: [4, 8, 12].map(item) }), 'GET /v1/watching/serials': () => ({ items: [3, 7, 11, 15].map(item) }),
   'GET /v1/watching': (q) => ({ item: full(Number(q.get('id'))) }), 'GET /v1/watching/marktime': () => ({ status: 200 }), 'GET /v1/watching/toggle': () => ({ status: 200 }),
   'GET /v1/genres': () => ({ items: genres }), 'GET /v1/countries': () => ({ items: countries }), 'GET /v1/types': () => ({ items: [{ id: 'movie', title: 'Фильмы' }, { id: 'serial', title: 'Сериалы' }, { id: 'concert', title: 'Концерты' }] }),
@@ -61,7 +62,7 @@ createServer((request, response) => {
     if (url.pathname.startsWith('/service/')) {
       const path = url.pathname.slice(8)
       let answer, status = 200
-      if (/settings$/.test(path)) console.log('settings asked:', body)
+      if (/settings$/.test(path)) { Object.assign(device, JSON.parse(body)); console.log('settings asked:', body) }
       if (path === '/oauth2/device') {
         if (body.includes('device_code&')) { polls = 0; answer = { code: 'made-up', user_code: 'PROBA1', verification_uri: 'https://kino.watch/device', expires_in: 600, interval: 2 } }
         else if (++polls < 2) { status = 400; answer = { error: 'authorization_pending' } }
