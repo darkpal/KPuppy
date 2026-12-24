@@ -16,17 +16,27 @@ function forSamsung(): Plugin {
     [/video\.play\(\)\.catch\(/g, 'Promise.resolve(video.play()).catch(', 'play'],
     [/display: 'flex'/g, "display: '-webkit-flex'", 'flex'],
     [/export function platformBack\(\): void \{/, 'export function platformBack(): void {\n  ;(window as unknown as { __leave?: () => void }).__leave?.()', 'leave'],
-    // 4K: from a file, asked for only where it plays, and a way down where it does not.
-    [/support4k: 1,\n    supportHevc: 1,\n    supportHdr: 1,/, 'support4k: samsung.takes4k(),\n    supportHevc: samsung.takes4k(),\n    supportHdr: samsung.takes4k(),', 'defaults'],
-    [/return QUALITY_ORDER\.filter\((.+)\)\n/, 'return samsung.inOrder(QUALITY_ORDER.filter($1))\n', 'qualities'],
+    // HEVC, and 4K with it, goes to the TV's own player, by way of Media Station X.
+    [/support4k: 1,\n {4}supportHevc: 1,\n {4}supportHdr: 1,/, "...samsung.together('support4k', samsung.takes4k()),", 'defaults'],
+    [/( {8}const initialQuality = [^\n]+\n[^\n]+\n {10}: available\[0\]\n)/, `$1        if (samsung.outside(files, initialQuality)) {
+          const { itemId: currentItemId, seriesId, selectedMenuId } = stateRef.current
+          saveReturnTo({ itemId: currentItemId, seriesId, selectedMenuId, screenFocus: screenFocusRef.current })
+          samsung.handOver({
+            url: streamUrl, quality: initialQuality, title, poster: item.posters?.wide || item.posters?.big, position: startTime,
+            id: itemId, video: videoNumber, season: isSeries ? season : undefined, voice: initialAudioIndex, audios
+          })
+          return
+        }
+`, 'hand over'],
+    // The rest plays in the page: the file that can, through HLS or whole, and a way on where it does not start.
     [/const qualityOrder = \[\.\.\.QUALITY_ORDER\]/, 'const qualityOrder = getAvailableQualities(files)', 'best quality'],
-    [/(options\?\.preferClassicHls && url\.hls\) \{\n    return )url\.hls/, '$1samsung.classic(selectedFile)', 'file for 4K'],
     [/files\.find\(f => f\.quality === (\w+)\)/g, 'samsung.best(files, $1)', 'file that plays'],
+    [/(options\?\.preferClassicHls && url\.hls\) \{\n    return )url\.hls/, '$1samsung.classic(selectedFile)', 'its stream'],
     [/( +)(quality: String\(raw\.quality \|\| ''\),)/, "$1$2\n$1codec: String(raw.codec || ''),", 'codec'],
     [/video\.currentTime = (startTime|target)\n/g, 'samsung.seek(video, $1)\n', 'resume'],
     [/( {2}const clearSubtitleApplyTimer = useCallback)/, `  samsung.useStart({
-    video: videoRef, url, files, qualities: availableQualities, quality: controls.selectedQuality, voice: controls.selectedAudioIndex,
-    lower: (quality) => {
+    video: videoRef, url, files, qualities: availableQualities, quality: controls.selectedQuality,
+    load: (quality) => {
       const video = videoRef.current
       const src = getStreamUrl(files, quality, streamingType, { preferClassicHls: true })
       if (!video || !src) return
@@ -37,8 +47,7 @@ function forSamsung(): Plugin {
       window.setTimeout(() => {
         if (videoRef.current === video) reloadStream(withHlsAudioIndex(src, controls.selectedAudioIndex), at, false)
       }, 1000)
-    },
-    leave: onBack,
+    }
   })
 
 $1`, 'start'],

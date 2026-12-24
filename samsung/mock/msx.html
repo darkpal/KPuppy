@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<!-- A made-up Media Station X, on another port as on the TV on another site: just what outside.js asks of it.
+     ?old keeps a list from before outside.js, ?deaf passes on no messages of its own, ?apart gives it a storage of its own. -->
+<html><head><meta charset="utf-8"><title>made-up MSX</title></head>
+<body style="background:#223;color:#fff;font:26px sans-serif"><pre id="log"></pre>
+<script>
+var TYPE = 'interactionPlugin', KPUPPY = 'http://' + location.hostname + ':' + (location.port - 1)
+var log = document.getElementById('log'), frame = null, film = null, from = 0
+function say(text) { log.textContent += text + '\n'; console.log('MSX: ' + text) }
+function send(message) { message.type = TYPE; frame.contentWindow.postMessage(message, '*') }
+function where() { return film ? from + (new Date().getTime() - film.since) / 1000 : 0 }
+function act(action, item) {
+  if (action.charAt(0) === '[') { action.slice(1, -1).split('|').forEach(function (one) { act(one, item) }); return }
+  var url = action.slice(action.indexOf(':') + 1)
+  if (/^interaction:commit:message:/.test(action)) return !/deaf/.test(location.search) && send({ data: { message: action.slice(27) } })
+  if (action === 'interaction:commit') return send({ data: { data: item.data } })
+  if (/^interaction:load:/.test(action)) {
+    frame = document.createElement('iframe')
+    frame.style.display = 'none'
+    frame.src = action.slice(17)
+    document.body.appendChild(frame)
+  } else if (/^video:/.test(action)) {
+    from = parseFloat(item.properties['resume:position']) || 0
+    film = { since: new Date().getTime(), item: item }
+    say('plays ' + url.replace(/^.*\//, '…/') + ' from ' + from + ', label ' + item.playerLabel)
+    send({ data: { event: 'video:play' } })
+  } else if (action === 'player:eject') { send({ data: { event: 'video:stop' } }); say('stopped at ' + Math.round(where())); film = null }
+  else if (/^link:/.test(action)) { say('opens ' + url); location.href = url }
+  else say(action)
+}
+window.addEventListener('message', function (event) {
+  var m = event.data
+  if (!m || m.type !== TYPE || m.sender !== 'plugin') return
+  if (m.action === 'interaction:init') return send({ init: 1, data: [] })
+  if (m.action === 'content:data') { say('content ' + m.data.headline); return act(m.data.items[0].action, m.data.items[0]) }
+  if (/^response:/.test(m.action)) { say('voices ' + m.data.items.map(function (i) { return (i.icon === 'check' ? '*' : '') + i.label }).join(', ')); return act(m.data.items[1].action, m.data.items[1]) }
+  if (/^interaction:commit:/.test(m.action)) {
+    var data = { data: { requestId: m.data.requestId, dataId: m.data.dataId } }
+    if (m.data.dataId === 'video') data.video = film ? { data: { state: 2, position: where(), duration: 6300 } } : null
+    else data.response = { tizen: { info: { tracks: { audio: [{ index: 1 }, { index: 2 }] } } } }
+    return send({ data: data })
+  }
+  act(m.action)
+}, false)
+window.addEventListener('keydown', function (event) {
+  if (event.keyCode === 13 && !film) act('link:' + KPUPPY + '/')
+  if (event.keyCode === 10009 && film) act(film.item.properties['trigger:background'])
+  if (event.keyCode === 38 && film) send({ data: { requestId: 'r1', dataId: 'voices' } })
+}, false)
+if (!/old/.test(location.search)) act('interaction:load:' + (/apart/.test(location.search) ? KPUPPY.replace(/\d+$/, function (port) { return +port + 2 }) : KPUPPY) + '/msx/player.html')
+</script></body></html>

@@ -70,11 +70,12 @@ const files = {
   'app.css': (await esbuild.transform(prefixed.css, { loader: 'css', minify: true, target: ['safari7'] }).catch(() => ({ code: prefixed.css }))).code,
 }
 const shim = await small(readFileSync(here('./shim.js'), 'utf8'))
-for (const [name, code] of [...Object.entries(files).filter(([n]) => n.endsWith('.js')), ['shim', shim]]) {
+const outside = await small(readFileSync(here('./outside.js'), 'utf8'))
+for (const [name, code] of [...Object.entries(files).filter(([n]) => n.endsWith('.js')), ['shim', shim], ['outside', outside]]) {
   parse(code, { ecmaVersion: 5 })
   console.log(name, 'is ES5,', Math.round(code.length / 1024), 'KB')
 }
-const id = createHash('sha256').update(Object.values(files).join('') + shim).digest('hex').slice(0, 8)
+const id = createHash('sha256').update(Object.values(files).join('') + shim + outside).digest('hex').slice(0, 8)
 for (const [name, code] of Object.entries(files)) writeFileSync(`${site}/${name.replace('.', `-${id}.`)}`, code)
 writeFileSync(`${site}/index.html`, `<!DOCTYPE html>
 <html lang="ru">
@@ -104,12 +105,16 @@ const msx = {
   'kpuppy.json': {
     type: 'list',
     headline: 'KPuppy',
-    template: { type: 'control', layout: '0,0,8,1' },
-    items: [
-      { icon: 'play-arrow', label: 'KPuppy', action: `link:${address}/` },
-    ],
+    // The page's own action, known since 0.1.112, brings in outside.js. `ready` came only with 0.1.142, and
+    // the action of the whole list would take the place of the list.
+    pages: [{
+      action: `interaction:load:${address}/msx/player.html`,
+      items: [{ type: 'control', layout: '0,0,8,1', icon: 'play-arrow', label: 'KPuppy', action: `link:${address}/` }],
+    }],
   },
 }
 mkdirSync(`${site}/msx`, { recursive: true })
 for (const [name, value] of Object.entries(msx)) writeFileSync(`${site}/msx/${name}`, JSON.stringify(value, null, 2))
+const page = (before = '') => `<!DOCTYPE html>\n<meta charset="utf-8">\n<title>KPuppy</title>\n${before}<script>${outside}</script>\n`
+writeFileSync(`${site}/msx/player.html`, page())
 console.log('built', id)

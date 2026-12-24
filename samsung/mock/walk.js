@@ -7,7 +7,7 @@ page.settings.userAgent = 'Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKi
 page.onConsoleMessage = function (m) { console.log('console: ' + m); };
 page.onError = function (m, trace) { console.log('ERROR ' + m + ' ' + (trace || []).slice(0, 4).map(function (t) { return t.file.split('/').pop() + ':' + t.line; }).join(' < ')); };
 // Never the real service: here nobody signs in.
-page.onResourceRequested = function (data, request) { if (!/^(http:\/\/127\.0\.0\.1:8123\/|data:|blob:|about:)/.test(data.url)) { console.log('not let out: ' + data.url.replace(/^(\w+:\/\/[^\/]+).*/, '$1')); request.abort(); } };
+page.onResourceRequested = function (data, request) { if (!/^(http:\/\/127\.0\.0\.1:812[345]\/|data:|blob:|about:)/.test(data.url)) { console.log('not let out: ' + data.url.replace(/^(\w+:\/\/[^\/]+).*/, '$1')); request.abort(); } };
 // PhantomJS has no video at all: a made-up video element, as the TV's is without promises.
 page.onInitialized = function () { page.evaluate(function (EARLY) {
   var p = HTMLUnknownElement.prototype;
@@ -36,7 +36,7 @@ function key(code) {
     });
   }, code);
 }
-page.open('http://127.0.0.1:8123/', function (status) {
+page.open(system.env.START || 'http://127.0.0.1:8123/', function (status) {
   console.log('opened: ' + status);
   (function next() {
     var step = steps.shift();

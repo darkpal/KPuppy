@@ -55,7 +55,7 @@ const service = {
   'GET /v1/tv': () => ({ channels: Array.from({ length: 12 }, (_, i) => ({ id: i + 1, title: `Канал ${i + 1}`, stream: `${origin}/clip/hd/master.m3u8`, logos: { s: `${origin}/poster/${i}.jpg` } })) }),
 }
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.jpg': 'image/jpeg', '.png': 'image/png', '.m3u8': 'application/vnd.apple.mpegurl', '.ts': 'video/mp2t', '.m4s': 'video/mp4', '.mp4': 'video/mp4' }
-createServer((request, response) => {
+const serve = (request, response) => {
   const url = new URL(request.url, origin)
   let body = ''
   request.on('data', (part) => { body += part }).on('end', () => {
@@ -68,7 +68,8 @@ createServer((request, response) => {
         else if (++polls < 2) { status = 400; answer = { error: 'authorization_pending' } }
         else answer = { access_token: 'made-up', refresh_token: 'made-up', expires_in: 86400 }
       } else if (/^\/v1\/items\/\d+$/.test(path)) answer = { item: full(Number(path.split('/').pop())) }
-      else if (service[`${request.method} ${path}`]) answer = service[`${request.method} ${path}`](url.searchParams)
+      else if (service[`${request.method} ${path}`]) { if (/marktime/.test(path)) console.log('marktime', url.search, request.headers.authorization ? 'with the key' : 'WITHOUT THE KEY'); answer = service[`${request.method} ${path}`](url.searchParams) }
+      else if (false) answer = service[`${request.method} ${path}`](url.searchParams)
       else { answer = { status: 200, items: [] }; if (request.method === 'GET') console.log('no answer made up for', request.method, path) }
       response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
       return response.end(JSON.stringify(answer))
@@ -79,4 +80,10 @@ createServer((request, response) => {
     response.writeHead(200, { 'content-type': types[extname(file)] || 'application/octet-stream', 'access-control-allow-origin': '*' })
     response.end(readFileSync(file))
   })
-}).listen(port, '127.0.0.1', () => console.log('listening', origin))
+}
+createServer(serve).listen(port, '127.0.0.1', () => console.log('listening', origin))
+createServer(serve).listen(port + 2, '127.0.0.1') // the same with a storage of its own, for msx.html?apart
+createServer((request, response) => {
+  response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+  response.end(readFileSync(here('./msx.html')))
+}).listen(port + 1, '127.0.0.1')

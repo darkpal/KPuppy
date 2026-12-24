@@ -178,4 +178,22 @@
     if (t && t.tagName === 'VIDEO') say(event.type + (t.videoWidth ? ' ' + t.videoWidth + '×' + t.videoHeight : '') + (event.type === 'loadstart' ? ' ' + (/\.m3u8/.test(t.src) ? 'HLS' : 'файл') + ' с …' + host(t.src).slice(-24) : ''), 'video')
   }, true)
   say('страница открылась')
+
+  // ---- What outside.js has to tell after a film: in the address, and in the storage where it is the same one.
+  try {
+    var news = JSON.parse(localStorage.getItem('kpuppy_outside') || '[]'), hash = /^#outside=(.+)$/.exec(location.hash)
+    localStorage.removeItem('kpuppy_outside')
+    if (hash) {
+      history.replaceState(null, '', location.pathname)
+      localStorage.removeItem('kpuppy_order')
+      hash = JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(hash[1])))))
+      if (hash.lines) news = hash.lines
+      if (hash.time > 0 && /^\d+:\d*:\d+$/.test(hash.film)) {
+        var progress = JSON.parse(localStorage.getItem('kpuppy_playback_progress') || '{}')
+        progress[hash.film] = { time: Math.floor(hash.time), updatedAt: started }
+        localStorage.setItem('kpuppy_playback_progress', JSON.stringify(progress))
+      }
+    }
+    for (var o = 0; o < news.length && o < 12; o++) say(String(news[o]), 'video')
+  } catch (e) { say('вести из Media Station X не разобрал: ' + e, 'video') }
 })();
