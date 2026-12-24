@@ -1187,6 +1187,7 @@ fn main() {
                 now,
                 unix,
                 lang: app.lang,
+                blocked: app.blocked(),
                 clips: Vec::new(),
                 top_inset: if view.test_banner.is_some() { 30.0 } else { 0.0 },
                 motion: &mut motion,
@@ -2170,6 +2171,23 @@ mod test_build {
                             }
                             None => "{\"ok\":false,\"error\":\"not the made-up KinoPub\"}".to_owned(),
                         },
+                        (c @ (FakeCommand::Classic(_) | FakeCommand::Account(..) | FakeCommand::Blocked(_)), _) => {
+                            use std::sync::atomic::Ordering::Relaxed;
+                            match (fake, c) {
+                                (None, _) => "{\"ok\":false,\"error\":\"not the made-up KinoPub\"}".to_owned(),
+                                (Some(f), c) => {
+                                    match c {
+                                        FakeCommand::Classic(status) => f.bad_classic.store(status, Relaxed),
+                                        FakeCommand::Blocked(on) => f.blocked.store(on, Relaxed),
+                                        FakeCommand::Account(active, devices) => {
+                                            *f.account.lock().unwrap_or_else(|e| e.into_inner()) = (active, devices);
+                                        }
+                                        _ => {}
+                                    }
+                                    "{\"ok\":true}".to_owned()
+                                }
+                            }
+                        }
                         (FakeCommand::Next, Some(m)) => match std::fs::write(&m, "1") {
                             Ok(()) => "{\"ok\":true,\"next_launch\":\"fake\"}".to_owned(),
                             Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e.to_string())),

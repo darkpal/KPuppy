@@ -744,13 +744,7 @@ pub fn stream_url(
     streaming_type: Option<&str>,
     classic: bool,
 ) -> Option<String> {
-    let file = match quality.and_then(|q| files.iter().find(|f| f.quality == q)) {
-        Some(f) => f,
-        None => {
-            let best = QUALITY_ORDER.iter().find_map(|q| files.iter().find(|f| f.quality == *q));
-            best.or(files.first())?
-        }
-    };
+    let file = of_quality(files, quality)?;
     if classic && !file.hls.is_empty() {
         return Some(file.hls.clone());
     }
@@ -759,7 +753,38 @@ pub fn stream_url(
     {
         return Some(file.url(kind).to_owned());
     }
-    ["hls4", "hls2", "hls", "http"].iter().map(|k| file.url(k)).find(|u| !u.is_empty()).map(str::to_owned)
+    KINDS.iter().map(|k| file.url(k)).find(|u| !u.is_empty()).map(str::to_owned)
+}
+
+/// The file of this quality, else the best.
+fn of_quality<'a>(files: &'a [File], quality: Option<&str>) -> Option<&'a File> {
+    let named = quality.and_then(|q| files.iter().find(|f| f.quality == q));
+    let best = || QUALITY_ORDER.iter().find_map(|q| files.iter().find(|f| f.quality == *q));
+    named.or_else(best).or(files.first())
+}
+
+/// The address of one kind only, of the same file as `stream_url`'s.
+pub fn url_of_kind(files: &[File], quality: Option<&str>, kind: &str) -> Option<String> {
+    of_quality(files, quality).map(|f| f.url(kind).to_owned()).filter(|u| !u.is_empty())
+}
+
+/// The kinds a video comes in, the preferred first.
+const KINDS: [&str; 4] = ["hls4", "hls2", "hls", "http"];
+
+/// The kind of this name, if there is one.
+pub fn kind(name: &str) -> Option<&'static str> {
+    KINDS.iter().find(|k| **k == name).copied()
+}
+
+/// The other kinds of the stream at `url`, one of these files', each with
+/// its address.
+pub fn other_kinds(files: &[File], url: &str) -> Vec<(&'static str, String)> {
+    let first_voice = |url: &str| with_audio_index(url, 0);
+    let own = first_voice(url);
+    let is = |file: &File, kind: &str| !file.url(kind).is_empty() && first_voice(file.url(kind)) == own;
+    let Some(file) = files.iter().find(|f| KINDS.iter().any(|k| is(f, k))) else { return Vec::new() };
+    let others = KINDS.iter().filter(|k| !file.url(k).is_empty() && !is(file, k));
+    others.map(|k| (*k, file.url(k).to_owned())).collect()
 }
 
 /// Classic KinoPub HLS chooses the voice by playlist: `master-v1aN`
@@ -1042,6 +1067,31 @@ pub mod tests {
         "directors":[{"id":1,"name":"Режиссёр"}],"actors":[{"id":2,"title":"Актёр"}],
         "videos":[{"id":"501","number":1,"title":"","duration":5400,"watching":{"status":1,"time":5400}},
                   {"id":502,"number":2,"title":"Режиссёрская","duration":6000,"time":1200,"status":0}]}}"#;
+
+    #[test]
+    fn the_other_kinds_are_of_the_same_quality() {
+        let file = |q: &str| File {
+            quality: q.into(),
+            hls: format!("https://c/{q}/master-v1a1.m3u8"),
+            hls4: format!("https://api/{q}/4.m3u8"),
+            http: format!("https://c/{q}/f.mp4"),
+            ..File::default()
+        };
+        let files = [file("720p"), file("1080p")];
+        let kinds = |url: &str| other_kinds(&files, url);
+        let of = |kind: &'static str, url: &str| (kind, url.to_owned());
+        // The third voice of the classic one.
+        assert_eq!(
+            kinds("https://c/1080p/master-v1a3.m3u8"),
+            [of("hls4", "https://api/1080p/4.m3u8"), of("http", "https://c/1080p/f.mp4")]
+        );
+        assert_eq!(
+            kinds("https://api/720p/4.m3u8"),
+            [of("hls", "https://c/720p/master-v1a1.m3u8"), of("http", "https://c/720p/f.mp4")]
+        );
+        assert_eq!(kinds("https://trailers/1.mp4"), []);
+        assert_eq!(other_kinds(&[File::default()], ""), []);
+    }
 
     #[test]
     fn an_address_tells_where_its_server_is() {

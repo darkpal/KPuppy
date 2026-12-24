@@ -13,7 +13,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::details::{self, Device, Folder, MediaLinks, Watching};
-use crate::kinopub::{self, Country, DeviceCode, Genre, Item, Page, Poll, Query, User};
+use crate::kinopub::{self, Country, DeviceCode, Genre, Item, Page, Poll, Query, Standing, User};
 use crate::lists;
 use crate::live;
 use crate::net::{Request, Response, Transport, sanitize_path};
@@ -57,6 +57,8 @@ pub enum Ticket {
     Look,
     /// The player sets the device to another server.
     Server,
+    /// How the account stands.
+    Standing,
     Similar {
         id: u64,
     },
@@ -164,9 +166,15 @@ pub enum Call {
     /// The same asked for anew, whatever is cached: its addresses are no
     /// good any more.
     FreshLinks(String),
-    /// Whether a stream's server gives the app what it does not give the
-    /// media server: for the journal, the answer is not read.
-    Look(String, Duration),
+    /// Whether a stream's servers give the app what they do not give the
+    /// media server, or another kind of the stream (src/live.rs).
+    Look {
+        url: String,
+        kinds: Vec<(&'static str, String)>,
+        limit: Duration,
+    },
+    /// How the account stands, when a stream is refused.
+    Standing,
     Similar(u64),
     WatchingSerials,
     ToggleWatchlist(u64),
@@ -263,7 +271,7 @@ impl Call {
             }
             Call::Tv => Some("tv".into()),
             Call::ClearHistory(_) | Call::CreateFolder(_) | Call::RemoveFolder(_) | Call::Live(_) => None,
-            Call::FreshLinks(_) | Call::Look(..) => None,
+            Call::FreshLinks(_) | Call::Look { .. } | Call::Standing => None,
             Call::DeviceCode
             | Call::Poll(_)
             | Call::Notify(_)
@@ -313,7 +321,8 @@ pub enum Data {
     Folder(Folder),
     Live(live::Found),
     /// How a stream met the app itself.
-    Look(live::Way),
+    Look(live::Seen),
+    Standing(Standing),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -464,8 +473,8 @@ impl Api {
             self.look_at_live(id, url);
             return;
         }
-        if let Call::Look(url, limit) = call {
-            self.look_at_stream(id, url, limit);
+        if let Call::Look { url, kinds, limit } = call {
+            self.look_at_stream(id, url, kinds, limit);
             return;
         }
         let (lock, wake) = &*self.queue;
@@ -494,15 +503,20 @@ impl Api {
     }
 
     /// Asks a stream's server on a thread of its own: it may take long.
-    fn look_at_stream(&self, id: u64, url: String, limit: Duration) {
+    fn look_at_stream(&self, id: u64, url: String, kinds: Vec<(&'static str, String)>, limit: Duration) {
         let (transport, done) = (Arc::clone(&self.transport), self.done.clone());
         let look = move || {
             crate::images::lower_thread_priority();
-            let (way, said) = live::walk(transport.as_ref(), &url, limit);
-            let log = vec![format!("the stream's servers answer the app itself: {said}")];
-            let _ = done.send(Finished { id, answer: Ok(Arc::new(Data::Look(way))), log });
+            let (seen, log) = live::explore(&transport, &url, &kinds, limit);
+            let _ = done.send(Finished { id, answer: Ok(Arc::new(Data::Look(seen))), log });
         };
         let _ = std::thread::Builder::new().name("kpuppy-look".into()).spawn(look);
+    }
+
+    /// The last request found that the connection to KinoPub is cut before
+    /// it begins: a provider blocks it, as it looks.
+    pub fn blocked(&self) -> bool {
+        self.session.blocked()
     }
 
     /// A look at a stream's servers is under way.
@@ -697,7 +711,9 @@ fn send(
         }
     }
     let line = format!("{} {}", request.method, sanitize_path(&request.url));
-    match transport.send(&request) {
+    let answer = transport.send(&request);
+    session.met(&answer);
+    match answer {
         Ok(r) => {
             log.push(format!(
                 "{line} → {} ({} ms, {} KB)",
@@ -887,7 +903,19 @@ fn run(call: &Call, transport: &dyn Transport, session: &Session, base: &str, lo
             Data::Items(details::parse_items(&r.body).map_err(bad)?)
         }
         // Never queued (Api::request).
-        Call::Live(_) | Call::Look(..) | Call::FreshLinks(_) => Data::Done,
+        Call::Live(_) | Call::Look { .. } | Call::FreshLinks(_) => Data::Done,
+        Call::Standing => {
+            let mut ask = |request| ok(send(request, true, transport, session, base, log)?);
+            let active = kinopub::parse_active(&ask(kinopub::user_request(base))?.body);
+            // Less than the subscription, which may tell all.
+            let bound = ask(kinopub::devices_request(base)).ok().and_then(|r| kinopub::parse_devices(&r.body));
+            let says = |known: Option<bool>| known.map_or("not told", |yes| if yes { "active" } else { "ended" });
+            let (devices, browsers) = bound.unzip();
+            let number = |n: Option<usize>| n.map_or("—".to_owned(), |n| n.to_string());
+            let line = format!("devices {}, browsers {}", number(devices), number(browsers));
+            log.push(format!("the account: subscription {}, {line}", says(active)));
+            Data::Standing(Standing { active, devices })
+        }
         Call::Tv => {
             let r = ok(send(lists::tv_request(base), true, transport, session, base, log)?)?;
             Data::Channels(lists::parse_channels(&r.body).map_err(bad)?)
@@ -961,14 +989,51 @@ mod tests {
     fn a_stream_s_server_is_asked_without_a_word_of_its_address() {
         let t = Arc::new(Script::new(vec![answer(403, "")]));
         let mut api = Api::new(t, logged_in(), "https://h".into(), 1);
-        api.request(Call::Look("https://cdn/secret/9.m3u8".into(), Duration::from_secs(1)), Ticket::Look);
+        let url = "https://s1.cdn.net/secret/9.m3u8".to_owned();
+        api.request(Call::Look { url, kinds: vec![], limit: Duration::from_secs(1) }, Ticket::Look);
         assert!(api.looking());
-        assert_eq!(wait(&mut api, 1), [(Ticket::Look, Ok(Arc::new(Data::Look(live::Way::Refused(Some(403))))))]);
+        let seen = live::Seen { way: live::Way::Refused(Some(403)), domains: vec!["cdn.net".into()], kind: None };
+        assert_eq!(wait(&mut api, 1), [(Ticket::Look, Ok(Arc::new(Data::Look(seen))))]);
         assert!(!api.looking());
-        assert_eq!(api.log, ["the stream's servers answer the app itself: playlist 403"]);
+        assert_eq!(api.log, ["the stream's servers answer the app itself: playlist 403 “” from cdn.net"]);
         // The journal keeps all that a real server's answer has to say.
-        let line = "the stream's servers answer the app itself: playlist 200; nginx/1.24, IPv4 of 2 IPv4 and 1 IPv6; level 403";
+        let line = "the stream's servers answer the app itself: playlist 200; level 403 “403 Forbidden” from \
+                    cdn2site.com → cdntogo.net (nginx/1.24, IPv4 after a redirect of 2 IPv4 and 1 IPv6)";
         assert_eq!(crate::journal::sanitize(line), line);
+        let line = "its other kinds: hls4: a piece: 403 from cdn.net · hls2: playlist from cdn.net: no connection";
+        assert_eq!(crate::journal::sanitize(line), line);
+    }
+
+    #[test]
+    fn the_account_s_standing_is_told_without_its_name() {
+        let user = r#"{"user":{"username":"me","subscription":{"active":false,"end_time":1,"days":0}}}"#;
+        let devices = r#"{"devices":[{"id":1,"title":"TV","is_browser":false},{"id":2,"is_browser":true},{"id":3}]}"#;
+        let t =
+            Arc::new(Script::new(vec![answer(200, user), answer(200, devices), answer(200, "{}"), answer(500, "")]));
+        let mut api = Api::new(t, logged_in(), "https://h".into(), 1);
+        api.request(Call::Standing, Ticket::Standing);
+        let known = Standing { active: Some(false), devices: Some(2) };
+        assert_eq!(wait(&mut api, 1), [(Ticket::Standing, Ok(Arc::new(Data::Standing(known))))]);
+        assert_eq!(api.log.last().unwrap(), "the account: subscription ended, devices 2, browsers 1");
+        api.request(Call::Standing, Ticket::Standing);
+        assert_eq!(wait(&mut api, 1), [(Ticket::Standing, Ok(Arc::new(Data::Standing(Standing::default()))))]);
+        assert_eq!(api.log.last().unwrap(), "the account: subscription not told, devices —, browsers —");
+        for line in &api.log {
+            assert_eq!(&crate::journal::sanitize(line), line);
+        }
+    }
+
+    #[test]
+    fn a_provider_that_blocks_kinopub_is_known_by_the_cut_handshake() {
+        let cut = || Err(crate::net::NetError::Cut("tls connection init failed".into()));
+        let nobody = || Err(crate::net::NetError::Connection("Dns Failed".into()));
+        let t = Arc::new(Script::new(vec![cut(), nobody(), answer(500, "")]));
+        let mut api = Api::new(t, logged_in(), "https://h".into(), 1);
+        for blocked in [true, true, false] {
+            api.request(Call::User, Ticket::User);
+            wait(&mut api, 1);
+            assert_eq!(api.blocked(), blocked);
+        }
     }
 
     #[test]

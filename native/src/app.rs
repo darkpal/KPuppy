@@ -511,6 +511,12 @@ impl App {
     }
 
     /// The interface language changed (the TV's setting arrived).
+    /// KinoPub's server is there, but connections to it are cut before they
+    /// begin.
+    pub fn blocked(&self) -> bool {
+        self.api.as_ref().is_some_and(Api::blocked)
+    }
+
     pub fn set_language(&mut self, lang: Lang, now: f64) {
         if lang != self.lang {
             self.journal.log(ms(now), "info", &format!("interface language {}", lang.code()));
@@ -2543,10 +2549,8 @@ mod tests {
         app.connect(Network { transport, base, dir: None, hardware: String::new(), photos: None }, 0.0);
         let look = |app: &mut App| {
             let api = app.api.as_mut().unwrap();
-            api.request(
-                Call::Look("https://cdn/secret/9.m3u8".into(), std::time::Duration::from_secs(1)),
-                Ticket::Look,
-            );
+            let url = "https://cdn/secret/9.m3u8".to_owned();
+            api.request(Call::Look { url, kinds: vec![], limit: std::time::Duration::from_secs(1) }, Ticket::Look);
         };
         app.untold.push(("refused".into(), 1.0));
         app.update(1.0);
@@ -2557,7 +2561,7 @@ mod tests {
         while app.api.as_ref().unwrap().looking() && begun.elapsed().as_secs() < 5 {
             app.network(1.2);
         }
-        let found = |e: &crate::journal::Entry| e.text.ends_with("answer the app itself: playlist 403");
+        let found = |e: &crate::journal::Entry| e.text.ends_with("answer the app itself: playlist 403 “” from cdn");
         assert!(app.journal.entries().any(found));
         app.update(1.3);
         assert!(app.untold.is_empty());

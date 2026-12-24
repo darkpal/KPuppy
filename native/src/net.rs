@@ -7,8 +7,9 @@
 //! numbers replaced by `{id}` and the names of query parameters, never their
 //! values, headers or bodies.
 
+use std::collections::HashMap;
 use std::io::Read;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,6 +59,9 @@ pub enum NetError {
     Timeout,
     /// DNS, connection refused, TLS and the like; the text is the cause.
     Connection(String),
+    /// The server is there, but the encrypted connection to it is cut before
+    /// it begins: what providers do to a site they block.
+    Cut(String),
     TooLarge,
 }
 
@@ -65,7 +69,7 @@ impl std::fmt::Display for NetError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             NetError::Timeout => f.write_str("timeout"),
-            NetError::Connection(e) => write!(f, "no connection: {e}"),
+            NetError::Connection(e) | NetError::Cut(e) => write!(f, "no connection: {e}"),
             NetError::TooLarge => f.write_str("response too large"),
         }
     }
@@ -84,11 +88,21 @@ pub trait Transport: Send + Sync {
         Ok((r.status, Some(r.body.len() as u64), Box::new(std::io::Cursor::new(r.body))))
     }
 
-    /// Gets a page within `limit` and tells who gave it, for the journal: the
-    /// server's kind and the way there, nothing of the address.
-    fn ask(&self, url: &str, _limit: Duration) -> Result<(Response, String), NetError> {
-        Ok((self.send(&Request::get(url.to_owned()))?, String::new()))
+    /// Gets a page within `limit` and tells who gave it.
+    fn ask(&self, url: &str, _limit: Duration) -> Result<(Response, Giver), NetError> {
+        let giver = Giver { said: String::new(), host: host(url).to_owned() };
+        Ok((self.send(&Request::get(url.to_owned()))?, giver))
     }
+}
+
+/// Who gave a page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Giver {
+    /// For the journal: the server's kind and the way there, nothing of the
+    /// address.
+    pub said: String,
+    /// The host, after any redirects.
+    pub host: String,
 }
 
 /// Bodies larger than this are refused (an API page is under 200 KB, a
@@ -139,8 +153,20 @@ impl ureq::TlsConnector for Handshake {
     }
 }
 
+/// A connection that is kept may have been closed by its server after so
+/// long, and what is sent over it is lost (a report of 24 Dec 2026, in the
+/// end sent by hand again). ureq asks once more by itself, but never sends a
+/// body twice.
+const STALE: Duration = Duration::from_secs(15);
+
 pub struct Http {
     agent: ureq::Agent,
+    /// Keeps no connection: for what has a body, where the last request to
+    /// the host was long ago.
+    fresh: ureq::Agent,
+    stale: Duration,
+    /// When each host was last asked.
+    asked: Mutex<HashMap<String, Instant>>,
     /// For what is read as it comes: no limit for the whole of it.
     long: ureq::Agent,
     user_agent: String,
@@ -161,27 +187,40 @@ impl Http {
     }
 
     fn with(limit: Duration, connect: Duration, insist: bool, user_agent: String) -> Http {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(connect)
-            .tls_connector(Handshake::within(connect))
-            .timeout(limit)
-            .max_idle_connections_per_host(4)
-            .build();
+        let ordinary = |kept: usize| {
+            ureq::AgentBuilder::new()
+                .timeout_connect(connect)
+                .tls_connector(Handshake::within(connect))
+                .timeout(limit)
+                .max_idle_connections_per_host(kept)
+                .build()
+        };
+        let (agent, fresh) = (ordinary(4), ordinary(0));
         let long = ureq::AgentBuilder::new()
             .timeout_connect(connect * 2)
             .tls_connector(Handshake::within(connect * 2))
             .timeout_read(Duration::from_secs(15))
             .build();
         // Time for a second one after a first that hung.
-        Http { agent, long, user_agent, insist: insist.then_some(connect * 8 / 5) }
+        let insist = insist.then_some(connect * 8 / 5);
+        Http { agent, fresh, stale: STALE, asked: Mutex::default(), long, user_agent, insist }
+    }
+
+    /// The agent for a request, by when its host was asked last.
+    fn agent_for(&self, request: &Request) -> &ureq::Agent {
+        let Ok(mut asked) = self.asked.lock() else { return &self.fresh };
+        let last = asked.insert(host(&request.url).to_owned(), Instant::now());
+        let kept = last.is_some_and(|at| at.elapsed() < self.stale);
+        if request.body.is_some() && !kept { &self.fresh } else { &self.agent }
     }
 }
 
 impl Http {
-    fn fetch(&self, request: &Request, limit: Option<Duration>) -> Result<(Response, String), NetError> {
+    fn fetch(&self, request: &Request, limit: Option<Duration>) -> Result<(Response, Giver), NetError> {
         let started = Instant::now();
+        let agent = self.agent_for(request);
         let attempt = || {
-            let mut call = self.agent.request(request.method, &request.url).set("User-Agent", &self.user_agent);
+            let mut call = agent.request(request.method, &request.url).set("User-Agent", &self.user_agent);
             if let Some(limit) = limit {
                 call = call.timeout(limit);
             }
@@ -223,6 +262,8 @@ impl Http {
                 let text = t.to_string();
                 return Err(if text.contains("timed out") || text.contains("Timeout") {
                     NetError::Timeout
+                } else if text.contains(NO_HANDSHAKE) {
+                    NetError::Cut(first_line(&text))
                 } else {
                     NetError::Connection(first_line(&text))
                 });
@@ -249,9 +290,9 @@ impl Transport for Http {
         self.fetch(request, None).map(|(response, _)| response)
     }
 
-    fn ask(&self, url: &str, limit: Duration) -> Result<(Response, String), NetError> {
-        let (response, who) = self.fetch(&Request::get(url.to_owned()), Some(limit))?;
-        Ok((response, format!("{who}{}", ways_to(url))))
+    fn ask(&self, url: &str, limit: Duration) -> Result<(Response, Giver), NetError> {
+        let (response, giver) = self.fetch(&Request::get(url.to_owned()), Some(limit))?;
+        Ok((response, Giver { said: format!("{}{}", giver.said, ways_to(url)), ..giver }))
     }
 
     fn open(&self, url: &str) -> Result<Open, NetError> {
@@ -271,24 +312,47 @@ pub fn host(url: &str) -> &str {
     rest.split(['/', '?', '#']).next().unwrap_or("")
 }
 
+/// The name a host's owner has registered ("cdn.net" of "s7.eu.cdn.net"):
+/// what a VPN's list of sites holds. An address of numbers stays as it is.
+pub fn domain(host: &str) -> &str {
+    let host = host.rsplit('@').next().unwrap_or(host);
+    let host = host.split(':').next().unwrap_or(host);
+    if host.split('.').all(|part| part.parse::<u8>().is_ok()) {
+        return host;
+    }
+    let mut dots = host.rmatch_indices('.').map(|(at, _)| at);
+    let (Some(last), second, third) = (dots.next(), dots.next(), dots.next()) else { return host };
+    // "site.co.uk": the name before a short one.
+    let short = second.is_some_and(|second| last - second <= 4 && host.len() - last <= 3);
+    match (short, second, third) {
+        (true, _, Some(at)) | (false, Some(at), _) => &host[at + 1..],
+        _ => host,
+    }
+}
+
+/// What ureq says when the server takes the connection and the encryption
+/// does not begin: no answer to it in time, or the connection is dropped.
+const NO_HANDSHAKE: &str = "tls connection init failed";
+
 /// The kind of the server that answered, and whether over IPv4 or IPv6.
-fn who(r: &ureq::Response, asked: &str) -> String {
+fn who(r: &ureq::Response, asked: &str) -> Giver {
     let plain = |c: &char| c.is_ascii_alphanumeric() || " ./-".contains(*c);
     let kind: String = r.header("Server").unwrap_or("no name").chars().filter(plain).take(24).collect();
     let way = if r.remote_addr().is_ipv4() { "IPv4" } else { "IPv6" };
-    let moved = if host(r.get_url()) == host(asked) { "" } else { " after a redirect" };
-    format!("{kind}, {way}{moved}")
+    let host_now = host(r.get_url());
+    let moved = if host_now == host(asked) { "" } else { " after a redirect" };
+    Giver { said: format!("{kind}, {way}{moved}"), host: host_now.to_owned() }
 }
 
-/// How many addresses the server's name has: the media server may take
-/// another way than the app.
+/// How many addresses the server's name has, if IPv6 ones are among them:
+/// the media server may take another way than the app.
 fn ways_to(url: &str) -> String {
     use std::net::ToSocketAddrs;
     let host = host(url).rsplit('@').next().unwrap_or("");
     let found = if host.contains(':') { host.to_socket_addrs() } else { (host, 443).to_socket_addrs() };
     let Ok(found) = found else { return String::new() };
     let (v4, v6): (Vec<_>, Vec<_>) = found.partition(|a| a.is_ipv4());
-    format!(" of {} IPv4 and {} IPv6", v4.len(), v6.len())
+    if v6.is_empty() { String::new() } else { format!(" of {} IPv4 and {} IPv6", v4.len(), v6.len()) }
 }
 
 fn first_line(s: &str) -> String {
@@ -469,6 +533,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
         assert_eq!(tries(&count), 2);
         assert!(!error.to_string().contains("items/77"), "{error}");
+        assert!(matches!(error, NetError::Cut(_)), "blocked, as it looks: {error:?}");
         // What is asked for in passing waits once.
         Http::with(Duration::from_secs(20), short, false, "test".into()).send(&get).unwrap_err();
         assert_eq!(tries(&count), 3);
@@ -478,7 +543,8 @@ mod tests {
     fn a_connection_that_breaks_off_is_tried_again_but_nothing_is_sent_twice() {
         let (port, count) = server(drop);
         let http = Http::new("test".into());
-        http.send(&Request::get(format!("https://127.0.0.1:{port}/"))).unwrap_err();
+        let error = http.send(&Request::get(format!("https://127.0.0.1:{port}/"))).unwrap_err();
+        assert!(matches!(error, NetError::Cut(_)), "{error:?}");
         assert_eq!(tries(&count), 3, "the handshake: nothing was sent yet");
         // The server read the request, and may have done what it says.
         let (port, count) = server(|mut c| {
@@ -486,6 +552,29 @@ mod tests {
         });
         http.send(&Request::post(format!("http://127.0.0.1:{port}/"), Body::Form("a=1".into()))).unwrap_err();
         assert_eq!(tries(&count), 1);
+    }
+
+    /// A server that has forgotten a connection and drops what comes over it.
+    #[test]
+    fn a_body_is_not_sent_over_a_connection_that_may_be_forgotten() {
+        use std::io::Write;
+        let (port, count) = server(|mut c| {
+            std::thread::spawn(move || {
+                let _ = c.read(&mut [0; 1024]);
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                let _ = c.read(&mut [0; 1024]);
+            });
+        });
+        let mut http = Http::new("test".into());
+        let url = format!("http://127.0.0.1:{port}/");
+        let post = || Request::post(url.clone(), Body::Form("a=1".into()));
+        assert!(http.send(&Request::get(url.clone())).unwrap().ok());
+        // Soon after another request it is believed in: lost.
+        assert!(matches!(http.send(&post()), Err(NetError::Connection(_))));
+        assert!(http.send(&Request::get(url.clone())).unwrap().ok());
+        http.stale = Duration::ZERO;
+        assert!(http.send(&post()).unwrap().ok());
+        assert_eq!(tries(&count), 3);
     }
 
     #[test]
@@ -500,8 +589,19 @@ mod tests {
         let url = format!("http://127.0.0.1:{port}/secret/9.m3u8");
         let (r, who) = Http::new("test".into()).ask(&url, Duration::from_secs(5)).unwrap();
         assert_eq!((r.status, r.body.as_slice()), (403, &b"no"[..]));
-        assert_eq!(who, "nginx/1.24 https//x.y, IPv4 of 1 IPv4 and 0 IPv6");
+        assert_eq!(who, Giver { said: "nginx/1.24 https//x.y, IPv4".into(), host: format!("127.0.0.1:{port}") });
         assert_eq!(host("https://a.b:8/c?d"), "a.b:8");
+        for (host, name) in [
+            ("s7.eu.cdn.net:443", "cdn.net"),
+            ("cdn.net", "cdn.net"),
+            ("a.site.co.uk", "site.co.uk"),
+            ("203.0.113.7:80", "203.0.113.7"),
+            ("me:pass@s.cdn.net", "cdn.net"),
+            ("localhost", "localhost"),
+            ("", ""),
+        ] {
+            assert_eq!(domain(host), name, "{host}");
+        }
     }
 
     /// The handshake with its own limit and the certificates inside, with
@@ -521,7 +621,7 @@ mod tests {
             }
             let (r, who) = answer.unwrap();
             assert!(r.ok() && !r.body.is_empty(), "{url}: {}", r.status);
-            println!("{url}: {} after {:?}, {who}", r.status, r.elapsed);
+            println!("{url}: {} after {:?}, {}", r.status, r.elapsed, who.said);
             // The connection is kept for the next one.
             let again = http.send(&Request::get(url.into())).unwrap();
             println!("again after {:?}", again.elapsed);

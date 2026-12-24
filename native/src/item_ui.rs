@@ -200,11 +200,11 @@ fn face_key(p: &Painter, url: &str) -> ImageKey {
 
 /// Nothing of the title is known yet: a ring, or why it did not come.
 fn draw_unknown(p: &mut Painter, page: &ItemPage, view: (f32, f32)) {
-    let lang = p.lang;
     match page.failure() {
         Some(_) => {
-            p.text_box(REGULAR, 56.0, 68.0, LEFT, 380.0, tr(lang, "errorLoading"), WHITE, 1500.0);
-            for (i, line) in p.lines(REGULAR, 28.0, tr(lang, "loadingFailedHint"), 920.0, 3).iter().enumerate() {
+            let (title, text) = crate::browse_ui::trouble(p, "errorLoading", "loadingFailedHint");
+            p.text_box(REGULAR, 56.0, 68.0, LEFT, 380.0, title, WHITE, 1500.0);
+            for (i, line) in p.lines(REGULAR, 28.0, text, 920.0, 3).iter().enumerate() {
                 p.text_box(REGULAR, 28.0, 42.0, LEFT, 466.0 + 42.0 * i as f32, line, theme::TEXT_BODY, 940.0);
             }
         }
@@ -994,7 +994,11 @@ fn draw_episodes(p: &mut Painter, page: &SeasonsPage, live: bool, view: (f32, f3
     let Some(d) = page.details.as_ref() else {
         match &page.failed {
             Some(_) => {
-                p.text_box(REGULAR, 44.0, 56.0, LEFT, 400.0, tr(lang, "errorLoading"), theme::TEXT_2, 1500.0);
+                let (title, text) = crate::browse_ui::trouble(p, "errorLoading", "loadingFailedHint");
+                p.text_box(REGULAR, 44.0, 56.0, LEFT, 400.0, title, theme::TEXT_2, 1500.0);
+                for (i, line) in p.lines(REGULAR, 28.0, text, 920.0, 3).iter().enumerate() {
+                    p.text_box(REGULAR, 28.0, 42.0, LEFT, 472.0 + 42.0 * i as f32, line, theme::TEXT_BODY, 940.0);
+                }
             }
             None => look::waiting(p, view.0 / 2.0, view.1 / 2.0, 30.0, theme::TEXT_2),
         }

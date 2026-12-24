@@ -104,6 +104,13 @@ pub enum FakeCommand {
     /// The servers with these ids answer with this status; none: all give
     /// their videos.
     Servers(u32, Vec<u64>),
+    /// The usual kinds of a stream are answered with this status, the others
+    /// come; 0: all come.
+    Classic(u32),
+    /// Whether the subscription is active, and how many devices are bound.
+    Account(bool, u32),
+    /// Connections to it are cut, as by a provider.
+    Blocked(bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -175,6 +182,12 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
                     ("refuse", [Some(n @ 0..=1000), Some(status @ (0 | 1 | 200..=599))]) => {
                         Command::Fake(FakeCommand::Refuse(*n, *status))
                     }
+                    ("classic", []) => Command::Fake(FakeCommand::Classic(0)),
+                    ("classic", [Some(status @ 200..=599)]) => Command::Fake(FakeCommand::Classic(*status)),
+                    ("account", [Some(active @ 0..=1), Some(devices @ 0..=99)]) => {
+                        Command::Fake(FakeCommand::Account(*active == 1, *devices))
+                    }
+                    ("blocked", [Some(on @ 0..=1)]) => Command::Fake(FakeCommand::Blocked(*on == 1)),
                     ("servers", [Some(status @ (0 | 1 | 200..=599)), ids @ ..]) if ids.iter().all(Option::is_some) => {
                         Command::Fake(FakeCommand::Servers(
                             *status,
@@ -182,7 +195,8 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
                         ))
                     }
                     _ => {
-                        let known = "next, off, state, slow:<ms>, refuse:<n>:<status> or servers:<status>:<id>:…";
+                        let known = "next, off, state, slow:<ms>, refuse:<n>:<status>, servers:<status>:<id>:…, \
+                                     classic:<status>, account:<0 or 1>:<devices> or blocked:<0 or 1>";
                         return Err(format!("FAKE {other}: {known}"));
                     }
                 }
@@ -566,6 +580,11 @@ mod tests {
         assert_eq!(servers("FAKE servers:403:8:7"), Ok(Command::Fake(FakeCommand::Servers(403, vec![8, 7]))));
         assert_eq!(servers("FAKE servers:403"), Ok(Command::Fake(FakeCommand::Servers(403, vec![]))));
         assert_eq!(servers("FAKE servers:403:x"), Err(()));
+        assert_eq!(servers("FAKE classic:403"), Ok(Command::Fake(FakeCommand::Classic(403))));
+        assert_eq!(servers("FAKE classic"), Ok(Command::Fake(FakeCommand::Classic(0))));
+        assert_eq!(servers("FAKE account:0:7"), Ok(Command::Fake(FakeCommand::Account(false, 7))));
+        assert_eq!(servers("FAKE blocked:1"), Ok(Command::Fake(FakeCommand::Blocked(true))));
+        assert_eq!(servers("FAKE blocked:2"), Err(()));
         assert_eq!(parse_command("PLAY stop"), Ok(Command::Play(PlayCommand::Stop)));
         assert_eq!(parse_command("PLAY pause"), Ok(Command::Play(PlayCommand::Pause)));
         assert_eq!(parse_command("PLAY seek 90.5"), Ok(Command::Play(PlayCommand::Seek(90.5))));

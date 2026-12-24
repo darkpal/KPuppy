@@ -42,6 +42,10 @@ const PATIENCE: Duration = Duration::from_secs(15);
 const AT_ONCE: Duration = Duration::from_secs(4);
 /// What is kept goes once the first pages have loaded, s.
 const AFTER_START: f64 = 8.0;
+/// A report that does not go is sent again after so long: somebody waits
+/// for its number.
+const REPORT_AGAIN: [Duration; 2] =
+    if cfg!(test) { [Duration::ZERO; 2] } else { [Duration::from_secs(1), Duration::from_secs(4)] };
 /// Errors told of in one run: the first ones say enough.
 const TROUBLES: usize = 3;
 
@@ -461,7 +465,17 @@ fn deliver(http: &dyn Transport, address: &str, dir: Option<&Path>, parcel: Parc
             }
             ("an error", None, result)
         }
-        Parcel::Report(id, envelope) => ("a report", Some(id), post(http, address, envelope)),
+        Parcel::Report(id, envelope) => {
+            let mut result = post(http, address, envelope.clone());
+            for wait in REPORT_AGAIN {
+                if !result.as_ref().is_err_and(|not| not.later) {
+                    break;
+                }
+                std::thread::sleep(wait);
+                result = post(http, address, envelope.clone());
+            }
+            ("a report", Some(id), result)
+        }
     };
     let how = result.as_ref().map_or_else(|not| format!("was not sent: {}", not.why), |()| "was sent".to_owned());
     (report, result.is_ok(), format!("{what} {how} ({} ms)", begun.elapsed().as_millis()))
@@ -707,9 +721,14 @@ mod tests {
         let head: Value = serde_json::from_str(text.lines().nth(3).unwrap()).unwrap();
         assert_eq!((head["filename"].as_str(), head["length"].as_u64()), (Some("report-7K2M9Q.txt"), Some(21)));
         assert!(text.ends_with("## Summary\nuptime 5 s\n"));
-        let mut t = Telling::new(Teller::new(PLACE, about(), true, None), Some(Post::new(0)));
-        t.report("7K2M9Q", &report);
-        assert_eq!(wait(&mut t, 1.0), [("7K2M9Q".to_owned(), Sending::Failed)]);
+        // Without a network it is tried a few times; what is no good, once.
+        for (status, times) in [(0, 3), (400, 1)] {
+            let nobody = Post::new(status);
+            let mut t = Telling::new(Teller::new(PLACE, about(), true, None), Some(nobody.clone()));
+            t.report("7K2M9Q", &report);
+            assert_eq!(wait(&mut t, 1.0), [("7K2M9Q".to_owned(), Sending::Failed)]);
+            assert_eq!(nobody.events().len(), times);
+        }
         // A build without an address.
         let mut t = Telling::new(Teller::new("", about(), true, None), None);
         assert_eq!(t.report("7K2M9Q", &report), Sending::Nowhere);

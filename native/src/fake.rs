@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::net::{Body, Http, NetError, Open, Request, Response, Transport};
+use crate::net::{Body, Giver, Http, NetError, Open, Request, Response, Transport};
 use crate::showcase::Showcase;
 
 /// Reserved, so nothing that slips past the fake can reach a real server.
@@ -163,6 +163,14 @@ pub struct Fake {
     /// FAKE servers:<status>:<id>…: these servers answer so, to every
     /// address made while the device is set to one of them.
     pub bad_servers: Mutex<(u32, Vec<u64>)>,
+    /// FAKE classic:<status>: the usual kinds of a stream are of a server
+    /// that answers so, the others come; 0 with no status.
+    pub bad_classic: std::sync::atomic::AtomicU32,
+    /// FAKE account:<0 or 1>:<n>: whether the subscription is active, and
+    /// how many devices the account has.
+    pub account: Mutex<(bool, u32)>,
+    /// FAKE blocked:<0 or 1>: connections to it are cut.
+    pub blocked: std::sync::atomic::AtomicBool,
     /// The servers of the public streams are real, and so is a look at them.
     net: OnceLock<Http>,
 }
@@ -349,6 +357,9 @@ impl Fake {
             refuse: Default::default(),
             refuse_with: 403.into(),
             bad_servers: Mutex::default(),
+            bad_classic: Default::default(),
+            account: Mutex::new((true, 2)),
+            blocked: Default::default(),
             net: OnceLock::new(),
         };
         if let Some(showcase) = Showcase::from_env() {
@@ -680,7 +691,15 @@ impl Fake {
                     let bipbop = BIPBOP.rsplit_once('/').map_or(BIPBOP, |(folder, _)| folder);
                     files = files.replace(MUX, &there).replace(bipbop, &there);
                 }
-                let files: Value = serde_json::from_str(&files).unwrap_or_default();
+                let mut files: Value = serde_json::from_str(&files).unwrap_or_default();
+                let status = self.bad_classic.load(Relaxed);
+                for url in files.as_array_mut().into_iter().flatten().map(|f| &mut f["url"]) {
+                    for kind in ["hls", "http"] {
+                        if status > 0 && url[kind].is_string() {
+                            url[kind] = format!("{}/refused-{status}/{kind}.m3u8", refusing()).into();
+                        }
+                    }
+                }
                 json_response(json!({"id": num("mid"), "files": files, "subtitles": v["subtitles"]}))
             }
             "/v1/watching/movies" => {
@@ -761,9 +780,18 @@ impl Fake {
             "/v1/countries" => {
                 json_response(json!({"items": [{"id": 1, "title": "США"}, {"id": 2, "title": "Франция"}]}))
             }
-            "/v1/user" => json_response(
-                json!({"user": {"username": if self.showcase.is_some() { "kpuppy" } else { "fake" }, "avatar": "", "subscription": {"active": true, "end_time": 1798761600, "days": 99}}}),
-            ),
+            "/v1/user" => {
+                let (active, _) = *self.account.lock().unwrap_or_else(|e| e.into_inner());
+                let name = if self.showcase.is_some() { "kpuppy" } else { "fake" };
+                let subscription =
+                    json!({"active": active, "end_time": 1798761600, "days": if active { 99 } else { 0 }});
+                json_response(json!({"user": {"username": name, "avatar": "", "subscription": subscription}}))
+            }
+            "/v1/device" => {
+                let (_, devices) = *self.account.lock().unwrap_or_else(|e| e.into_inner());
+                let devices: Vec<Value> = (1..=devices).map(|id| json!({"id": id, "is_browser": false})).collect();
+                json_response(json!({"status": 200, "devices": devices}))
+            }
             "/v1/bookmarks" => {
                 let items: Vec<Value> = s
                     .folder_names
@@ -1088,16 +1116,19 @@ impl Transport for Fake {
             return Err(NetError::Connection("the made-up KinoPub answers only its own addresses".into()));
         };
         let path = rest.split('?').next().unwrap_or("");
+        if self.blocked.load(std::sync::atomic::Ordering::Relaxed) && !path.starts_with("/posters/") {
+            return Err(NetError::Cut("made up: no handshake".into()));
+        }
         match request.method {
             "POST" => self.post(path, rest, request.body.as_ref()),
             _ => self.get(path, rest),
         }
     }
 
-    fn ask(&self, url: &str, limit: std::time::Duration) -> Result<(Response, String), NetError> {
+    fn ask(&self, url: &str, limit: std::time::Duration) -> Result<(Response, Giver), NetError> {
         match self.real(url) {
             Some(net) => net.ask(url, limit),
-            None => Ok((self.made_up(url)?, String::new())),
+            None => Ok((self.made_up(url)?, Giver { host: crate::net::host(url).to_owned(), said: String::new() })),
         }
     }
 

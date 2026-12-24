@@ -444,6 +444,57 @@ class PlayerRun(Scenario):
         self.press("Back", pause=0.8)
         self.press("Back", pause=0.5)
 
+    def kinds(self):
+        """The usual kind of a stream is refused, another one comes: it is
+        played at once, the server stays, and the next film begins with it."""
+        label = "kinds"
+        if self.real:
+            return
+        state = lambda: self.c.call("FAKE state").get("fake") or {}
+        first = state().get("server")
+        self.c.call("FAKE classic:403")
+        if self.open_title("concerts", 3) and self.start_playing(label) is not None:
+            self.check(label + ": another kind is played", self.player().get("stream") == "hls", str(self.player().get("stream")))
+            self.check(label + ": the server stays", state().get("server") == first, str(state().get("server")))
+            self.position_moves(label, seconds=2.0)
+        self.leave(label, "card")
+        self.press("Back", pause=0.5)
+        if self.open_title("concerts", 4):
+            took = self.start_playing(label + ", the next film")
+            self.check(label + ": the next film begins with it", took is not None and took < 1.5, "{} s".format(took))
+        self.leave(label, "card")
+        self.press("Back", pause=0.5)
+        self.c.call("FAKE classic")
+
+    def account(self):
+        """All servers refuse, as the subscription is not active: that is
+        told instead of a search. Else the page tells of too many devices."""
+        label = "account"
+        if self.real:
+            return
+        state = lambda: self.c.call("FAKE state").get("fake") or {}
+        for section, account, expected in (("concerts", "0:2", "failed-unpaid"), ("3d", "1:7", "failed-refused-403")):
+            name = "{} {}".format(label, account)
+            self.c.call("FAKE account:" + account)
+            self.c.call("FAKE servers:403:7:8:9")
+            had = state().get("server")
+            if not self.open_title(section, 2):
+                return
+            time.sleep(1.0)
+            t0 = time.monotonic()
+            self.press("OK", pause=0.05)
+            p = self.wait_player(lambda p: str(p.get("phase")).startswith("failed"), 40.0, "failed")
+            took = time.monotonic() - t0
+            self.check(name + ": it is told", p.get("phase") == expected and took < 10, "{} after {:.1f} s".format(p.get("phase"), took))
+            time.sleep(1.0)
+            self.snapshot("account-" + account.replace(":", "-"), self.info)
+            self.check(name + ": the device keeps its server", state().get("server") == had, str(state().get("server")))
+            self.c.call("FAKE servers:403")
+            self.c.call("FAKE account:1:2")
+            self.start_playing(name + ", «Retry»")
+            self.leave(name, "card")
+            self.press("Back", pause=0.5)
+
     # ---- The film ----
 
     def film(self):
@@ -668,6 +719,10 @@ def run(args):
                 s.silent()
             if "servers" in args.parts:
                 s.servers()
+            if "kinds" in args.parts:
+                s.kinds()
+            if "account" in args.parts:
+                s.account()
         except Stop as e:
             s.check("guard", False, str(e))
         except ControlError as e:
@@ -679,7 +734,7 @@ def run(args):
         if args.kinopub == "fake":
             state = control.call("FAKE state").get("fake") or {}
             summary["fake"] = state
-            if not args.parts <= {"silent", "servers"}:
+            if not args.parts <= {"silent", "servers", "kinds", "account"}:
                 s.check("progress reached KinoPub", state.get("marks", 0) > 0, "{} marks".format(state.get("marks")))
         summary["checks"] = s.checks
         summary["memory"] = s.memory

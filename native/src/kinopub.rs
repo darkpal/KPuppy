@@ -470,6 +470,46 @@ pub fn parse_user(body: &[u8]) -> Result<User, String> {
     })
 }
 
+/// How the account stands: what decides whether it gets any video.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Standing {
+    /// The subscription; None if KinoPub does not say.
+    pub active: Option<bool>,
+    /// Devices bound to the account, this one with them, browsers apart.
+    pub devices: Option<usize>,
+}
+
+/// KinoPub lets an account have so many devices, its users say (4PDA, the
+/// Dune forum); browsers have as many of their own.
+pub const DEVICES: usize = 5;
+
+impl Standing {
+    /// More devices than it may have, and how many.
+    pub fn crowded(&self) -> Option<usize> {
+        self.devices.filter(|n| *n > DEVICES)
+    }
+}
+
+/// Whether the subscription is active, if the answer tells.
+pub fn parse_active(body: &[u8]) -> Option<bool> {
+    let v = parse(body).ok()?;
+    let active = v["user"]["subscription"].get("active")?;
+    active.as_bool().or_else(|| active.as_f64().map(|n| n > 0.0))
+}
+
+pub fn devices_request(base: &str) -> Request {
+    Request::get(format!("{base}/v1/device"))
+}
+
+/// The devices of an account and, apart, its browsers.
+pub fn parse_devices(body: &[u8]) -> Option<(usize, usize)> {
+    let v = parse(body).ok()?;
+    let all = v["devices"].as_array()?;
+    let browser = |d: &&Value| d["is_browser"].as_bool().unwrap_or(num(&d["is_browser"]) > 0.0);
+    let browsers = all.iter().filter(browser).count();
+    Some((all.len() - browsers, browsers))
+}
+
 // ---------- Device login (OAuth device flow) ----------
 
 #[derive(Clone, Debug, PartialEq)]

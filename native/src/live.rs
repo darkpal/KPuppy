@@ -19,7 +19,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::net::{NetError, Request, Transport};
+use crate::net::{NetError, Request, Transport, domain, host};
 
 /// How long a channel may take to answer: KinoPub starts some of them only
 /// when asked.
@@ -113,48 +113,157 @@ pub enum Way {
     Cut,
 }
 
+/// What the app found where a film's stream comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seen {
+    pub way: Way,
+    /// The domains of the servers that were asked, that of the stream's
+    /// address first.
+    pub domains: Vec<String>,
+    /// If the stream does not come: another kind of it that does.
+    pub kind: Option<&'static str>,
+}
+
+/// The other kinds of a stream are waited for this long after its own way
+/// is known.
+const OTHERS: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 3000 });
+
+/// Goes the way of a stream that did not play, and at the same time those of
+/// its other `kinds`, each with its address: their servers may be others.
+/// What was found, and the journal's lines, without an address. Each answer
+/// has `limit` to come.
+pub fn explore(
+    transport: &Arc<dyn Transport>,
+    url: &str,
+    kinds: &[(&'static str, String)],
+    limit: Duration,
+) -> (Seen, Vec<String>) {
+    let (tell, hear) = std::sync::mpsc::channel();
+    for (i, (_, url)) in kinds.iter().enumerate() {
+        let (transport, url, tell) = (Arc::clone(transport), url.clone(), tell.clone());
+        let go = move || {
+            crate::images::lower_thread_priority();
+            let _ = tell.send((i, walk(transport.as_ref(), &url, limit)));
+        };
+        let _ = std::thread::Builder::new().name("kpuppy-kind".into()).spawn(go);
+    }
+    drop(tell);
+    let own = walk(transport.as_ref(), url, limit);
+    let mut log = vec![format!("the stream's servers answer the app itself: {}", own.steps.join("; "))];
+    let mut seen = Seen { way: own.way, domains: own.domains, kind: None };
+    if own.way == Way::Open || kinds.is_empty() {
+        return (seen, log);
+    }
+    let mut others: Vec<Option<Walk>> = kinds.iter().map(|_| None).collect();
+    let until = Instant::now() + OTHERS;
+    while let Ok((i, walk)) = hear.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        others[i] = Some(walk);
+    }
+    let said = kinds.iter().zip(&others).map(|((kind, _), walk)| {
+        let last = walk.as_ref().and_then(|w| w.steps.last());
+        format!("{kind}: {}", last.map_or("no answer yet", String::as_str))
+    });
+    log.push(format!("its other kinds: {}", said.collect::<Vec<_>>().join(" · ")));
+    for ((kind, _), walk) in kinds.iter().zip(others) {
+        let Some(walk) = walk else { continue };
+        if walk.way == Way::Open && seen.kind.is_none() {
+            seen.kind = Some(kind);
+        }
+        for domain in walk.domains {
+            if !seen.domains.contains(&domain) {
+                seen.domains.push(domain);
+            }
+        }
+    }
+    (seen, log)
+}
+
+/// A stream's way as far as it goes.
+struct Walk {
+    way: Way,
+    domains: Vec<String>,
+    /// For the journal.
+    steps: Vec<String>,
+}
+
 /// Goes a stream's way: its playlist, its best level, the head of a piece.
 /// For when the media server did not play it: is it the TV, the servers, or
-/// the net? What was found, and the journal's line, without an address. Each
-/// answer has `limit` to come.
-pub fn walk(transport: &dyn Transport, url: &str, limit: Duration) -> (Way, String) {
-    let mut said: Vec<String> = Vec::new();
+/// the net?
+fn walk(transport: &dyn Transport, url: &str, limit: Duration) -> Walk {
+    let mut domains: Vec<String> = Vec::new();
+    let mut steps: Vec<String> = Vec::new();
     let mut at = url.to_owned();
     for what in ["playlist", "level"] {
         if !at.split(['?', '#']).next().unwrap_or("").ends_with(".m3u8") {
             break;
         }
-        let (answer, who) = match transport.ask(&at, limit) {
+        let asked = domain(host(&at)).to_owned();
+        add(&mut domains, &asked);
+        let (answer, giver) = match transport.ask(&at, limit) {
             Ok(answered) => answered,
             Err(e) => {
-                said.push(format!("{what}: {}", Refusal::Net(e)));
-                return (Way::Cut, said.join("; "));
+                steps.push(format!("{what} from {asked}: {}", Refusal::Net(e)));
+                return Walk { way: Way::Cut, domains, steps };
             }
         };
-        said.push(format!("{what} {}", answer.status));
-        if !who.is_empty() {
-            said.push(who);
-        }
+        let gave = domain(&giver.host);
+        add(&mut domains, gave);
+        let from = if gave == asked { asked } else { format!("{asked} → {gave}") };
+        let from = if giver.said.is_empty() { from } else { format!("{from} ({})", giver.said) };
         if !answer.ok() {
-            return (Way::Refused(Some(answer.status)), said.join("; "));
+            steps.push(format!("{what} {} {} from {from}", answer.status, words(&answer.body)));
+            return Walk { way: Way::Refused(Some(answer.status)), domains, steps };
         }
         let text = String::from_utf8_lossy(&answer.body);
         let first = || text.lines().map(str::trim).find(|l| is_address(l));
         let next = best_level(&text).map(|(_, address)| address).or_else(first);
         let Some(next) = next.filter(|_| text.trim_start().starts_with("#EXTM3U")) else {
-            said.push("which is no playlist".into());
-            return (Way::Refused(None), said.join("; "));
+            let page = words(&answer.body);
+            steps.push(format!("{what} {} {page} from {from}, which is no playlist", answer.status));
+            return Walk { way: Way::Refused(None), domains, steps };
         };
+        steps.push(format!("{what} {}", answer.status));
         at = beside(&at, next);
     }
+    let asked = domain(host(&at)).to_owned();
+    add(&mut domains, &asked);
     // Its head is enough; once more, as a single connection may hang.
     let (way, piece) = match transport.open(&at).or_else(|_| transport.open(&at)) {
         Ok((status @ 200..300, ..)) => (Way::Open, status.to_string()),
-        Ok((status, ..)) => (Way::Refused(Some(status)), status.to_string()),
-        Err(e) => (Way::Cut, Refusal::Net(e).to_string()),
+        Ok((status, ..)) => (Way::Refused(Some(status)), format!("{status} from {asked}")),
+        Err(e) => (Way::Cut, format!("{} from {asked}", Refusal::Net(e))),
     };
-    said.push(format!("a piece: {piece}"));
-    (way, said.join("; "))
+    steps.push(format!("a piece: {piece}"));
+    Walk { way, domains, steps }
+}
+
+fn add(domains: &mut Vec<String>, domain: &str) {
+    if !domain.is_empty() && !domains.iter().any(|d| d == domain) {
+        domains.push(domain.to_owned());
+    }
+}
+
+/// What a page says, in a few words, for the journal. Numbers, addresses
+/// and names of machines stay out: they may be about who asks.
+fn words(page: &[u8]) -> String {
+    let text = String::from_utf8_lossy(&page[..page.len().min(4096)]);
+    let mut plain = String::new();
+    let mut in_tag = false;
+    for c in text.chars() {
+        match c {
+            '<' => (in_tag, _) = (true, plain.push(' ')),
+            '>' => in_tag = false,
+            c if !in_tag => plain.push(c),
+            _ => {}
+        }
+    }
+    let word = |w: &str| {
+        let status = w.len() == 3 && w.bytes().all(|b| b.is_ascii_digit());
+        let safe = w.chars().count() <= 20 && !w.contains(|c: char| c.is_ascii_digit() || "@./\\=".contains(c));
+        if status || safe { w.to_owned() } else { "…".to_owned() }
+    };
+    let said: Vec<String> = plain.split_whitespace().take(8).map(word).collect();
+    if said.is_empty() { "“”".into() } else { format!("“{}”", said.join(" ")) }
 }
 
 #[derive(Debug)]
@@ -662,23 +771,104 @@ mod tests {
             "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=9\nhigh/i.m3u8?t=1\n";
         let list = "#EXTM3U\n#EXTINF:6,\nseg-1.ts\n#EXTINF:6,\nseg-2.ts\n";
         let t = Script::new(vec![says(200, master), says(200, list), says(403, "")]);
-        let found = walk(&t, "https://cdn/secret/9.m3u8", Duration::ZERO);
-        assert_eq!(found, (Way::Refused(Some(403)), "playlist 200; level 200; a piece: 403".into()));
+        let found = walk(&t, "https://s1.cdn.net/secret/9.m3u8", Duration::ZERO);
+        assert_eq!(found.way, Way::Refused(Some(403)));
+        assert_eq!(found.steps, ["playlist 200", "level 200", "a piece: 403 from cdn.net"]);
         let asked: Vec<String> = t.seen.lock().unwrap().iter().map(|r| r.url.clone()).collect();
-        assert_eq!(asked[1..], ["https://cdn/secret/high/i.m3u8?t=1", "https://cdn/secret/high/seg-1.ts"]);
+        assert_eq!(
+            asked[1..],
+            ["https://s1.cdn.net/secret/high/i.m3u8?t=1", "https://s1.cdn.net/secret/high/seg-1.ts"]
+        );
         for (answers, file, way, said) in [
-            (vec![says(404, "<html>")], "9.m3u8", Way::Refused(Some(404)), "playlist 404"),
-            (vec![says(200, "<html>")], "9.m3u8", Way::Refused(None), "playlist 200; which is no playlist"),
-            (vec![says(200, master)], "9.m3u8", Way::Cut, "playlist 200; level: no connection"),
-            (vec![], "9.m3u8", Way::Cut, "playlist: no connection"),
-            (vec![says(200, list), says(200, "")], "9.m3u8", Way::Open, "playlist 200; a piece: 200"),
+            (vec![says(404, "<html>")], "9.m3u8", Way::Refused(Some(404)), "playlist 404 “” from cdn.net"),
+            (
+                vec![says(200, "<html>Access denied")],
+                "9.m3u8",
+                Way::Refused(None),
+                "playlist 200 “Access denied” from cdn.net, which is no playlist",
+            ),
+            (vec![says(200, master)], "9.m3u8", Way::Cut, "level from cdn.net: no connection"),
+            (vec![], "9.m3u8", Way::Cut, "playlist from cdn.net: no connection"),
+            (vec![says(200, list), says(200, "")], "9.m3u8", Way::Open, "a piece: 200"),
             (vec![says(206, "")], "9.mp4", Way::Open, "a piece: 206"),
             (vec![Err(NetError::Timeout), says(200, "")], "9.mp4", Way::Open, "a piece: 200"),
-            (vec![Err(NetError::Timeout); 2], "9.mp4", Way::Cut, "a piece: no answer"),
+            (vec![Err(NetError::Timeout); 2], "9.mp4", Way::Cut, "a piece: no answer from cdn.net"),
         ] {
-            let found = walk(&Script::new(answers), &format!("https://cdn/{file}"), Duration::ZERO);
-            assert_eq!(found, (way, said.into()));
+            let found = walk(&Script::new(answers), &format!("https://cdn.net/{file}"), Duration::ZERO);
+            assert_eq!((found.way, found.steps.last().unwrap().as_str()), (way, said));
+            assert_eq!(found.domains, ["cdn.net"]);
         }
+    }
+
+    #[test]
+    fn a_page_s_words_tell_nothing_of_who_asks() {
+        let nginx = "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body><h1>403 Forbidden</h1><hr>nginx";
+        assert_eq!(words(nginx.as_bytes()), "“403 Forbidden 403 Forbidden nginx”");
+        let own = "Your IP 203.0.113.7 (user7@site.net) is not allowed: token=a81fbc2 https://x/y nginx/1.18";
+        assert_eq!(words(own.as_bytes()), "“Your IP … … is not allowed: …”");
+        assert_eq!(words(b""), "“”");
+    }
+
+    /// Answers by the address.
+    struct ByAddress(Vec<(&'static str, u16, &'static str)>);
+
+    impl Transport for ByAddress {
+        fn send(&self, request: &Request) -> Result<crate::net::Response, NetError> {
+            let found = self.0.iter().find(|(url, ..)| request.url == *url);
+            let (_, status, body) = found.ok_or_else(|| NetError::Connection("nobody".into()))?;
+            if *status == 0 {
+                std::thread::sleep(Duration::from_secs(30));
+            }
+            Ok(crate::net::Response { status: *status, body: body.as_bytes().to_vec(), elapsed: Duration::ZERO })
+        }
+    }
+
+    #[test]
+    fn the_other_kinds_of_a_stream_are_looked_at_as_well() {
+        let list = "#EXTM3U\n#EXTINF:6,\nhttps://far.net/1.ts\n";
+        let kinds = |names: &[&'static str]| -> Vec<(&'static str, String)> {
+            names.iter().map(|k| (*k, format!("https://{k}.net/{k}.m3u8"))).collect()
+        };
+        let net = |more: &[(&'static str, u16, &'static str)]| -> Arc<dyn Transport> {
+            let own = ("https://own.net/9.m3u8", 403, "<html>no");
+            Arc::new(ByAddress([&[own], more].concat()))
+        };
+        // The first of them in the order given that comes.
+        let t = net(&[
+            ("https://hls4.net/hls4.m3u8", 403, ""),
+            ("https://hls2.net/hls2.m3u8", 200, list),
+            ("https://http.net/http.m3u8", 200, list),
+            ("https://far.net/1.ts", 200, ""),
+        ]);
+        let look = |t: &Arc<dyn Transport>, names: &[&'static str]| {
+            explore(t, "https://own.net/9.m3u8", &kinds(names), Duration::ZERO)
+        };
+        let (seen, log) = look(&t, &["hls4", "hls2", "http"]);
+        assert_eq!((seen.way, seen.kind), (Way::Refused(Some(403)), Some("hls2")));
+        assert_eq!(seen.domains, ["own.net", "hls4.net", "hls2.net", "far.net", "http.net"]);
+        assert_eq!(log[0], "the stream's servers answer the app itself: playlist 403 “no” from own.net");
+        assert_eq!(
+            log[1],
+            "its other kinds: hls4: playlist 403 “” from hls4.net · hls2: a piece: 200 · http: a piece: 200"
+        );
+        // None of them, and nobody answers for one.
+        let (seen, log) = look(&net(&[]), &["hls4"]);
+        assert_eq!((seen.kind, log.len()), (None, 2));
+        assert!(log[1].ends_with("hls4: playlist from hls4.net: no connection"), "{log:?}");
+        assert_eq!(look(&net(&[]), &[]).1.len(), 1);
+        // One that hangs is not waited for: not at all if the stream is
+        // there, else a moment.
+        let hangs = ("https://hls4.net/hls4.m3u8", 0, "");
+        let t: Arc<dyn Transport> = Arc::new(ByAddress(vec![("https://own.net/9.m3u8", 206, list), hangs]));
+        let started = Instant::now();
+        let _ = look(&t, &["hls4"]);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let (seen, log) = look(
+            &net(&[hangs, ("https://far.net/1.ts", 200, ""), ("https://http.net/http.m3u8", 200, list)]),
+            &["hls4", "http"],
+        );
+        assert!(seen.kind == Some("http") && log[1].contains("hls4: no answer yet"), "{seen:?} {log:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

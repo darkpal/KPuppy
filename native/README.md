@@ -201,7 +201,7 @@ installed in; on a computer, SDL's preference path):
 | `kinopub-session.json` | access and refresh tokens, mode 0600 | the app only: never read by tools, never in reports |
 | `home.json` | the last home screen, mode 0600 | the next start, shown until fresh rows arrive |
 | `posters/` | downloaded posters by a hash of their address, at most 150 MB (oldest go first) | the app |
-| `playback.json` | places, voices and qualities chosen, by title, mode 0600 | the app |
+| `playback.json` | places, voices and qualities chosen, by title; the kind of stream this TV gets, if not the usual one; mode 0600 | the app |
 | `searches.json` | recent searches, mode 0600 | the app |
 | `people.json` | whose photo is where, for three months, mode 0600 | the app |
 | `tmdb.txt` | one's own key for TMDB in place of the app's, put there by hand | the app only |
@@ -250,6 +250,18 @@ took a fifth of a second):
 - If the servers refuse, or the film had begun and everything is there, new
   addresses are asked for and it goes on at its place with the same quality
   and voice: once in two minutes by itself, and at every «Retry».
+- With the refused address the app looks at the stream's other kinds, all at
+  once (`live::explore`). KinoPub gives a video as hls4, hls2, classic hls and
+  a file; the player takes classic hls, as the web app does. The others may
+  come from other servers: the authors of another client (niazlv/
+  kinopub-downloader) note that the playlist of hls4 is on the API's host,
+  while the usual addresses are of servers in between that answer some clients
+  with 403. One that comes is played, before any other server is tried, and
+  films begin with it from then on.
+- At the first refusal the app asks how the account stands (the owner's idea).
+  Without an active subscription no server gives anything: the page says so,
+  and none is looked for. An account may have five devices, its users say:
+  with more of them the page tells how many there are.
 - If that does not help at a film's start, the other servers of Kino.watch
   are tried, one after another (the owner's idea). The Netherlands, which a
   new device is set to as by the web app, may not work in Russia: two TVs
@@ -267,13 +279,22 @@ took a fifth of a second):
 - If nothing helps, the page tells what was found: the server refused, with
   its status; it does not answer; or the TV cannot play the stream. After all
   the servers it names a likely cause: a VPN or a way around blocking that
-  does not cover the servers with the video.
-- The journal has it in one line, and an error is told to Sentry once the
+  does not cover the servers with the video, and the domains it comes from, to
+  be added to the VPN's list.
+- The journal has it in a line or two, and an error is told to Sentry once the
   look is back, 20 s later at most: «the stream's servers answer the app
-  itself: playlist 200; nginx, IPv4 of 2 IPv4 and 1 IPv6; level 200; a piece:
-  200» means that they refuse only the media server, «playlist 403» that they
-  refuse this place on the net. The numbers are of the addresses the server's
-  name has: the media server may take another than the app.
+  itself: playlist 200; level 200; a piece: 200» means that they refuse only
+  the media server, «playlist 403 “403 Forbidden” from a.net → b.net (nginx,
+  IPv4 after a redirect)» that they refuse this place on the net. Of the page
+  that refuses, the first words are kept without numbers and names. If the
+  server's name has IPv6 addresses, their number stands there too: the media
+  server may take another than the app.
+- KinoPub's own server is blocked by providers in Russia: it takes the
+  connection, and the TLS handshake gets no answer (`NetError::Cut`). Pages
+  then say that instead of «no connection».
+- A request with a body goes over a new connection if its host was last asked
+  more than 15 s ago: the kept one may be forgotten on the way, and ureq never
+  sends a body twice.
 
 Logging out deletes the tokens, the saved home screen, the recent searches
 and the list of photos. A refresh that
@@ -660,6 +681,11 @@ plays what refusals of the stream's server lead to: `FAKE refuse:<n>:<status>`
 makes the next n answers name files on a server of the test build that
 answers with that status. `--parts silent` does the same with a server that is
 not there (status 1) and one that takes the connection and says nothing (0).
+`--parts kinds` has the usual kinds of a stream refused while hls4 comes
+(`FAKE classic:<status>`, without a status all come), `--parts account` tells
+of an ended subscription and of too many devices (`FAKE account:<0 or
+1>:<devices>`), and `FAKE blocked:<0 or 1>` cuts the connections to the
+made-up KinoPub as a provider does.
 `--parts servers` has some of Kino.watch's servers refuse: `FAKE
 servers:<status>:<id>:…` (7, 8 and 9 are the made-up ones). `--kinopub fake` restarts the app
 once with the made-up KinoPub and normally at the end; `--kinopub real`

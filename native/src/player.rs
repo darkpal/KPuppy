@@ -26,6 +26,7 @@ use crate::api::{Answer, Call, Data, Ticket};
 use crate::details::{self, Audio, Details, File, Subtitle, Video, Watching};
 use crate::input::Button;
 use crate::item::{From, PlayRequest};
+use crate::kinopub::Standing;
 use crate::live::Way;
 use crate::media::Event;
 use crate::store::{Store, SubtitleChoice};
@@ -63,6 +64,9 @@ const SERVER_PATIENCE: f64 = 12.0;
 /// The change may take a moment to come through: while the addresses are of
 /// the old place, they are asked for so often more, at this distance.
 const STILL_THERE: (u8, f64) = (3, 1.5);
+/// The same for a stream that its server refused: what matters is whether
+/// another kind of it comes.
+const LOOK_FOR_KINDS: f64 = 4.0;
 /// The app's own look at a stream that did not play is waited for this long:
 /// it takes half a second, but on a poor network connections hang. A server
 /// that has not answered by then is a silent one.
@@ -358,6 +362,8 @@ pub enum Problem {
     /// The server that has the stream does not give it: its HTTP status, if
     /// known.
     Refused(Option<u16>),
+    /// It does not, and the account's subscription is not active.
+    Unpaid,
     /// The server that has the stream does not answer.
     Silent,
     /// The live channel does not answer, or its stream does not come.
@@ -503,6 +509,17 @@ pub struct Player {
     anew_at: Option<f64>,
     /// What the app's own look at the stream found.
     way: Option<Way>,
+    /// The kind of stream that is played, if not the usual one; another one
+    /// that the look found to come; and why it was looked for, until it
+    /// plays.
+    kind: Option<&'static str>,
+    open_kind: Option<&'static str>,
+    kind_after: Option<String>,
+    /// Where the video was to come from, for the page.
+    domains: Vec<String>,
+    /// How the account stands, once a server has refused.
+    standing: Option<Standing>,
+    standing_asked: bool,
     /// The stream did not play, or broke off, and the look is to tell why.
     doubt: Option<Doubt>,
     /// The app looks for a stream that does not come.
@@ -654,6 +671,9 @@ struct Doubt {
     why: String,
     since: f64,
     had_begun: bool,
+    /// It told that the server refused, and the status if it knew it: the
+    /// look is only for the stream's other kinds.
+    refused: Option<Option<u16>>,
 }
 
 /// A refusal of the stream's server, for the journal and the owner.
@@ -684,6 +704,12 @@ impl Player {
             anew: false,
             anew_at: None,
             way: None,
+            kind: store.kind().and_then(details::kind),
+            open_kind: None,
+            kind_after: None,
+            domains: Vec::new(),
+            standing: None,
+            standing_asked: false,
             doubt: None,
             slow: false,
             device: None,
@@ -845,12 +871,28 @@ impl Player {
                 false
             }
             Ticket::Look => {
-                if let Ok(Data::Look(way)) = answer.as_deref() {
-                    self.way = Some(*way);
+                if let Ok(Data::Look(seen)) = answer.as_deref() {
+                    self.way = Some(seen.way);
+                    self.open_kind = seen.kind;
+                    for domain in &seen.domains {
+                        if !self.domains.contains(domain) {
+                            self.domains.push(domain.clone());
+                        }
+                    }
                     if let Phase::Failed(Problem::Refused(told @ None)) = &mut self.phase
-                        && let Way::Refused(status) = way
+                        && let Way::Refused(status) = seen.way
                     {
-                        *told = *status;
+                        *told = status;
+                    }
+                }
+                true
+            }
+            Ticket::Standing => {
+                if let Ok(Data::Standing(standing)) = answer.as_deref() {
+                    self.standing = Some(*standing);
+                    if self.unpaid() && matches!(self.phase, Phase::Failed(Problem::Refused(_))) {
+                        self.phase = Phase::Failed(Problem::Unpaid);
+                        self.trouble = None;
                     }
                 }
                 true
@@ -1020,8 +1062,7 @@ impl Player {
 
     /// The new addresses: the same quality and voice, at the same place.
     fn go_on_at(&mut self, files: Vec<File>) {
-        let kind = self.playback.streaming_type.as_deref();
-        let Some(url) = details::stream_url(&files, self.playback.quality.as_deref(), kind, true) else {
+        let Some(url) = self.address(&files, self.playback.quality.as_deref()) else {
             self.fail(Problem::NoStream, "no stream address among the new ones");
             return;
         };
@@ -1044,11 +1085,86 @@ impl Player {
         self.again_at = 0.0;
     }
 
-    /// The app goes the stream's way itself, on a thread of the API's.
+    /// The address to play: of the kind that this TV gets, if the usual one
+    /// was refused, else the app's own choice. The built-in player prefers
+    /// classic HLS, whose voice is in the address; the TV's player gets the
+    /// device's stream type.
+    fn address(&self, files: &[File], quality: Option<&str>) -> Option<String> {
+        let kind = self.kind.filter(|_| !self.system);
+        let own = kind.and_then(|kind| details::url_of_kind(files, quality, kind));
+        own.or_else(|| details::stream_url(files, quality, self.streaming_type.as_deref(), !self.system))
+    }
+
+    /// The app goes the stream's way itself, and those of its other kinds,
+    /// on threads of the API's.
     fn look(&mut self, url: String) {
         let limit = if self.trying_a_server() { ASKING.1 } else { ASKING.0 };
+        let kinds = details::other_kinds(&self.playback.files, &url);
         self.way = None;
-        self.wanted.push((Call::Look(url, limit), Ticket::Look));
+        self.open_kind = None;
+        self.wanted.push((Call::Look { url, kinds, limit }, Ticket::Look));
+    }
+
+    /// How the account stands decides whether it gets any video at all.
+    fn ask_standing(&mut self) {
+        if !self.standing_asked && self.media_id().is_some() {
+            self.standing_asked = true;
+            self.wanted.push((Call::Standing, Ticket::Standing));
+        }
+    }
+
+    fn unpaid(&self) -> bool {
+        self.standing.is_some_and(|s| s.active == Some(false))
+    }
+
+    /// More devices are bound to the account than it may have.
+    pub fn crowded(&self) -> Option<usize> {
+        self.standing.and_then(|s| s.crowded())
+    }
+
+    /// The domains that the video comes from, for the page: KinoPub's own is
+    /// known to answer.
+    pub fn video_domains(&self) -> Vec<&str> {
+        let own = crate::net::domain(crate::net::host(crate::kinopub::BASE_URL));
+        self.domains.iter().map(String::as_str).filter(|d| *d != own).take(4).collect()
+    }
+
+    /// Another kind of the stream comes where the one asked for is refused:
+    /// it is played, and films begin with it from now on.
+    fn take_the_open_kind(&mut self, store: &mut Store, now: f64) {
+        let setting = matches!(&self.servers, Some(Servers { step: Step::Set(None), .. }));
+        if self.open_kind.is_none() || setting || self.away {
+            // The device is being set to another server: first that.
+            return;
+        }
+        let Some(kind) = self.open_kind.take() else { return };
+        if self.started || self.channel.is_some() || !matches!(self.phase, Phase::Loading | Phase::Failed(_)) {
+            return;
+        }
+        self.log.push(format!("another kind of the stream comes: {kind}"));
+        self.kind = Some(kind);
+        self.kind_after = Some(match self.way {
+            Some(Way::Refused(status)) => refusal(status),
+            _ => "the stream's server does not answer".into(),
+        });
+        self.doubt = None;
+        self.trouble = None;
+        if self.stream.is_some() {
+            self.stop_at_place(store, now);
+        }
+        if self.servers.as_ref().is_some_and(|s| s.step != Step::Try) {
+            self.put_the_server_back();
+        }
+        self.phase = Phase::Loading;
+        if self.anew {
+            // The new addresses are of this kind as well.
+            return;
+        }
+        if let Some(url) = self.address(&self.playback.files, self.playback.quality.as_deref()) {
+            self.wait_for_the_decoder(now);
+            self.playback.url = details::with_audio_index(&url, self.playback.audio);
+            self.again_at = 0.0;
+        }
     }
 
     /// The stream is of a server that is only tried.
@@ -1084,10 +1200,23 @@ impl Player {
             self.fail(Problem::Channel, &why);
         } else {
             self.log.push(why.clone());
-            // For the journal, and for the page if nobody else tells the status.
-            self.look(url);
-            if self.lately(now) || !self.ask_anew(now) {
-                self.or_another_server(Problem::Refused(status), &why, had_begun, now);
+            self.ask_standing();
+            // One that is only tried is being looked at from its start.
+            if !self.trying_a_server() {
+                self.look(url.clone());
+            }
+            if !self.lately(now) && self.ask_anew(now) {
+                return;
+            }
+            let known = self.way.is_some() || details::other_kinds(&self.playback.files, &url).is_empty();
+            let doubt = Doubt { why, since: now, had_begun, refused: Some(status) };
+            if known {
+                self.settle(doubt, now);
+            } else {
+                self.wait_for_the_decoder(now);
+                // Not for the decoder: for the look.
+                self.lost = false;
+                self.doubt = Some(doubt);
             }
         }
     }
@@ -1095,6 +1224,11 @@ impl Player {
     /// The page, unless another server may give the film. At its start only:
     /// one that began to play and broke off says nothing of the server.
     fn or_another_server(&mut self, problem: Problem, why: &str, had_begun: bool, now: f64) {
+        if matches!(problem, Problem::Refused(_)) && self.unpaid() {
+            // No server would.
+            self.fail(Problem::Unpaid, &format!("{why}; the subscription is not active"));
+            return;
+        }
         if !had_begun && self.another_server(problem, why, now) {
             return;
         }
@@ -1197,6 +1331,15 @@ impl Player {
         let Some(s) = &mut self.servers else { return };
         let late = now - s.since > SERVER_PATIENCE;
         let (problem, why) = (s.problem, s.why.clone());
+        let searching = s.step != Step::Over && !self.started;
+        if searching && matches!(problem, Problem::Refused(_)) && self.unpaid() {
+            if self.stream.is_some() {
+                self.release_stream();
+            }
+            self.or_another_server(problem, &why, false, now);
+            return;
+        }
+        let Some(s) = &mut self.servers else { return };
         match s.step {
             Step::List if self.device.is_some() => {
                 if !self.next_server(now) {
@@ -1217,7 +1360,8 @@ impl Player {
                 }
             }
             Step::Try if self.started => {
-                self.trouble = Some(format!("{why}; another server gives it: {}", s.now.label));
+                let kind = self.kind.map_or(String::new(), |kind| format!(", {kind}"));
+                self.trouble = Some(format!("{why}; another server gives it: {}{kind}", s.now.label));
                 // A film that one server does not have says nothing of the
                 // server: the device keeps it.
                 if matches!(problem, Problem::Refused(Some(403) | None) | Problem::Silent) {
@@ -1257,7 +1401,7 @@ impl Player {
             self.wait_for_the_decoder(now);
             // Not for the decoder: for the look.
             self.lost = false;
-            self.doubt = Some(Doubt { why, since: now, had_begun });
+            self.doubt = Some(Doubt { why, since: now, had_begun, refused: None });
         }
     }
 
@@ -1274,13 +1418,21 @@ impl Player {
             self.stop_at_place(store, now);
             self.wait_for_the_decoder(now);
             self.lost = false;
-            self.settle(Doubt { why: "it did not come".into(), since: now, had_begun: false }, now);
+            self.settle(Doubt { why: "it did not come".into(), since: now, had_begun: false, refused: None }, now);
         }
     }
 
     /// What the look found decides: new addresses, or what the page says.
-    fn settle(&mut self, Doubt { why, had_begun, .. }: Doubt, now: f64) {
+    fn settle(&mut self, Doubt { why, had_begun, refused, .. }: Doubt, now: f64) {
         let way = self.way;
+        let found = if let Some(Way::Refused(status)) = way { status } else { None };
+        if let Some(status) = refused {
+            self.or_another_server(Problem::Refused(status.or(found)), &why, had_begun, now);
+            return;
+        }
+        if matches!(way, Some(Way::Refused(_))) {
+            self.ask_standing();
+        }
         // Refused, or there but broken off: the network had a bad moment.
         let worth_it = match way {
             Some(Way::Refused(_)) => true,
@@ -1343,11 +1495,7 @@ impl Player {
         // The card's choice, else the one remembered for the title.
         let preferred = self.request.quality.clone().or_else(|| store.quality(id).map(str::to_owned));
         let qualities = details::qualities(&files);
-        // The built-in player prefers classic HLS, whose voice is in the
-        // address; the TV's player gets the device's stream type.
-        let classic = !self.system;
-        let Some(mut url) = details::stream_url(&files, preferred.as_deref(), self.streaming_type.as_deref(), classic)
-        else {
+        let Some(mut url) = self.address(&files, preferred.as_deref()) else {
             self.fail(Problem::NoStream, "no stream address");
             return;
         };
@@ -1563,8 +1711,10 @@ impl Player {
             }
         }
         self.hurry(store, now);
+        self.take_the_open_kind(store, now);
         let looked = self.way.is_some();
-        if let Some(doubt) = self.doubt.take_if(|d| looked || now - d.since > LOOK_FOR) {
+        let long = |d: &Doubt| if d.refused.is_some() { LOOK_FOR_KINDS } else { LOOK_FOR };
+        if let Some(doubt) = self.doubt.take_if(|d| looked || now - d.since > long(d)) {
             self.settle(doubt, now);
         }
         self.mind_a_slow_start(store, now);
@@ -1648,6 +1798,11 @@ impl Player {
                         self.seek_to(self.playback.start as f64, now);
                     }
                     self.log.push("playing".into());
+                    if let (Some(why), Some(kind)) = (self.kind_after.take(), self.kind) {
+                        self.trouble = Some(format!("{why}; another kind of it comes: {kind}"));
+                        // The usual one again is no kind of its own.
+                        store.set_kind(self.kind.filter(|k| *k != "hls"));
+                    }
                 }
                 self.playing = true;
                 self.paused_since = None;
@@ -1855,11 +2010,7 @@ impl Player {
         if self.playback.quality.as_deref() == Some(quality) {
             return;
         }
-        let Some(url) =
-            details::stream_url(&self.playback.files, Some(quality), self.playback.streaming_type.as_deref(), true)
-        else {
-            return;
-        };
+        let Some(url) = self.address(&self.playback.files, Some(quality)) else { return };
         let url = details::with_audio_index(&url, self.playback.audio);
         self.playback.quality = Some(quality.to_owned());
         self.log.push(format!("quality {quality}"));
@@ -2276,6 +2427,7 @@ impl Player {
                     }
                     self.log.push("retry".into());
                     self.servers = None;
+                    (self.standing, self.standing_asked) = (None, false);
                     self.phase = Phase::Loading;
                     self.started = false;
                     self.playback.start = self.position as u32;
@@ -3443,7 +3595,8 @@ mod tests {
         assert_eq!(
             p.wanted,
             [
-                (Call::Look(old.into(), ASKING.0), Ticket::Look),
+                (Call::Standing, Ticket::Standing),
+                (Call::Look { url: old.into(), kinds: vec![], limit: ASKING.0 }, Ticket::Look),
                 (Call::FreshLinks(media_id.clone()), Ticket::MediaLinks { media_id }),
             ]
         );
@@ -3478,10 +3631,16 @@ mod tests {
 
     /// The app's own look at the stream is back, and the next frame comes.
     fn looked(p: &mut Player, store: &mut Store, way: Way, now: f64) {
+        saw(p, store, way, None);
+        p.update(store, &|_, _| Err("nothing to open yet".into()), now);
+    }
+
+    /// The same, with another kind of the stream that comes, and no frame.
+    fn saw(p: &mut Player, store: &mut Store, way: Way, kind: Option<&'static str>) {
         assert!(p.wanted.iter().any(|(_, t)| *t == Ticket::Look), "{:?}", p.wanted);
         p.wanted.retain(|(_, t)| *t != Ticket::Look);
-        p.answer(&Ticket::Look, &Ok(Arc::new(Data::Look(way))), store);
-        p.update(store, &|_, _| Err("nothing to open yet".into()), now);
+        let seen = crate::live::Seen { way, domains: vec!["cdn.net".into(), "service-kp.com".into()], kind };
+        p.answer(&Ticket::Look, &Ok(Arc::new(Data::Look(seen))), store);
     }
 
     /// webOS 5 says "Media Not Found" to a 404 and "Playing error" to much
@@ -3516,6 +3675,7 @@ mod tests {
             assert_eq!(p.phase, Phase::Loading);
             looked(&mut p, &mut store, way, 1.9);
             assert_eq!(p.phase, Phase::Failed(problem), "{:?}", p.log);
+            assert_eq!(p.video_domains(), ["cdn.net"], "KinoPub's own is not told");
             assert!(p.trouble.take().is_some());
             let actions = p.error_actions(problem);
             assert_eq!(actions.contains(&ErrorAction::Quality), problem != refused(Some(403)));
@@ -3796,6 +3956,178 @@ mod tests {
         assert_eq!(p.phase, Phase::Failed(Problem::Refused(Some(403))));
         assert!(!p.tried_all_servers());
         assert!(!p.wanted.iter().any(|(_, t)| *t == Ticket::Server));
+    }
+
+    /// Links as KinoPub sends them: a video in several kinds.
+    fn all_kinds(at: &str) -> details::MediaLinks {
+        let mut links = links_at(at);
+        for f in &mut links.files {
+            f.hls4 = format!("https://api/{at}/{}/4.m3u8", f.quality);
+            f.http = format!("https://{at}/{}/f.mp4", f.quality);
+        }
+        links
+    }
+
+    fn refused(told: &Told, p: &mut Player, store: &mut Store, now: f64) {
+        told.says(Event::Refused(Some(403)));
+        p.update(store, &told.opener(), now);
+    }
+
+    fn begun(told: &Told, store: &mut Store) -> Player {
+        let mut p = ready(details::tests::SERIES, fresh_request(), store);
+        finish_preparing(&mut p, store, all_kinds("old"), None);
+        p.device = Some(servers());
+        p.attach("w", &told.opener(), 0.0);
+        p.wanted.clear();
+        p
+    }
+
+    #[test]
+    fn another_kind_of_the_stream_is_played_where_the_usual_one_is_refused() {
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        let mut p = begun(&told, &mut store);
+        refused(&told, &mut p, &mut store, 0.9);
+        let old = "https://old/1080p";
+        let kinds = vec![("hls4", "https://api/old/1080p/4.m3u8".into()), ("http", format!("{old}/f.mp4"))];
+        let look = Call::Look { url: format!("{old}/master-v1a1.m3u8"), kinds, limit: ASKING.0 };
+        assert!(p.wanted.iter().any(|(c, _)| *c == look), "{:?}", p.wanted);
+        // The look is back before the new addresses, which are taken all the
+        // same.
+        saw(&mut p, &mut store, Way::Refused(Some(403)), Some("hls4"));
+        p.update(&mut store, &open, 1.0);
+        assert!(p.anew && p.phase == Phase::Loading && told.asked().len() == 1);
+        new_links(&mut p, &mut store, Ok(all_kinds("new")));
+        p.update(&mut store, &open, 1.1);
+        assert_eq!(told.asked()[1..], ["https://api/new/1080p/4.m3u8"]);
+        assert_eq!(store.kind(), None, "it has not played yet");
+        told.says(Event::Playing);
+        p.update(&mut store, &open, 2.0);
+        assert_eq!(p.trouble.as_deref(), Some("the stream's server refused: HTTP 403; another kind of it comes: hls4"));
+        assert_eq!(store.kind(), Some("hls4"));
+        // The other quality is of this kind too, and so is the next film.
+        p.select_quality("720p", &open, &mut store, 3.0);
+        assert_eq!(told.asked().last().unwrap(), "https://api/new/720p/4.m3u8");
+        p.select_quality("1080p", &open, &mut store, 4.0);
+        let mut p = begun(&told, &mut store);
+        assert_eq!(told.asked().last().unwrap(), "https://api/old/1080p/4.m3u8");
+        // Until the usual one comes and this one does not.
+        refused(&told, &mut p, &mut store, 0.9);
+        new_links(&mut p, &mut store, Ok(all_kinds("new")));
+        p.update(&mut store, &open, 1.0);
+        assert_eq!(told.asked().last().unwrap(), "https://api/new/1080p/4.m3u8");
+        saw(&mut p, &mut store, Way::Refused(Some(403)), Some("hls"));
+        p.update(&mut store, &open, 1.2);
+        p.update(&mut store, &open, 1.3);
+        assert_eq!(told.asked().last().unwrap(), "https://new/1080p/master-v1a1.m3u8");
+        told.says(Event::Playing);
+        p.update(&mut store, &open, 2.0);
+        assert_eq!((&p.phase, store.kind()), (&Phase::Playing, None));
+    }
+
+    #[test]
+    fn the_other_kinds_come_before_other_servers() {
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        let setting = |p: &Player| p.wanted.iter().any(|(_, t)| *t == Ticket::Server);
+        // Refused twice: the look is waited for, a while.
+        let twice = |store: &mut Store| {
+            let mut p = begun(&told, store);
+            refused(&told, &mut p, store, 0.9);
+            new_links(&mut p, store, Ok(all_kinds("new")));
+            p.update(store, &open, 1.0);
+            refused(&told, &mut p, store, 1.9);
+            assert!(!setting(&p) && p.phase == Phase::Loading);
+            p
+        };
+        let mut p = twice(&mut store);
+        saw(&mut p, &mut store, Way::Refused(Some(403)), None);
+        p.update(&mut store, &open, 2.2);
+        assert_eq!(set_to(&mut p, &mut store, &open, 2.3), 9);
+        let mut p = twice(&mut store);
+        p.update(&mut store, &open, 2.0 + LOOK_FOR_KINDS);
+        assert!(setting(&p));
+        // It comes when the device is being set to another server already:
+        // first that, then it is set back.
+        saw(&mut p, &mut store, Way::Refused(Some(403)), Some("http"));
+        p.update(&mut store, &open, 6.1);
+        assert_eq!(told.asked().last().unwrap(), "https://new/1080p/master-v1a1.m3u8");
+        assert_eq!(set_to(&mut p, &mut store, &open, 6.2), 9);
+        p.update(&mut store, &open, 6.3);
+        assert_eq!(told.asked().last().unwrap(), "https://new/1080p/f.mp4");
+        assert_eq!(set_to(&mut p, &mut store, &open, 6.4), NL);
+        told.says(Event::Playing);
+        p.update(&mut store, &open, 7.0);
+        assert!(p.phase == Phase::Playing && p.moved.is_none());
+        store.set_kind(None);
+        // A server that is only tried gives another kind: it is kept, too.
+        let mut p = twice(&mut store);
+        saw(&mut p, &mut store, Way::Refused(Some(403)), None);
+        p.update(&mut store, &open, 2.2);
+        assert_eq!(set_to(&mut p, &mut store, &open, 2.3), 9);
+        new_links(&mut p, &mut store, Ok(all_kinds("ru")));
+        p.update(&mut store, &open, 2.4);
+        assert_eq!(told.asked().last().unwrap(), "https://ru/1080p/master-v1a1.m3u8");
+        saw(&mut p, &mut store, Way::Refused(Some(403)), Some("hls4"));
+        p.update(&mut store, &open, 2.6);
+        p.update(&mut store, &open, 2.7);
+        assert_eq!(told.asked().last().unwrap(), "https://api/ru/1080p/4.m3u8");
+        told.says(Event::Playing);
+        p.update(&mut store, &open, 3.0);
+        assert!(p.moved.is_some() && p.trouble.as_ref().unwrap().ends_with("another server gives it: Россия, hls4"));
+        // One that plays is left alone, whatever the look found.
+        p.open_kind = Some("http");
+        p.update(&mut store, &open, 3.1);
+        assert!(p.phase == Phase::Playing && p.stream.is_some() && p.kind == Some("hls4"));
+    }
+
+    #[test]
+    fn without_a_subscription_no_server_is_looked_for() {
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        let stands = |p: &mut Player, store: &mut Store, active, devices| {
+            let standing = Standing { active, devices: Some(devices) };
+            p.answer(&Ticket::Standing, &Ok(Arc::new(Data::Standing(standing))), store);
+        };
+        let unpaid = Phase::Failed(Problem::Unpaid);
+        // It is known by the second refusal.
+        let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
+        finish_preparing(&mut p, &mut store, links_at("old"), None);
+        p.device = Some(servers());
+        p.attach("w", &open, 0.0);
+        refused(&told, &mut p, &mut store, 0.9);
+        assert!(p.wanted.iter().any(|(_, t)| *t == Ticket::Standing));
+        stands(&mut p, &mut store, Some(false), 1);
+        new_links(&mut p, &mut store, Ok(links_at("new")));
+        p.update(&mut store, &open, 1.0);
+        refused(&told, &mut p, &mut store, 1.9);
+        assert_eq!(p.phase, unpaid);
+        assert!(p.trouble.is_none(), "nothing for the owner to mend");
+        assert!(!p.wanted.iter().any(|(_, t)| *t == Ticket::Server));
+        assert_eq!(p.error_actions(Problem::Unpaid), [ErrorAction::Retry, ErrorAction::Back]);
+        // «Retry» asks again: it may have been renewed.
+        p.wanted.clear();
+        p.press(Button::Ok, false, &mut store, &open, 9.0);
+        new_links(&mut p, &mut store, Ok(links_at("new")));
+        p.update(&mut store, &open, 9.1);
+        refused(&told, &mut p, &mut store, 10.0);
+        assert!(p.phase == Phase::Loading && p.wanted.iter().any(|(_, t)| *t == Ticket::Standing));
+        // It is told in the middle of the search, or after it.
+        let mut p = refused_by_one(&told, &mut store, 403, true);
+        assert_eq!(set_to(&mut p, &mut store, &open, 1.2), 9);
+        stands(&mut p, &mut store, Some(false), 1);
+        p.update(&mut store, &open, 1.3);
+        assert_eq!(p.phase, unpaid);
+        assert_eq!(set_to(&mut p, &mut store, &open, 1.4), NL);
+        let mut p = refused_by_one(&told, &mut store, 403, true);
+        p.answer(&Ticket::Server, &Err(crate::api::Failure::Http(500)), &mut store);
+        p.update(&mut store, &open, 1.4);
+        assert_eq!(p.phase, Phase::Failed(Problem::Refused(Some(403))));
+        stands(&mut p, &mut store, None, 6);
+        assert_eq!(p.phase, Phase::Failed(Problem::Refused(Some(403))));
+        assert_eq!((p.crowded(), p.video_domains()), (Some(6), vec![]));
+        stands(&mut p, &mut store, Some(false), 5);
+        assert_eq!((&p.phase, p.crowded()), (&unpaid, None));
     }
 
     #[test]

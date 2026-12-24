@@ -972,7 +972,7 @@ fn draw_error(p: &mut Painter, pl: &Player, problem: Problem, view: (f32, f32)) 
     draw_behind(p, pl, view, 0.12, 1.0);
     let refused;
     let reason = match problem {
-        Problem::NoConnection => tr(lang, "noConnection"),
+        Problem::NoConnection => crate::browse_ui::trouble(p, "noConnection", "noConnection").0,
         Problem::Unplayable => tr(lang, "problemUnplayable"),
         Problem::NoStream => tr(lang, "problemNoStream"),
         Problem::Channel => tr(lang, "problemChannel"),
@@ -982,6 +982,7 @@ fn draw_error(p: &mut Painter, pl: &Player, problem: Problem, view: (f32, f32)) 
             &refused
         }
         Problem::Refused(None) => tr(lang, "problemRefusedPlain"),
+        Problem::Unpaid => tr(lang, "problemUnpaid"),
     };
     let hint = match problem {
         Problem::Refused(_) if pl.tried_all_servers() => Some("problemRefusedAll"),
@@ -989,9 +990,22 @@ fn draw_error(p: &mut Painter, pl: &Player, problem: Problem, view: (f32, f32)) 
         Problem::Refused(Some(403)) => Some("problemRefusedWhy"),
         Problem::Refused(_) => Some("problemRefusedLater"),
         Problem::Silent => Some("problemSilentWhy"),
+        Problem::Unpaid => Some("problemUnpaidWhy"),
+        Problem::NoConnection if p.blocked => Some("blockedWhy"),
         _ if pl.encrypted_on_an_old_tv(problem) => Some("problemSsl"),
         _ => None,
     };
+    let mut hint = hint.map(|key| tr(lang, key).to_owned()).unwrap_or_default();
+    if matches!(problem, Problem::Refused(_) | Problem::Silent) {
+        // What a VPN's list of sites may lack.
+        let domains = pl.video_domains().join(", ");
+        if !domains.is_empty() {
+            hint = format!("{hint} {}", tr_with(lang, "problemDomains", &[("a", &domains)]));
+        }
+        if let Some(devices) = pl.crowded() {
+            hint = format!("{hint} {}", tr_with(lang, "problemDevices", &[("n", &devices.to_string())]));
+        }
+    }
     let x = theme::LEFT;
     p.text_box(REGULAR, 34.0, 44.0, x, 316.0, shown_title(pl, lang), theme::TEXT_2, 1500.0);
     p.text_box(REGULAR, 56.0, 68.0, x, 370.0, tr(lang, "playFailed"), WHITE, 1600.0);
@@ -1009,10 +1023,8 @@ fn draw_error(p: &mut Painter, pl: &Player, problem: Problem, view: (f32, f32)) 
         hit(rect, Hit::Error(i));
         bx += rect[2] + 24.0;
     }
-    if let Some(hint) = hint {
-        for (i, line) in p.lines(REGULAR, 26.0, tr(lang, hint), 1180.0, 3).iter().enumerate() {
-            p.text_box(REGULAR, 26.0, 38.0, x, 672.0 + i as f32 * 38.0, line, theme::TEXT_2, 1300.0);
-        }
+    for (i, line) in p.lines(REGULAR, 26.0, &hint, 1180.0, 6).iter().enumerate() {
+        p.text_box(REGULAR, 26.0, 38.0, x, 672.0 + i as f32 * 38.0, line, theme::TEXT_2, 1300.0);
     }
 }
 

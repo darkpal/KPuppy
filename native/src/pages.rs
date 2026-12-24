@@ -157,8 +157,8 @@ pub fn empty_note(p: &mut Painter, text: &str) {
 /// Something did not load: what to do and a «Retry» button; OK or a click
 /// retries (the page's OK retries while it failed).
 pub fn retry_note(p: &mut Painter, focused: bool) {
-    let lang = p.lang;
-    let rect = crate::browse_ui::draw_failure(p, tr(lang, "errorLoading"), tr(lang, "loadingFailedHint"), focused);
+    let (title, text) = crate::browse_ui::trouble(p, "errorLoading", "loadingFailedHint");
+    let rect = crate::browse_ui::draw_failure(p, title, text, focused);
     RETRY_AT.with(|c| c.set(Some(rect)));
 }
 

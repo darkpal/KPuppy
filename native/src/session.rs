@@ -8,10 +8,11 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::kinopub::{self, Tokens};
-use crate::net::Transport;
+use crate::net::{NetError, Response, Transport};
 
 #[derive(Clone, PartialEq)]
 struct Stored {
@@ -40,6 +41,8 @@ pub enum AuthError {
 pub struct Session {
     stored: Mutex<Option<Stored>>,
     path: Option<PathBuf>,
+    /// The last request to KinoPub was cut before it began.
+    cut: AtomicBool,
 }
 
 pub fn now_ms() -> u64 {
@@ -50,7 +53,23 @@ impl Session {
     /// Reads the tokens from `path` (None: memory only, for tests).
     pub fn open(path: Option<PathBuf>) -> Session {
         let stored = path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| parse(&b));
-        Session { stored: Mutex::new(stored), path }
+        Session { stored: Mutex::new(stored), path, cut: AtomicBool::new(false) }
+    }
+
+    /// How a request to KinoPub went.
+    pub fn met(&self, answer: &Result<Response, NetError>) {
+        match answer {
+            Ok(_) => self.cut.store(false, Ordering::Relaxed),
+            Err(NetError::Cut(_)) => self.cut.store(true, Ordering::Relaxed),
+            // Nothing new of it: no network at all, or a slow one.
+            Err(_) => {}
+        }
+    }
+
+    /// KinoPub's server is there, but connections to it are cut before they
+    /// begin: a provider blocks it, as it looks.
+    pub fn blocked(&self) -> bool {
+        self.cut.load(Ordering::Relaxed)
     }
 
     pub fn logged_in(&self) -> bool {
@@ -87,7 +106,9 @@ impl Session {
             return Ok(stored.access.clone());
         }
         let request = kinopub::refresh_request(base, &stored.refresh);
-        match transport.send(&request) {
+        let answer = transport.send(&request);
+        self.met(&answer);
+        match answer {
             Ok(r) if r.ok() => match kinopub::parse_refresh(&r.body) {
                 Ok(tokens) => {
                     let fresh = Stored {
@@ -159,7 +180,7 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::net::{NetError, Request, Response};
+    use crate::net::Request;
     use std::sync::Mutex as StdMutex;
     use std::time::Duration;
 

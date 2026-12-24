@@ -46,6 +46,8 @@ pub struct Painter<'a> {
     /// Unix time, for the clock.
     pub unix: i64,
     pub lang: Lang,
+    /// Connections to KinoPub are cut before they begin.
+    pub blocked: bool,
     /// Clipping rectangles in effect, innermost last (pixels).
     pub clips: Vec<(i32, i32, i32, i32)>,
     /// Base units at the top covered by the test build's banner.
@@ -461,7 +463,7 @@ fn draw_home(p: &mut Painter, b: &Browse, cover: f32) {
     let base = p.gfx.alpha;
     if b.feed.home_failed().is_some() {
         p.gfx.alpha = base * (1.0 - cover);
-        draw_offline(p, b, tr(p.lang, "noConnection"), tr(p.lang, "retrying"));
+        draw_offline(p, b);
         return;
     }
     let room = story_room(p, b);
@@ -665,9 +667,16 @@ fn what_is_left(item: &Item, lang: Lang) -> Option<String> {
 // ---------- Messages ----------
 
 /// Something did not load: what happened, what to do, and «Retry».
-fn draw_offline(p: &mut Painter, b: &Browse, title: &str, text: &str) {
+fn draw_offline(p: &mut Painter, b: &Browse) {
+    let (title, text) = trouble(p, "noConnection", "retrying");
     let rect = draw_failure(p, title, text, b.area == Area::Content && !b.on_tabs);
     b.drawn.borrow_mut().retry = Some(rect);
+}
+
+/// What a page that did not load says, a title and a line: these, unless
+/// the app knows more of it.
+pub fn trouble(p: &Painter, title: &'static str, text: &'static str) -> (&'static str, &'static str) {
+    if p.blocked { (tr(p.lang, "blocked"), tr(p.lang, "blockedWhy")) } else { (tr(p.lang, title), tr(p.lang, text)) }
 }
 
 /// The message in the left half of a page; returns the button's box.
@@ -782,7 +791,7 @@ fn draw_grid(p: &mut Painter, b: &Browse) {
     b.drawn.borrow_mut().retry = None;
     if data.items.is_empty() && !data.loading {
         match &data.failed {
-            Some(_) => draw_offline(p, b, tr(lang, "noConnection"), tr(lang, "retrying")),
+            Some(_) => draw_offline(p, b),
             None => draw_empty(p, tr(lang, "errorNoItems")),
         }
         return;
@@ -1093,7 +1102,7 @@ fn draw_profile(p: &mut Painter, b: &Browse) {
     }
     let Some(user) = &b.profile.user else {
         if b.profile.failed {
-            draw_offline(p, b, tr(lang, "noConnection"), tr(lang, "retrying"));
+            draw_offline(p, b);
         } else {
             draw_spinner(p, left + 84.0, 250.0, 26.0);
         }
@@ -1336,10 +1345,15 @@ pub fn draw_auth(p: &mut Painter, auth: &Auth, view: (f32, f32)) {
         }
         Phase::Offline | Phase::Failed(_) => {
             let line = if auth.phase == Phase::Offline { "noConnection" } else { "errorLoading" };
-            p.text_box(REGULAR, 44.0, 54.0, x, 370.0, tr(lang, line), WHITE, room);
-            p.text_box(REGULAR, 28.0, 42.0, x, 436.0, tr(lang, "retrying"), SOFT, room);
+            let (title, text) = trouble(p, line, "retrying");
+            p.text_box(REGULAR, 44.0, 54.0, x, 370.0, title, WHITE, room);
+            let mut y = 436.0;
+            for line in p.lines(REGULAR, 28.0, text, room, 4) {
+                p.text_box(REGULAR, 28.0, 42.0, x, y, &line, SOFT, room);
+                y += 42.0;
+            }
             let label = Label::new(tr(lang, "retry"));
-            let rect = [x, 520.0, label.width(p), 84.0];
+            let rect = [x, y + 42.0, label.width(p), 84.0];
             look::button(p, look::name_of("auth", 0, 0), rect, &label, look::Kind::Main, true, false, 1.0);
         }
         Phase::Code(code) => {
