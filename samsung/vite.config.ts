@@ -1,0 +1,111 @@
+import { defineConfig, type Plugin } from 'vite'
+import preact from '@preact/preset-vite'
+import { fileURLToPath } from 'node:url'
+import pkg from '../package.json'
+
+const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
+
+/** The few places where the web app speaks of LG; its own files stay as they are. */
+function forSamsung(): Plugin {
+  const seen = new Set<string>()
+  const changes: Array<[RegExp, string, string]> = [
+    [/BACK: 461,/, 'BACK: 10009,', 'back'],
+    [/PLAY_PAUSE: 463,/, 'PLAY_PAUSE: 10252,', 'play/pause'],
+    [/'Web OS TV \(Kinopub TV\)'/, "'Tizen TV (Kinopub TV)'", 'device'],
+    [/supportSsl: 1,/, 'supportSsl: (window as unknown as { __trusts?: () => boolean }).__trusts?.() === false ? 0 : 1,', 'ssl'],
+    [/video\.play\(\)\.catch\(/g, 'Promise.resolve(video.play()).catch(', 'play'],
+    [/display: 'flex'/g, "display: '-webkit-flex'", 'flex'],
+    [/export function platformBack\(\): void \{/, 'export function platformBack(): void {\n  ;(window as unknown as { __leave?: () => void }).__leave?.()', 'leave'],
+    // 4K: from a file, asked for only where it plays, and a way down where it does not.
+    [/support4k: 1,\n    supportHevc: 1,\n    supportHdr: 1,/, 'support4k: samsung.takes4k(),\n    supportHevc: samsung.takes4k(),\n    supportHdr: samsung.takes4k(),', 'defaults'],
+    [/return QUALITY_ORDER\.filter\((.+)\)\n/, 'return samsung.inOrder(QUALITY_ORDER.filter($1))\n', 'qualities'],
+    [/const qualityOrder = \[\.\.\.QUALITY_ORDER\]/, 'const qualityOrder = getAvailableQualities(files)', 'best quality'],
+    [/(options\?\.preferClassicHls && url\.hls\) \{\n    return )url\.hls/, '$1samsung.classic(selectedFile)', 'file for 4K'],
+    [/files\.find\(f => f\.quality === (\w+)\)/g, 'samsung.best(files, $1)', 'file that plays'],
+    [/( +)(quality: String\(raw\.quality \|\| ''\),)/, "$1$2\n$1codec: String(raw.codec || ''),", 'codec'],
+    [/video\.currentTime = (startTime|target)\n/g, 'samsung.seek(video, $1)\n', 'resume'],
+    [/( {2}const clearSubtitleApplyTimer = useCallback)/, `  samsung.useStart({
+    video: videoRef, url, files, qualities: availableQualities, quality: controls.selectedQuality, voice: controls.selectedAudioIndex,
+    lower: (quality) => {
+      const video = videoRef.current
+      const src = getStreamUrl(files, quality, streamingType, { preferClassicHls: true })
+      if (!video || !src) return
+      const at = video.currentTime || startTime
+      setControls(prev => ({ ...prev, selectedQuality: quality, activePanel: 'none' }))
+      setErrorMessage(null)
+      samsung.release(video)
+      window.setTimeout(() => {
+        if (videoRef.current === video) reloadStream(withHlsAudioIndex(src, controls.selectedAudioIndex), at, false)
+      }, 1000)
+    }
+  })
+
+$1`, 'start'],
+    // No colour keys on this remote: «down» leads to the buttons, all in one row, and OK presses.
+    [/( +)(\.\.\.\(onPlayNextEpisode \? \['next' as const\] : \[\]\))\n/, `$1$2,
+$1...(availableQualities.length > 1 ? ['quality' as const] : []),
+$1...(audios.length > 0 ? ['audio' as const] : []),
+$1...(hasSubtitles ? ['subtitles' as const] : []),
+$1...(hasEpisodesPanel ? ['episodes' as const] : [])
+`, 'row'],
+    [/( +)(else if \(primaryControlFocus === 'next'\) .+)\n/, `$1$2
+$1else if (primaryControlFocus === 'quality') openQualityPanel()
+$1else if (primaryControlFocus === 'audio') openAudioPanel()
+$1else if (primaryControlFocus === 'subtitles') openSubtitlesPanel()
+$1else if (primaryControlFocus === 'episodes') openEpisodesPanel()
+`, 'row, OK'],
+    [/if \(controls\.visible && \(onPlayPreviousEpisode \|\| onPlayNextEpisode\)\) \{\n( +)setPrimaryControlsActive\(true\)\n +setPrimaryControlFocus\('play'\)/,
+      `if (primaryControlFocus) {
+$1setPrimaryControlsActive(true)
+$1setPrimaryControlFocus(last => last !== 'play' ? last : availableQualities.length > 1 ? 'quality' : audios.length > 0 ? 'audio' : 'play')`, 'row, down'],
+    [/class="player-hint player-hint-(quality|audio|subtitles|episodes)"/g, "class={`player-hint player-hint-$1 ${primaryControlsActive && primaryControlFocus === '$1' ? 'focused' : ''}`}", 'row, focus'],
+    // The journal is opened from the settings.
+    [/( {2}\{ id: 'language', .+\n)/, "$1  { id: 'journal', labelKey: 'language', type: 'action', section: 'local' },\n", 'journal row'],
+    [/\{t\[item\.labelKey\]\}/, "{item.id === 'journal' ? samsung.journalLabel(language) : t[item.labelKey]}", 'journal label'],
+    [/(const activateItem = useCallback\(async \(item: SettingItem\) => \{\n)/, "$1    if (item.id === 'journal') { samsung.showJournal(); return }\n", 'journal opens'],
+    // There is no player of the system to hand a film to, and the player here chooses the stream itself.
+    [/ {2}\{ id: 'player', .+\n/, '', 'player row'],
+    [/ {2}\{ id: 'streamingType', .+\n/, '', 'stream row'],
+  ]
+  return {
+    name: 'for-samsung',
+    enforce: 'pre',
+    transform(code, id) {
+      if (!id.includes('/src/')) return null
+      let out = code
+      for (const [from, to, name] of changes) {
+        if (out.search(from) >= 0) { seen.add(name); out = out.replace(from, to) }
+      }
+      if (/\bsamsung\.\w+\(/.test(out)) out = `import * as samsung from '${here('./start.ts')}'\n${out}`
+      return out === code ? null : { code: out, map: null }
+    },
+    buildEnd() {
+      const missing = changes.filter(([, , name]) => !seen.has(name)).map(([, , name]) => name)
+      if (missing.length) throw new Error(`not found in the web app: ${missing.join(', ')}`)
+    },
+  }
+}
+
+export default defineConfig({
+  root: here('.'),
+  publicDir: false,
+  plugins: [forSamsung(), preact()],
+  define: { __APP_VERSION__: JSON.stringify(pkg.version) },
+  resolve: {
+    alias: [
+      { find: '@sentry/browser', replacement: here('./stub-sentry.ts') },
+      { find: 'hls.js/dist/hls.light.mjs', replacement: here('./stub-hls.ts') },
+    ],
+  },
+  build: {
+    target: 'es2015',
+    outDir: here('./out/es2015'),
+    emptyOutDir: true,
+    minify: false,
+    cssCodeSplit: false,
+    rollupOptions: {
+      input: here('../src/index.tsx'),
+      output: { format: 'iife', entryFileNames: 'app.js', assetFileNames: '[name][extname]' },
+    },
+  },
+})

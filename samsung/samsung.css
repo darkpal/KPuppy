@@ -1,0 +1,14 @@
+/* What the TV's old browser draws otherwise. */
+.item-summary::before { display: none; }
+.item-banner::after {
+  background:
+    linear-gradient(to top, rgba(10, 10, 10, 0.92) 0%, rgba(10, 10, 10, 0.72) 20%, rgba(10, 10, 10, 0.4) 39%, rgba(10, 10, 10, 0.16) 57%, rgba(10, 10, 10, 0.04) 72%, rgba(10, 10, 10, 0) 100%),
+    linear-gradient(to right, rgba(3, 7, 5, 0.62) 0%, rgba(3, 7, 5, 0.4) 35%, rgba(3, 7, 5, 0) 72%);
+}
+/* That browser lays out no button as flex: what stands in it goes to the middle. */
+.player-state-button, .player-episode-button { padding: 0; text-align: center; }
+.player-state-button > *, .player-episode-button > * { display: block; margin: 0 auto; }
+/* The remote has no colour keys: the arrows lead to the buttons, and the dots of LG's remote mean nothing. */
+.player-hint.focused, .player-state-button.focused, .player-episode-button.focused { box-shadow: 0 0 0 3px #0b0c10, 0 0 0 7px #fff; }
+.player-hint-key-dots, .collections-hint-key-dots, .seasons-hint-key-dots { display: none; }
+.player-hint-key-dots + *, .collections-hint-key-dots + *, .seasons-hint-key-dots + * { margin-left: 0; }

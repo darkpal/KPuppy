@@ -1,0 +1,9 @@
+/msx/*
+  Access-Control-Allow-Origin: *
+  Cache-Control: no-cache
+/index.html
+  Cache-Control: no-cache
+/
+  Cache-Control: no-cache
+/*
+  X-Robots-Tag: noindex

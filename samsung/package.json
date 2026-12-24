@@ -1,0 +1,24 @@
+{
+  "name": "kpuppy-samsung",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "mock": "node mock/server.mjs"
+  },
+  "devDependencies": {
+    "@babel/core": "^8.1.9",
+    "@babel/preset-env": "^8.1.5",
+    "abortcontroller-polyfill": "^1.7.8",
+    "acorn": "^8.19.2",
+    "autoprefixer": "^10.7.1",
+    "core-js": "^3.52.0",
+    "fast-text-encoding": "^1.0.6",
+    "postcss": "^8.5.35",
+    "postcss-calc": "^11.3.1",
+    "postcss-custom-properties": "^15.0.5",
+    "regenerator-runtime": "^0.14.1",
+    "resize-observer-polyfill": "^1.5.1",
+    "whatwg-fetch": "^3.6.20"
+  }
+}
