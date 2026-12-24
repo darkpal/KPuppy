@@ -3,7 +3,7 @@
 <!-- A first heading "## 0.6.0 — 22 декабря 2026", with the version of Cargo.toml, releases it to everybody:
 see README.md, Releasing. Only what users see, in Russian, against the last version that was out. -->
 
-## Следующая версия
+## 0.7.4 — 24 декабря 2026
 
 **Если сервер с видео отказал,** приложение помогает понять почему. Когда подписка Kino.watch не активна, так и пишет.
 Когда к аккаунту привязано больше пяти устройств, советует отвязать лишние. Если не помог ни один сервер, называет
