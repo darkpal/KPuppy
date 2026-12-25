@@ -183,6 +183,13 @@
   try {
     var news = JSON.parse(localStorage.getItem('kpuppy_outside') || '[]'), hash = /^#outside=(.+)$/.exec(location.hash)
     localStorage.removeItem('kpuppy_outside')
+    // By this outside.js sees whether cookies reach it, and by «#msx» it is seen that outside.js is there.
+    document.cookie = 'kpuppy_mark=1; path=/msx/; max-age=31536000' + (location.protocol === 'https:' ? '; SameSite=None; Secure' : '')
+    var there = /^#msx=(.+)$/.exec(location.hash)
+    if (there) {
+      history.replaceState(null, '', location.pathname)
+      say('на связи ' + JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(there[1]))))), 'video')
+    } else if (!hash) say('связи с Media Station X нет: открыто старым списком или без него', 'video')
     if (hash) {
       history.replaceState(null, '', location.pathname)
       localStorage.removeItem('kpuppy_order')

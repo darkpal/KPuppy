@@ -1,7 +1,9 @@
 /* Lives hidden inside Media Station X, which alone reaches the TV's own player,
    the one that shows 4K. KPuppy leaves an order and goes back; this page finds
    the order, has the film played, writes down how far it has gone and opens
-   KPuppy again. Some browsers show a page inside another a storage of its own:
+   KPuppy again. Media Station X asks this very page for its first list, so that
+   it is sure to be here before the list is; opened by an old list, it only looks
+   for orders. Some browsers show a page inside another a storage of its own:
    so the order lies in a cookie too, and the news go home in the address. By
    hand in ES5; the messages are those of Media Station X's interaction plugins,
    and only such as version 0.1.134 of 2021 knows, the one a TV of 2016 has. */
@@ -9,6 +11,8 @@
   var TYPE = 'interactionPlugin', ORDER = 'kpuppy_order', TAKEN = 'kpuppy_taken', JOURNAL = 'kpuppy_outside', FRESH = 120000, STOPPED = 1
   var EVENTS = { load: 'загружает', play: 'пустил', pause: 'пауза', restart: 'сначала', stop: 'остановлен' }
   var tizen = /Tizen/.test(navigator.userAgent)
+  // With «?first» the first list is asked for here, and nothing is done before that.
+  var waited = /[?&]first/.test(location.search), version = ''
   var answers = {}, asked = 0, ready = false, lines = [], last = 0
   var film = null, taken = 0, began = 0, position = 0, noted = 0, passed = {}, silent = 0, closing = 0, leaving = 0, left = 0
 
@@ -35,10 +39,24 @@
   window.addEventListener('message', function (event) {
     var message = event.data
     if (event.source !== parent || !message || message.type !== TYPE) return
-    if (message.init === 1) { ready = true; return }
-    var data = message.data, inner = data && data.data
+    if (message.init === 1) {
+      if (ready) return
+      ready = true
+      ask('info', function (data) {
+        var application = data.info && data.info.application
+        version = (application && application.version) || ''
+      })
+      // What was asked before this page was there.
+      for (var i = 0; message.data && i < message.data.length; i++) hear(message.data[i])
+      return
+    }
+    hear(message.data)
+  }, false)
+  function hear(data) {
+    var inner = data && data.data
     if (!data) return
     if (data.event) heard(String(data.event), inner)
+    else if (data.requestId && data.dataId === 'init') setTimeout(function () { first(data.requestId) }, version ? 0 : 700)
     else if (data.requestId && data.dataId) tell('response:' + data.requestId, data.dataId === 'voices' ? voices() : null)
     else if (inner && inner.requestId) {
       var done = answers[inner.requestId]
@@ -46,22 +64,47 @@
       if (done) done(data)
     } else if (inner && typeof inner.voice === 'number') speak(inner.voice)
     else if (data.message === 'home') home()
-  }, false)
-
-  function look() {
-    if (!ready) return
-    var shared = read(ORDER), cookie = /(?:^|;\s*)kpuppy_order=([^;]+)/.exec(document.cookie)
-    var next = shared || (cookie && unpacked(cookie[1]))
-    if (!next || next.at === last || next.at === read(TAKEN)) return
-    write(TAKEN, last = next.at)
-    try { localStorage.removeItem(ORDER) } catch (e) {}
-    if (now() - next.at > FRESH) return
-    lines = []
-    play(next)
-    if (!shared) log('заказ пришёл через cookie')
   }
 
-  function play(order) {
+  // The first list: the film that is waited for, or the way into KPuppy. The way
+  // tells KPuppy's journal what can be seen from here, and the list says it too.
+  function first(request) {
+    waited = false
+    var order = waiting()
+    if (order) return tell('response:' + request, taking(order))
+    var sees = []
+    try { if (localStorage.getItem('kpuppy_tokens')) sees.push('хранилище') } catch (e) {}
+    if (/(?:^|;\s*)kpuppy_mark=/.test(document.cookie)) sees.push('cookie')
+    var state = 'Media Station X ' + (version || 'без версии') + ', видно: ' + (sees.join(' и ') || 'ничего')
+    tell('response:' + request, {
+      type: 'list',
+      headline: 'KPuppy',
+      template: { type: 'control', layout: '0,0,8,1' },
+      items: [
+        { icon: 'play-arrow', label: 'KPuppy', action: 'link:' + location.protocol + '//' + location.host + '/#msx=' + encodeURIComponent(packed(state)) },
+        { type: 'space', layout: '0,1,12,1', text: state }
+      ]
+    })
+  }
+
+  function look() {
+    var order = ready && !waited && waiting()
+    if (order) tell('content:data', taking(order))
+  }
+  function waiting() {
+    var shared = read(ORDER), cookie = /(?:^|;\s*)kpuppy_order=([^;]+)/.exec(document.cookie)
+    var next = shared || (cookie && unpacked(cookie[1]))
+    if (!next || next.at === last || next.at === read(TAKEN)) return null
+    write(TAKEN, last = next.at)
+    try { localStorage.removeItem(ORDER) } catch (e) {}
+    if (now() - next.at > FRESH) return null
+    lines = []
+    next.bycookie = !shared
+    return next
+  }
+
+  // The list of one film, which begins by itself.
+  function taking(order) {
     // Not «back» to the list: that would load this page anew just when it has to bring us home.
     var leave = '[player:eject|interaction:commit:message:home]'
     var properties = {
@@ -81,7 +124,8 @@
     began = position = noted = silent = 0
     passed = {}
     log('взял ' + film.quality + ' с ' + Math.floor(film.position || 0) + ' с')
-    tell('content:data', {
+    if (film.bycookie) log('заказ пришёл через cookie')
+    return {
       type: 'list',
       headline: film.title,
       template: { type: 'control', layout: '0,0,12,1' },
@@ -91,7 +135,7 @@
         action: 'video:' + film.url,
         properties: properties
       }]
-    })
+    }
   }
 
   // What the player goes through. That it has stopped is the second way home,

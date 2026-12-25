@@ -101,7 +101,8 @@ cpSync(here('./public'), site, { recursive: true })
 
 // What Media Station X asks for once the address is typed in.
 const msx = {
-  'start.json': { name: 'KPuppy', version: '0.1', parameter: `content:${address}/msx/kpuppy.json` },
+  'start.json': { name: 'KPuppy', version: '0.2', parameter: `content:request:interaction:init@${address}/msx/player.html?first` },
+  // The list of before, for whoever has its address: outside.js comes in by the page's action.
   'kpuppy.json': {
     type: 'list',
     headline: 'KPuppy',
