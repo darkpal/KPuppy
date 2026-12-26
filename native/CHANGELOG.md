@@ -3,7 +3,7 @@
 <!-- A first heading "## 0.6.0 — 22 декабря 2026", with the version of Cargo.toml, releases it to everybody:
 see README.md, Releasing. Only what users see, in Russian, against the last version that was out. -->
 
-## Следующая версия
+## 0.7.5 — 26 декабря 2026
 
 **Приложение сообщает и об удачах.** Раньше разработчик узнавал только об ошибках и не знал, у кого всё работает.
 Теперь, когда в новой версии первый фильм или серия проиграли полминуты, приложение один раз отправляет ему модель
