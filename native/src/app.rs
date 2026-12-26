@@ -1916,6 +1916,9 @@ impl App {
                 self.journal.log(ms(now), "play", &line);
             }
             self.untold.extend(trouble.map(|why| (why, now)));
+            if p.works() {
+                self.telling.plays();
+            }
             self.player_outcome(outcome, now);
         }
         // A look asked for just now is on its way from the next frame on.

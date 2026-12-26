@@ -210,6 +210,7 @@ installed in; on a computer, SDL's preference path):
 | `device-registration` | how the device was registered with KinoPub | the app |
 | `journal.log`, `journal.prev.log`, `session`, `last-report.json` | the journal (see below) | reports |
 | `unsent-event` | a crash or an error until Sentry has taken it, mode 0600 | the next start |
+| `film-played` | the version that has told that a film plays here, mode 0600 | the app, so that it tells it once |
 | `navigation.log` | test builds: focus moves for the navigation test, positions only | the agent, over SSH |
 | `control-code` | test builds: the pairing code | scenario scripts, over SSH |
 
@@ -224,8 +225,8 @@ is opened, the names of those not found by the number go to TMDB and to the
 Russian Wikipedia, and the number to Wikidata. With a photo of Wikipedia's
 in focus its author and licence
 stand over the row. Faces are looked for on the TV itself (`faces.rs`): no
-photo leaves it. Crashes, errors and reports go to the owner's project in
-Sentry (`sentry.rs`; what is in them stands below). The journal records each request as
+photo leaves it. Crashes, errors, reports and the word that a film plays go
+to the owner's project in Sentry (`sentry.rs`; what is in them stands below). The journal records each request as
 method, path with numbers replaced by `{id}`, parameter names without
 values, status, time and size; never tokens, codes, account names, titles
 or ids of what was watched.
@@ -316,7 +317,7 @@ only a server that refuses the refresh ends it.
   then go to the previous handler. The next run shows the cause on the
   diagnostics screen, puts it in the report and tells the owner.
 - **Telling the owner.** With a DSN in the build (`KPUPPY_SENTRY_DSN`) the
-  app sends the owner's Sentry project three things (`sentry.rs`), on a
+  app sends the owner's Sentry project four things (`sentry.rs`), on a
   thread of its own:
 
   | What | When | What is in it |
@@ -324,17 +325,23 @@ only a server that refuses the refresh ends it.
   | A crash | at the next start, eight seconds after it; at once if the run was shorter than 15 s, since this one may end the same way; what keeps the app from starting, right then | the place, the last 60 lines of that run's journal |
   | An error the app goes on after: a stream that cannot be opened, the TV's player that does not start | at once, each kind once in a run, three at most | the error, the last 80 lines of the journal |
   | A report | only by hand: «Send a report» in the settings or on the diagnostics screen | the whole report as a file, under a number of six characters that the TV shows |
+  | «A film plays» | once by each version, when a film or an episode has gone on for 30 s, by its own time; if it does not get through, the next run tries again | the TV's model, the versions of webOS and of the app, nothing else |
 
-  With each go the versions of the app and of webOS, the firmware, the
-  TV's model and the interface language. There is no account, no
+  With the first three go the versions of the app and of webOS, the firmware,
+  the TV's model and the interface language. There is no account, no
   title, no search, no address and nothing that tells one TV from another of
   its model: the lines are cleaned when they are written and once more
   before they go. Sentry would note the country and the town of the address
   an event comes from; each event says that it comes from nowhere, and then
-  it does not. Crashes and errors stop with «Report crashes» in the
-  settings; a report goes only when somebody sends it. Without a network
+  it does not. All but the report stop with «Report how the app works» in
+  the settings; a report goes only when somebody sends it. Without a network
   a crash waits in `unsent-event`. A build without a DSN sends nothing, has
   no switch, and shows the report page by page to be photographed.
+- **Counting the TVs where films play.** The issue «A film plays» has one
+  event from each TV and version; look at those of the environment
+  `production`, the rest are checks. Its tags `model` and `webos` and its
+  releases say which. A word that is missing says little: the switch may be
+  off, or nobody has watched for half a minute yet.
 - **Reading an address.** The program in the package has no symbols; the
   build puts them beside it, and a release has them among its files. Another
   build of the same commit will not do: the linker may lay it out differently.
@@ -477,8 +484,9 @@ does the rest in about four minutes: it checks that the secrets `TMDB_KEY` and
 builds, publishes the GitHub release `native-v<version>` (GitHub shows it as
 Latest until the next release of either app), and only then points
 `com.kpuppy.native` in `homebrew/apps.json` at it with a commit of its own.
-Among the tests it sends Sentry a report as a TV would, «Report CHECK»: that
-issue is archived there for good, so that nobody gets mail of it. If a step
+Among the tests it sends Sentry a report and the word of a film as a TV
+would, «Report CHECK» and «A film plays»: those issues are archived there for
+good, so that nobody gets mail of them. If a step
 fails, users see nothing of it; fix it and press **Run workflow**
 (Actions → Native release): what is done already is skipped. The name and the
 description in the feed are in `webos/homebrew.json`; `scripts/release.py`

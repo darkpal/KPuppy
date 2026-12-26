@@ -194,6 +194,12 @@ class Parts:
             tv.run.press("Play", pause=0.8)
             self.check("film: and playing on", [c.split()[0] for c in tv.calls()[-2:]] == ["playing", "window"], "; ".join(tv.calls()[-2:]))
             tv.run.seek_keys("film")
+            # After half a minute of it the owner is told that films play here.
+            told = "that a film plays was sent ("
+            deadline = time.monotonic() + 45
+            while told not in tv.journal() and time.monotonic() < deadline:
+                time.sleep(1.0)
+            self.check("film: that it plays is told", tv.journal().count(told) == 1, "")
             since = len(tv.calls())
             tv.run.leave("film", "card")
             self.let_go(tv, "film", since)

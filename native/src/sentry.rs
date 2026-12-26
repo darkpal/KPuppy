@@ -8,6 +8,10 @@
 //! once more here: no account, no titles, no searches, no addresses, and
 //! nothing by which a TV could be known again.
 //!
+//! Errors alone do not tell whether the app works for anybody, so each
+//! version also says once that a film plays (the owner's wish of 26 Dec
+//! 2026): the TV's model, the versions of webOS and the app, and that is all.
+//!
 //! It is a few lines of JSON for Sentry's envelope endpoint, not Sentry's
 //! library: <https://develop.sentry.dev/sdk/data-model/envelopes/>.
 
@@ -29,6 +33,8 @@ pub const DSN: &str = match option_env!("KPUPPY_SENTRY_DSN") {
 /// What is not sent yet: of a crash found at the start, or an error told of
 /// without a network.
 pub const KEPT_FILE: &str = "unsent-event";
+/// The version that has told of a film that plays.
+pub const PLAYED_FILE: &str = "film-played";
 /// The last line of a run that has told of its end itself.
 pub const TOLD: &str = "told of its end";
 /// Lines of the journal that go with an event.
@@ -82,6 +88,12 @@ pub struct Run {
     pub began: f64,
 }
 
+impl About {
+    fn environment(&self) -> &'static str {
+        if self.test { "test" } else { "production" }
+    }
+}
+
 impl Run {
     /// Its length by the last line, s.
     pub fn length(&self) -> f64 {
@@ -108,6 +120,40 @@ fn without_numbers(text: &str) -> String {
         }
     }
     out
+}
+
+fn release(version: &str) -> String {
+    format!("com.kpuppy.native@{version}")
+}
+
+/// Said to be nowhere: otherwise Sentry notes the country and the town of the
+/// address it came from (seen on 22 Dec 2026; an empty address or
+/// `infer_ip: never` do not prevent it).
+fn nowhere() -> Value {
+    json!({"geo": {}})
+}
+
+fn enclosed(id: &str, event: &Value) -> String {
+    let event = event.to_string();
+    format!("{{\"event_id\":\"{id}\"}}\n{{\"type\":\"event\",\"length\":{}}}\n{event}\n", event.len())
+}
+
+/// A film plays on this TV.
+fn played(about: &About, id: &str, now: u64) -> String {
+    let what = "A film plays";
+    let event = json!({
+        "event_id": id,
+        "timestamp": now,
+        "platform": "native",
+        "level": "info",
+        "release": release(&about.version),
+        "environment": about.environment(),
+        "fingerprint": [what],
+        "user": nowhere(),
+        "tags": {"model": about.model, "webos": about.webos},
+        "logentry": {"formatted": what},
+    });
+    enclosed(id, &event)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -206,13 +252,10 @@ impl Event {
             "timestamp": if self.level == "fatal" && ended > 0.0 { ended } else { now as f64 },
             "platform": "native",
             "level": self.level,
-            "release": format!("com.kpuppy.native@{}", self.version),
-            "environment": if about.test { "test" } else { "production" },
+            "release": release(&self.version),
+            "environment": about.environment(),
             "fingerprint": [self.kind, sanitize(&self.mark)],
-            // Said to be nowhere: otherwise Sentry notes the country and the
-            // town of the address it came from (seen on 22 Dec 2026; an empty
-            // address or `infer_ip: never` do not prevent it).
-            "user": {"geo": {}},
+            "user": nowhere(),
             "tags": {
                 "model": about.model,
                 "webos": about.webos,
@@ -233,9 +276,7 @@ impl Event {
         } else {
             event["exception"] = json!({"values": [{"type": self.kind, "value": text}]});
         }
-        let event = event.to_string();
-        let mut out =
-            format!("{{\"event_id\":\"{id}\"}}\n{{\"type\":\"event\",\"length\":{}}}\n{event}\n", event.len());
+        let mut out = enclosed(id, &event);
         if let Some((number, contents)) = &self.report {
             let head = json!({
                 "type": "attachment",
@@ -333,6 +374,8 @@ enum Parcel {
     Error(String),
     /// A report's number and envelope.
     Report(String, String),
+    /// A film plays: the envelope and the version that says so.
+    Played(String, String),
 }
 
 /// How a report sent by hand is doing.
@@ -357,6 +400,8 @@ pub struct Telling {
     kept: bool,
     /// Errors told of in this run.
     troubles: Vec<String>,
+    /// That a film plays was told in this run, or by an earlier one.
+    played: bool,
     /// For the journal.
     pub log: Vec<String>,
 }
@@ -401,6 +446,23 @@ impl Telling {
         let envelope = self.teller.envelope(event);
         self.send(Parcel::Report(id.to_owned(), envelope));
         Sending::Going
+    }
+
+    /// A film plays here. Each version tells it once, at its first film; if
+    /// that does not go, the next run tries again.
+    pub fn plays(&mut self) {
+        if self.played || !(self.teller.on && self.teller.works()) {
+            return;
+        }
+        self.played = true;
+        // Without a data folder every run would tell it anew.
+        let Some(file) = self.teller.dir.as_ref().map(|d| d.join(PLAYED_FILE)) else { return };
+        let version = self.teller.about.version.clone();
+        if std::fs::read_to_string(file).is_ok_and(|told| told == version) {
+            return;
+        }
+        let envelope = played(&self.teller.about, &new_id(), crate::probe::unix_now());
+        self.send(Parcel::Played(envelope, version));
     }
 
     fn send(&mut self, parcel: Parcel) {
@@ -476,6 +538,13 @@ fn deliver(http: &dyn Transport, address: &str, dir: Option<&Path>, parcel: Parc
             }
             ("a report", Some(id), result)
         }
+        Parcel::Played(envelope, version) => {
+            let result = post(http, address, envelope);
+            if let Some(dir) = dir.filter(|_| !result.as_ref().is_err_and(|not| not.later)) {
+                crate::app::write_private(dir, PLAYED_FILE, version.as_bytes());
+            }
+            ("that a film plays", None, result)
+        }
     };
     let how = result.as_ref().map_or_else(|not| format!("was not sent: {}", not.why), |()| "was sent".to_owned());
     (report, result.is_ok(), format!("{what} {how} ({} ms)", begun.elapsed().as_millis()))
@@ -549,26 +618,29 @@ mod tests {
     }
 
     /// With the project's address in `KPUPPY_SENTRY_DSN`: a release goes out
-    /// only if a report gets through (native-release.yml).
+    /// only if a report and the word of a film get through
+    /// (native-release.yml).
     #[test]
     #[ignore = "sends a report to the real Sentry"]
     fn the_real_project_takes_a_report() {
         let dsn = std::env::var("KPUPPY_SENTRY_DSN").expect("KPUPPY_SENTRY_DSN");
         let version = env!("CARGO_PKG_VERSION");
         let about = About { version: version.into(), test: true, ..about() };
-        let mut t = Telling::new(Teller::new(&dsn, about, true, None), None);
+        let dir = folder("real");
+        let mut t = Telling::new(Teller::new(&dsn, about, true, Some(dir.clone())), None);
         let run = Run { began: crate::probe::unix_now() as f64 - 62.0, ..run() };
         let contents = format!("## Summary\nSent while {version} was built, to see that reports arrive.");
         assert_eq!(t.report("CHECK", &Event::report("CHECK", contents, version, run)), Sending::Going);
-        std::thread::sleep(Duration::from_millis(500));
-        for _ in 0..20 {
-            if let Some((_, how)) = t.update(1.0).pop() {
-                assert_eq!(how, Sending::Sent, "{:?}", t.log);
-                return;
+        t.plays();
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(500));
+            t.update(1.0);
+            if t.log.len() == 2 {
+                break;
             }
-            std::thread::sleep(Duration::from_secs(1));
         }
-        panic!("no answer");
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(t.log.len() == 2 && t.log.iter().all(|l| l.contains(" was sent (")), "{:?}", t.log);
     }
 
     /// What came back, once it is there.
@@ -707,6 +779,57 @@ mod tests {
         let told: Vec<String> =
             sentry.events().iter().map(|e| e["exception"]["values"][0]["value"].as_str().unwrap().into()).collect();
         assert_eq!(told, ["refused 404", "a", "b"]);
+    }
+
+    #[test]
+    fn each_version_tells_once_that_a_film_plays() {
+        let dir = folder("played");
+        let teller = Teller::new(PLACE, about(), true, Some(dir.clone()));
+        let run = |teller: &Teller, sentry: &Arc<Post>| {
+            let mut t = Telling::new(teller.clone(), Some(sentry.clone()));
+            // Once a frame while it goes on.
+            t.plays();
+            t.plays();
+            if t.parcels.is_some() {
+                wait(&mut t, 1.0);
+            }
+            t.log
+        };
+        // Switched off: nothing, and nothing is noted.
+        let sentry = Post::new(200);
+        let off = Teller { on: false, ..teller.clone() };
+        assert!(run(&off, &sentry).is_empty() && !dir.join(PLAYED_FILE).exists());
+        // No network: the next run tries again.
+        assert!(run(&teller, &Post::new(0))[0].starts_with("that a film plays was not sent"));
+        assert!(!dir.join(PLAYED_FILE).exists() && !dir.join(KEPT_FILE).exists());
+        assert!(run(&teller, &sentry)[0].starts_with("that a film plays was sent"));
+        assert!(run(&teller, &sentry).is_empty(), "told already");
+        // The model, the versions, and nothing else.
+        let told = sentry.events();
+        let mut v = told[0].clone();
+        assert_eq!(told.len(), 1);
+        for of_the_moment in ["event_id", "timestamp"] {
+            v.as_object_mut().unwrap().remove(of_the_moment);
+        }
+        let all = json!({
+            "platform": "native",
+            "level": "info",
+            "release": "com.kpuppy.native@0.6.0",
+            "environment": "production",
+            "fingerprint": ["A film plays"],
+            "user": {"geo": {}},
+            "tags": {"model": "OLED55GX3LA", "webos": "5.4.1"},
+            "logentry": {"formatted": "A film plays"},
+        });
+        assert_eq!(v, all);
+        // The next version tells it again; what they do not want goes once.
+        let next = Teller { about: About { version: "0.6.1".into(), ..about() }, ..teller.clone() };
+        let refused = Post::new(400);
+        assert_eq!((run(&next, &refused).len(), run(&next, &refused).len()), (1, 0));
+        // Nowhere to note it: rather not at all than with every run.
+        assert!(run(&Teller { dir: None, ..teller }, &sentry).is_empty());
+        assert_eq!(sentry.events().len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

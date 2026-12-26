@@ -48,7 +48,7 @@ The same client written anew as a native TV app (Rust, OpenGL ES) instead of a p
 - History as one feed by days; facts and a frame of the film over the home rows
 - Title details with photos of directors and actors, similar titles
 - Hardware playback; voices, quality, subtitles and episodes as lists over the film, each with a colour button of the remote
-- When it crashes or cannot start a video, it tells the developer where the error was, with the TV's model, the versions and the last lines of its journal: no account, no titles, no searches. Settings → "Report crashes" switches this off
+- When it crashes or cannot start a video, it tells the developer where the error was, with the TV's model, the versions and the last lines of its journal. From 0.7.5 on it also tells once in each version that a film plays: the model and the versions, nothing else. No account, no titles, no searches. Settings → "Report how the app works" (up to 0.7.4 "Report crashes") switches this off
 
 Made for webOS 5 and 6, tested on one TV: an LG OLED GX with webOS 5.4. webOS 3 and 4 have trial support since 0.7.0, not tried on a real TV yet: if you have one, please [tell how it goes](https://webos-forums.ru/topic5763.html). What is new: [native/CHANGELOG.md](native/CHANGELOG.md) (in Russian); how it is built: [native/README.md](native/README.md).
 

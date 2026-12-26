@@ -47,6 +47,8 @@ const TAKE_TRIES: u8 = 5;
 /// The server's times are of the old place for so long after a seek, if it
 /// never says that the seek is done.
 const SEEK_WAIT: f64 = 3.0;
+/// A film that has gone on for so long works on this TV.
+const WORKS_AFTER: f64 = 30.0;
 /// A request can hang for long on a poor network (a TV in Russia, 23 Dec
 /// 2026: every tenth connection, for 20 s each). Once the links are there,
 /// the place on the server is waited for this long: the TV keeps its own;
@@ -533,6 +535,8 @@ pub struct Player {
     position_at: f64,
     /// When a seek was asked for that the server has not reported done.
     sought: Option<f64>,
+    /// How much has been shown here, by the film's own time.
+    shown: f64,
     pub duration: f64,
     pub buffered: f64,
     pub playing: bool,
@@ -709,6 +713,7 @@ impl Player {
             position: 0.0,
             position_at: now,
             sought: None,
+            shown: 0.0,
             duration: 0.0,
             buffered: 0.0,
             playing: false,
@@ -1617,6 +1622,12 @@ impl Player {
         if self.duration > 0.0 { t.min(self.duration) } else { t }
     }
 
+    /// A film or an episode, not a trailer or a channel, has played here for
+    /// a while.
+    pub fn works(&self) -> bool {
+        self.trailer.is_none() && self.shown >= WORKS_AFTER
+    }
+
     pub fn wants_window(&self) -> bool {
         matches!(self.phase, Phase::Loading | Phase::Playing) || self.window.is_some()
     }
@@ -1752,6 +1763,11 @@ impl Player {
                 let old = self.sought.is_some_and(|at| now - at < SEEK_WAIT) && (t - self.position).abs() > 3.0;
                 if self.hold.is_none() && !old {
                     self.sought = None;
+                    // Its time goes with the clock: it is being shown.
+                    let step = t - self.position;
+                    if self.playing && (0.0..now - self.position_at + 1.0).contains(&step) {
+                        self.shown += step;
+                    }
                     self.position = t;
                     self.position_at = now;
                 }
@@ -3327,6 +3343,35 @@ mod tests {
         assert_eq!(p.position, 900.0);
         p.event(Event::Time(22_000), &mut store, 5.5);
         assert_eq!(p.position, 22.0);
+    }
+
+    #[test]
+    fn a_film_works_once_half_a_minute_of_it_was_shown() {
+        let mut store = Store::open(None);
+        let open = opener();
+        let mut film = ready(details::tests::SERIES, fresh_request(), &mut store);
+        let file = File { quality: "720p".into(), hls4: "b.m3u8".into(), ..Default::default() };
+        finish_preparing(&mut film, &mut store, details::MediaLinks { files: vec![file], subtitles: vec![] }, None);
+        let trailer = Player::trailer("https://t/x.mp4".into(), "T".into(), 0.0, &store);
+        for (mut p, a_film) in [(film, true), (trailer, false)] {
+            p.attach("w", &open, 0.0);
+            p.update(&mut store, &open, 0.0);
+            assert!(p.playing);
+            // The time told twice a second for `long` seconds, from `at` on.
+            let mut told = |p: &mut Player, now: f64, at: f64, long: f64, pace: f64| {
+                for i in 0..=(long * 2.0) as i64 {
+                    let gone = i as f64 / 2.0;
+                    p.event(Event::Time(((at + gone * pace) * 1000.0) as i64), &mut store, now + gone);
+                }
+            };
+            told(&mut p, 0.0, 0.0, 20.0, 1.0);
+            // A jump ahead is not shown, nor is a time that stands still.
+            told(&mut p, 21.0, 500.0, 5.0, 1.0);
+            told(&mut p, 27.0, 505.0, 60.0, 0.0);
+            assert!(!p.works(), "25 s: {}", p.shown);
+            told(&mut p, 88.0, 505.0, 6.0, 1.0);
+            assert_eq!(p.works(), a_film, "31 s: {}", p.shown);
+        }
     }
 
     /// Another app may get the decoder while this one is in the background.
