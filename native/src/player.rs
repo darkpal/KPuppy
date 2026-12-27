@@ -57,25 +57,40 @@ const PLACE_PATIENCE: f64 = 3.0;
 const DEVICE_PATIENCE: f64 = 1.5;
 /// New addresses are asked for by itself no more often than this.
 const ANEW_AFTER: f64 = 120.0;
-/// Each answer to the app's own look at a stream has so long; at one of
-/// another server the shorter time, as a good one plays within it.
-const ASKING: (Duration, Duration) = (Duration::from_secs(10), Duration::from_secs(4));
+/// Each answer to the app's own look at a stream has so long, and once more
+/// as long; at one of another server the shorter time, as a good one plays
+/// within it.
+const ASKING: (Duration, Duration) = (Duration::from_secs(6), Duration::from_secs(4));
 /// The list of the servers, or the change to another one, is waited for this
-/// long.
-const SERVER_PATIENCE: f64 = 12.0;
+/// long: on a poor network the change alone took 10.8 s (26 Dec 2026).
+const SERVER_PATIENCE: f64 = 25.0;
 /// The change may take a moment to come through: while the addresses are of
 /// the old place, they are asked for so often more, at this distance.
 const STILL_THERE: (u8, f64) = (3, 1.5);
-/// The app's own look at a stream that did not play is waited for this long:
-/// it takes half a second, but on a poor network connections hang. A server
-/// that has not answered by then is a silent one.
-const LOOK_FOR: f64 = 10.0;
+/// The app's own look at a stream that did not play is waited for this long,
+/// at one of another server the shorter time: it takes half a second, but on
+/// a poor network connections hang. A server that has not answered by then is
+/// a silent one.
+const LOOK_FOR: (f64, f64) = (10.0, 8.0);
 /// Seconds after which a stream that has not started is explained in the
 /// journal.
 const SLOW_START: f64 = 8.0;
 /// After this long the app looks whether its server is there at all: films
-/// start within 1–2.5 s, the slowest seen on a TV took 7.7 s.
-const LOOK_AFTER: f64 = 5.0;
+/// start within 1–2.5 s, the slowest seen on a TV took 7.7 s. The media
+/// server may get what the app does not: it has as long in any case.
+const LOOK_AFTER: f64 = 4.0;
+/// A voice or a quality that is still on its way after this long is told of.
+const COMING_AFTER: f64 = 0.8;
+/// Taps on an arrow that follow one another within this are one jump: the
+/// first goes at once, the stream is asked for the place of the last. Each
+/// of them asks a poor network for new pieces of the film.
+const TAPS: f64 = 0.45;
+/// Then no more of them come.
+const TAPS_OVER: f64 = 0.3;
+/// Subtitles that did not come are asked for again after this long, so many
+/// times in all.
+const CUES_AGAIN: f64 = 2.0;
+const CUES_TRIES: u8 = 4;
 /// A live channel the media server gave up is loaded again after this long;
 const CHANNEL_AGAIN: f64 = 1.0;
 /// so is one that has been there this long and shows nothing;
@@ -98,8 +113,9 @@ pub const PAUSE_SCREEN_AFTER: f64 = 5.0;
 const HOLD_DELAY: f64 = 0.4;
 /// The time stays on screen this long after the key goes up.
 pub const SEEK_NOTE: f64 = 0.9;
-/// The line about another server stays this long.
-pub const MOVED_NOTE: f64 = 7.0;
+/// A line about another server, or about a voice that did not come, stays
+/// this long.
+const NOTE: f64 = 7.0;
 const HOLD_FINE_UNTIL: f64 = 0.9;
 const HOLD_DOUBLING: f64 = 0.3;
 const HOLD_BASE_SPEED: f64 = 50.0;
@@ -418,6 +434,39 @@ pub struct Playback {
     pub duration: u32,
 }
 
+/// What the viewer chooses of a stream whose address holds both.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Variant {
+    pub audio: usize,
+    pub quality: Option<String>,
+}
+
+/// A line over the film.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Note {
+    /// Another server is kept, as the first does not give video here.
+    Moved { from: String, to: String },
+    /// A voice or a quality is on its way, the film goes on meanwhile with
+    /// the second one.
+    Coming(Variant, Variant),
+    /// It did not come: the film goes on with the second one.
+    Kept(Variant, Variant),
+}
+
+/// A voice or a quality that is looked for while the film goes on.
+struct Wish {
+    variant: Variant,
+    url: String,
+    /// The number of the look, since when it is out, what it found, and
+    /// whether it is the second one.
+    look: u32,
+    since: f64,
+    way: Option<Way>,
+    again: bool,
+    /// The film was playing when it was chosen.
+    playing: bool,
+}
+
 /// Seeking with a held arrow (proposal 6).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hold {
@@ -506,8 +555,18 @@ pub struct Player {
     /// New addresses are on their way; when they were last asked for.
     anew: bool,
     anew_at: Option<f64>,
-    /// What the app's own look at the stream found.
+    /// What the app's own look at the stream found; the number of that look,
+    /// and since when it is out.
     way: Option<Way>,
+    look: u32,
+    looked_at: f64,
+    /// It took a look to get here, and the look got through: the network has
+    /// its moments, and the app's looks tell of them.
+    careful: bool,
+    /// The server that has the stream gives video to this TV as a rule; it
+    /// was seen to here.
+    gives: bool,
+    gives_told: bool,
     /// Where the video was to come from, for the page.
     domains: Vec<String>,
     /// How the account stands, once a server has refused.
@@ -517,12 +576,24 @@ pub struct Player {
     doubt: Option<Doubt>,
     /// The app looks for a stream that does not come.
     slow: bool,
+    /// It did not, and is asked for once more; and it had played before it
+    /// broke off, which says nothing of the server.
+    more: bool,
+    broke: bool,
+    /// A voice or a quality that is on its way.
+    wish: Option<Wish>,
+    /// What played before the viewer chose something else, until that plays;
+    /// what was remembered for the title before, and that it is to be again.
+    before: Option<Variant>,
+    undo: Option<Remembered>,
+    undone: Option<Remembered>,
+    /// The line about it, due once the film is back.
+    note_due: Option<Note>,
     /// The device's settings, with the list of the servers.
     device: Option<details::Device>,
     servers: Option<Servers>,
-    /// Another server is kept, as the first does not give video here: both
-    /// their names and since when, for a line on the screen.
-    pub moved: Option<(String, String, f64)>,
+    /// The last line over the film, with when it shows: from, until.
+    pub note: Option<(Note, f64, f64)>,
     links: Option<details::MediaLinks>,
     progress: Option<Watching>,
     streaming_type: Option<String>,
@@ -533,8 +604,14 @@ pub struct Player {
     // Time.
     pub position: f64,
     position_at: f64,
+    /// When the stream was asked for.
+    asked_at: f64,
     /// When a seek was asked for that the server has not reported done.
     sought: Option<f64>,
+    /// When an arrow was last tapped, and when the stream is to be asked for
+    /// the place where the taps have led.
+    tapped: Option<f64>,
+    jump_due: Option<f64>,
     /// How much has been shown here, by the film's own time.
     shown: f64,
     pub duration: f64,
@@ -593,6 +670,10 @@ pub struct Player {
     pub cues: Vec<Cue>,
     pub cues_for: Option<String>,
     pub cues_loading: bool,
+    /// They did not come: how often they were asked for, and when they are
+    /// to be again (NaN: the next frame decides).
+    cues_tries: u8,
+    cues_again: Option<f64>,
     pub subtitle_size: usize,
     pub subtitle_background: bool,
     // Proposals.
@@ -641,6 +722,8 @@ struct Servers {
     /// How often its addresses were still of the place before, and whether
     /// they are to be asked for again.
     still_there: (u8, bool),
+    /// One of them gave the film.
+    found: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -664,9 +747,17 @@ fn set_server(device: u64, server: u64) -> (Call, Ticket) {
 struct Doubt {
     /// What the media server said.
     why: String,
-    since: f64,
     had_begun: bool,
+    /// It said so after a long wait: a connection hung.
+    late: bool,
 }
+
+/// The voice and the quality that are remembered for a title.
+type Remembered = (Option<details::SavedAudio>, Option<String>);
+
+/// Looks have numbers of their own, whoever asks: the one of an episode may
+/// come back in the next.
+static LOOKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// A refusal of the stream's server, for the journal and the owner.
 pub fn refusal(status: Option<u16>) -> String {
@@ -696,14 +787,26 @@ impl Player {
             anew: false,
             anew_at: None,
             way: None,
+            look: 0,
+            looked_at: now,
+            careful: false,
+            gives: false,
+            gives_told: false,
             domains: Vec::new(),
             standing: None,
             standing_asked: false,
             doubt: None,
             slow: false,
+            more: false,
+            broke: false,
+            wish: None,
+            before: None,
+            undo: None,
+            undone: None,
+            note_due: None,
             device: None,
             servers: None,
-            moved: None,
+            note: None,
             links: None,
             progress: None,
             streaming_type: None,
@@ -712,7 +815,10 @@ impl Player {
             window: None,
             position: 0.0,
             position_at: now,
+            asked_at: now,
             sought: None,
+            tapped: None,
+            jump_due: None,
             shown: 0.0,
             duration: 0.0,
             buffered: 0.0,
@@ -750,6 +856,8 @@ impl Player {
             cues: Vec::new(),
             cues_for: None,
             cues_loading: false,
+            cues_tries: 0,
+            cues_again: None,
             subtitle_size: store.subtitle_size(),
             subtitle_background: store.subtitle_background(),
             resume_prompt: None,
@@ -783,6 +891,7 @@ impl Player {
     /// its own answers come.
     pub fn follow(&mut self, old: &Player) {
         self.on_screen = true;
+        self.careful = old.careful;
         self.title = old.title.clone();
         self.plot = old.plot.clone();
         self.poster = old.poster.clone();
@@ -860,18 +969,25 @@ impl Player {
                 }
                 false
             }
-            Ticket::Look => {
+            Ticket::Look(n) => {
                 if let Ok(Data::Look(seen)) = answer.as_deref() {
-                    self.way = Some(seen.way);
                     for domain in &seen.domains {
                         if !self.domains.contains(domain) {
                             self.domains.push(domain.clone());
                         }
                     }
-                    if let Phase::Failed(Problem::Refused(told @ None)) = &mut self.phase
-                        && let Way::Refused(status) = seen.way
-                    {
-                        *told = status;
+                    self.careful |= seen.way == Way::Open;
+                    if let Some(w) = self.wish.as_mut().filter(|w| w.look == *n) {
+                        w.way = Some(seen.way);
+                    }
+                    // One that comes back late is of another stream.
+                    if self.look == *n {
+                        self.way = Some(seen.way);
+                        if let Phase::Failed(Problem::Refused(told @ None)) = &mut self.phase
+                            && let Way::Refused(status) = seen.way
+                        {
+                            *told = status;
+                        }
                     }
                 }
                 true
@@ -943,7 +1059,12 @@ impl Player {
                         self.cues = c.clone();
                         self.log.push(format!("subtitles: {} cues", c.len()));
                     }
-                    _ => self.log.push("subtitles did not load".into()),
+                    e => {
+                        self.log.push("subtitles did not load".into());
+                        // Not there is not there; a lost connection is.
+                        let lost = matches!(e, Err(crate::api::Failure::Offline(_)));
+                        self.cues_again = (lost && self.cues_tries < CUES_TRIES).then_some(f64::NAN);
+                    }
                 }
                 true
             }
@@ -1081,10 +1202,24 @@ impl Player {
     }
 
     /// The app goes the stream's way itself, on a thread of the API's.
-    fn look(&mut self, url: String) {
+    fn look(&mut self, url: String, now: f64) {
         let limit = if self.trying_a_server() { ASKING.1 } else { ASKING.0 };
         self.way = None;
-        self.wanted.push((Call::Look(url, limit), Ticket::Look));
+        self.look = self.ask_the_way(url, limit);
+        self.looked_at = now;
+    }
+
+    /// The number of the look.
+    fn ask_the_way(&mut self, url: String, limit: Duration) -> u32 {
+        let n = LOOKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        self.wanted.push((Call::Look(url, limit), Ticket::Look(n)));
+        n
+    }
+
+    /// Nobody has answered it, and nobody will.
+    fn look_is_late(&self, now: f64) -> bool {
+        let patience = if self.trying_a_server() { LOOK_FOR.1 } else { LOOK_FOR.0 };
+        self.way.is_none() && now - self.looked_at > patience
     }
 
     /// How the account stands decides whether it gets any video at all.
@@ -1148,7 +1283,7 @@ impl Player {
             // For the journal, and for the page if nobody else tells the
             // status. One that is only tried is looked at from its start.
             if !self.trying_a_server() {
-                self.look(url);
+                self.look(url, now);
             }
             if self.lately(now) || !self.ask_anew(now) {
                 self.or_another_server(Problem::Refused(status), &why, had_begun, now);
@@ -1164,7 +1299,9 @@ impl Player {
             self.fail(Problem::Unpaid, &format!("{why}; the subscription is not active"));
             return;
         }
-        if !had_begun && self.another_server(problem, why, now) {
+        // Where a film has just played, the server is not the trouble.
+        let played = had_begun || self.broke || self.before.is_some();
+        if !played && self.another_server(problem, why, now) {
             return;
         }
         match &self.servers {
@@ -1197,6 +1334,7 @@ impl Player {
                     now: details::Choice::default(),
                     left: Vec::new(),
                     still_there: (0, false),
+                    found: false,
                 });
                 if self.device.is_some() {
                     return self.next_server(now);
@@ -1258,7 +1396,14 @@ impl Player {
 
     /// All the servers there are were tried, and none gave the film.
     pub fn tried_all_servers(&self) -> bool {
-        self.servers.as_ref().is_some_and(|s| s.step == Step::Over && s.left.is_empty() && s.now.id != s.first.id)
+        let none = |s: &Servers| s.step == Step::Over && !s.found && s.left.is_empty() && s.now.id != s.first.id;
+        self.servers.as_ref().is_some_and(none)
+    }
+
+    /// The stream did not come, and is asked for once more: for a line on
+    /// the screen.
+    pub fn once_more(&self) -> bool {
+        self.more && !self.started && self.trying().is_none()
     }
 
     /// The search for a server goes on from frame to frame.
@@ -1295,12 +1440,14 @@ impl Player {
                 }
             }
             Step::Try if self.started => {
+                s.found = true;
                 self.trouble = Some(format!("{why}; another server gives it: {}", s.now.label));
                 // A film that one server does not have says nothing of the
                 // server: the device keeps it.
                 if matches!(problem, Problem::Refused(Some(403) | None) | Problem::Silent) {
                     s.step = Step::Over;
-                    self.moved = Some((s.first.label.clone(), s.now.label.clone(), now));
+                    let moved = Note::Moved { from: s.first.label.clone(), to: s.now.label.clone() };
+                    self.note = Some((moved, now, now + NOTE));
                     self.log.push(format!("the server {} is kept", s.now.label));
                 }
                 self.put_the_server_back();
@@ -1316,6 +1463,12 @@ impl Player {
     /// ("Playing error"), so the app looks for itself before it tells.
     fn broken(&mut self, text: &str, store: &mut Store, now: f64) {
         let had_begun = self.started;
+        // A media server that waited this long had a connection that hung.
+        // Before webOS 5 it has been asked twice by then (src/media.rs).
+        let asked_once = self.stream.as_ref().is_some_and(|s| s.keeps());
+        let late = asked_once && now - self.asked_at > LOOK_AFTER;
+        // The look that is out already will tell.
+        let looking = self.slow && !had_begun && self.way.is_none();
         let url = self.stop_at_place(store, now);
         let why = format!("the media server refused: {text}");
         // Another app has the decoder: nothing to find on the net.
@@ -1331,11 +1484,13 @@ impl Player {
                 self.trouble = None;
             }
         } else {
-            self.look(url);
+            if !looking {
+                self.look(url, now);
+            }
             self.wait_for_the_decoder(now);
             // Not for the decoder: for the look.
             self.lost = false;
-            self.doubt = Some(Doubt { why, since: now, had_begun });
+            self.doubt = Some(Doubt { why, had_begun, late });
         }
     }
 
@@ -1344,33 +1499,52 @@ impl Player {
     fn mind_a_slow_start(&mut self, store: &mut Store, now: f64) {
         if self.stream.is_none() || self.started || self.away || self.channel.is_some() {
             self.slow = false;
-        } else if !self.slow && now - self.position_at > LOOK_AFTER {
-            self.slow = true;
-            self.log.push("the stream takes long to come".into());
-            self.look(self.playback.url.clone());
-        } else if self.slow && matches!(self.way, Some(Way::Refused(_) | Way::Cut)) {
+            return;
+        }
+        let its_time = now - self.asked_at <= LOOK_AFTER;
+        if !self.slow {
+            if !its_time {
+                self.slow = true;
+                self.log.push("the stream takes long to come".into());
+                self.look(self.playback.url.clone(), now);
+            }
+            return;
+        }
+        let lost = matches!(self.way, Some(Way::Refused(_) | Way::Cut)) || self.look_is_late(now);
+        if lost && (!its_time || self.trying_a_server()) {
             self.stop_at_place(store, now);
             self.wait_for_the_decoder(now);
             self.lost = false;
-            self.settle(Doubt { why: "it did not come".into(), since: now, had_begun: false }, now);
+            self.settle(Doubt { why: "it did not come".into(), had_begun: false, late: true }, now);
         }
     }
 
     /// What the look found decides: new addresses, or what the page says.
-    fn settle(&mut self, Doubt { why, had_begun, .. }: Doubt, now: f64) {
+    fn settle(&mut self, Doubt { why, had_begun, late }: Doubt, now: f64) {
         let way = self.way;
-        if matches!(way, Some(Way::Refused(_))) {
+        let refused = matches!(way, Some(Way::Refused(_)));
+        if refused {
             self.ask_standing();
         }
-        // Refused, or there but broken off: the network had a bad moment.
         let worth_it = match way {
+            // This address may hold no more.
             Some(Way::Refused(_)) => true,
-            Some(Way::Open) => had_begun,
-            Some(Way::Cut) | None => false,
+            // It is there, but broke off, or a connection hung.
+            Some(Way::Open) => had_begun || late,
+            // A server that is silent for once: the network had a bad moment
+            // (a viewer's TV, 26 Dec 2026). What played before the viewer's
+            // choice is surer than a second try.
+            Some(Way::Cut) | None => had_begun || self.gives && self.before.is_none(),
         };
         if worth_it && !self.lately(now) && self.ask_anew(now) {
+            if !refused {
+                (self.more, self.broke, self.on_screen) = (true, had_begun, true);
+            }
             return;
         }
+        // That the network fails in the middle of a film is nothing for the
+        // owner to mend.
+        let had_played = had_begun || self.broke;
         match way {
             Some(Way::Refused(status)) => {
                 let why = format!("{}; {why}", refusal(status));
@@ -1379,13 +1553,13 @@ impl Player {
             Some(Way::Cut) | None => {
                 let why = format!("the stream's server does not answer; {why}");
                 self.or_another_server(Problem::Silent, &why, had_begun, now);
-                if had_begun {
+                if had_played {
                     self.trouble = None;
                 }
             }
             Some(Way::Open) => {
                 self.fail(Problem::Unplayable, &why);
-                if had_begun {
+                if had_played {
                     self.trouble = None;
                 }
             }
@@ -1478,6 +1652,7 @@ impl Player {
         };
         self.duration = video.duration as f64;
         self.position = start as f64;
+        self.gives = store.gives(details::place(&self.playback.url));
         if self.system {
             self.log.push("handed to the TV's player".into());
             self.phase = Phase::System;
@@ -1490,7 +1665,32 @@ impl Player {
         self.phase = Phase::Loading;
     }
 
+    /// A voice or a quality that did not come: what played before it goes on
+    /// at its place, and a line tells of it. On 26 Dec 2026 a film that had
+    /// played ended on the page of a server that does not answer.
+    fn go_back(&mut self, why: &str) -> bool {
+        let wanted = self.variant();
+        let Some(before) = self.before.take().filter(|b| *b != wanted) else { return false };
+        let Some(url) = self.address_of(&before) else { return false };
+        self.log.push(format!("{why}: back to what played"));
+        self.trouble = Some(format!("{why}; what played before goes on"));
+        (self.playback.audio, self.playback.quality) = (before.audio, before.quality.clone());
+        self.playback.url = url;
+        self.note_due = Some(Note::Kept(wanted, before));
+        self.undone = self.undo.take();
+        self.phase = Phase::Loading;
+        (self.started, self.playing, self.buffering) = (false, false, false);
+        // The next frame opens it, if this app is in front.
+        self.lost = true;
+        self.again_at = 0.0;
+        true
+    }
+
     fn fail(&mut self, problem: Problem, why: &str) {
+        (self.more, self.broke) = (false, false);
+        if self.go_back(why) {
+            return;
+        }
         self.put_the_server_back();
         self.log.push(format!("cannot play: {why}"));
         if matches!(problem, Problem::NoStream | Problem::Unplayable | Problem::Refused(_) | Problem::Silent) {
@@ -1518,12 +1718,15 @@ impl Player {
                 self.started = false;
                 self.sought = None;
                 self.position = self.playback.start as f64;
-                self.position_at = now;
+                (self.position_at, self.asked_at) = (now, now);
+                // What a look finds from now on is of this one.
+                (self.way, self.look, self.slow) = (None, 0, false);
                 self.log.push("stream asked for".into());
-                if self.trying_a_server() {
+                let new_here = self.trailer.is_none() && !self.gives;
+                if self.trying_a_server() || self.more || new_here {
                     // Is anybody there? At once, not after a while: there
                     // may be more of them to try.
-                    self.look(self.playback.url.clone());
+                    self.look(self.playback.url.clone(), now);
                     self.slow = true;
                 }
                 if let Some(c) = &mut self.channel {
@@ -1606,6 +1809,7 @@ impl Player {
     }
 
     fn release_stream(&mut self) {
+        self.jump_due = None;
         if let Some(mut s) = self.stream.take() {
             s.unload();
             self.releasing.push(s);
@@ -1632,6 +1836,31 @@ impl Player {
         matches!(self.phase, Phase::Loading | Phase::Playing) || self.window.is_some()
     }
 
+    /// Whether the server that has the stream gives video here as a rule:
+    /// after half a minute of a film it does.
+    fn know_the_server(&mut self, store: &mut Store) {
+        if self.phase == Phase::Loading {
+            self.gives = store.gives(details::place(&self.playback.url));
+        } else if !self.gives_told && self.works() {
+            self.gives_told = true;
+            store.set_gives(details::place(&self.playback.url));
+        }
+    }
+
+    /// Subtitles that did not come are asked for again, a little later.
+    fn mind_the_subtitles(&mut self, now: f64) {
+        match self.cues_again {
+            Some(at) if at.is_nan() => self.cues_again = Some(now + CUES_AGAIN),
+            Some(at) if now >= at => {
+                self.cues_again = None;
+                if let Some(url) = self.cues_for.clone() {
+                    self.ask_for_cues(url);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Once a frame: the stream's events, timers and progress.
     pub fn update(&mut self, store: &mut Store, open: &Opener, now: f64) -> Outcome {
         self.releasing.retain_mut(|s| !s.released());
@@ -1646,12 +1875,21 @@ impl Player {
             }
         }
         self.hurry(store, now);
-        let looked = self.way.is_some();
-        if let Some(doubt) = self.doubt.take_if(|d| looked || now - d.since > LOOK_FOR) {
+        self.know_the_server(store);
+        let told = self.way.is_some() || self.look_is_late(now);
+        if let Some(doubt) = self.doubt.take_if(|_| told) {
             self.settle(doubt, now);
         }
         self.mind_a_slow_start(store, now);
         self.mind_the_servers(now);
+        self.mind_the_wish(open, store, now);
+        self.mind_the_subtitles(now);
+        if let Some(chosen) = self.undone.take() {
+            store.choose_again(self.request.id, chosen);
+        }
+        if self.jump_due.is_some_and(|at| now >= at) && self.hold.is_none() {
+            self.jump(store, now);
+        }
         let free = self.stream.is_none() && self.releasing.is_empty();
         if self.lost && !self.away && free && now >= self.again_at {
             self.lost = false;
@@ -1724,6 +1962,11 @@ impl Player {
                     self.on_screen = true;
                     self.phase = Phase::Playing;
                     self.controls_at = now;
+                    (self.more, self.broke) = (false, false);
+                    (self.before, self.undo) = (None, None);
+                    if let Some(note) = self.note_due.take() {
+                        self.note = Some((note, now, now + NOTE));
+                    }
                     if std::mem::take(&mut self.resume_due) {
                         self.resume_prompt = Some((now, 0));
                     }
@@ -1761,6 +2004,8 @@ impl Player {
                 // 0:00 where a film starts from the middle).
                 let t = ms as f64 / 1000.0;
                 let old = self.sought.is_some_and(|at| now - at < SEEK_WAIT) && (t - self.position).abs() > 3.0;
+                // It has not even heard of the last taps yet.
+                let old = old || self.jump_due.is_some();
                 if self.hold.is_none() && !old {
                     self.sought = None;
                     // Its time goes with the clock: it is being shown.
@@ -1781,6 +2026,7 @@ impl Player {
                 }
             }
             Event::BufferedAhead(ms) => self.buffered = ms as f64 / 1000.0,
+            Event::Ended if self.jump_due.is_some() => {}
             Event::Ended => {
                 self.playing = false;
                 self.ended = true;
@@ -1843,11 +2089,29 @@ impl Player {
     }
 
     fn seek_to(&mut self, t: f64, now: f64) {
-        let t = if self.duration > 0.0 { t.clamp(0.0, self.duration) } else { t.max(0.0) };
+        self.stand_at(t, now);
+        self.go_there(now);
+    }
+
+    /// The stream is asked for the place that shows.
+    fn go_there(&mut self, now: f64) {
+        self.jump_due = None;
         if let Some(s) = &mut self.stream {
-            s.seek((t * 1000.0) as i64);
+            s.seek((self.position * 1000.0) as i64);
             self.sought = Some(now);
         }
+        self.position_at = now;
+    }
+
+    /// The taps have led here.
+    fn jump(&mut self, store: &mut Store, now: f64) {
+        self.go_there(now);
+        self.mark(self.position, store);
+    }
+
+    /// The place that shows, for the time being without the stream.
+    fn stand_at(&mut self, t: f64, now: f64) {
+        let t = if self.duration > 0.0 { t.clamp(0.0, self.duration) } else { t.max(0.0) };
         self.position = t;
         self.position_at = now;
         self.ended = false;
@@ -1884,6 +2148,112 @@ impl Player {
         }
     }
 
+    /// What plays, or is about to.
+    fn variant(&self) -> Variant {
+        Variant { audio: self.playback.audio, quality: self.playback.quality.clone() }
+    }
+
+    /// What is on its way, or else what plays.
+    fn wanted_variant(&self) -> Variant {
+        self.wish.as_ref().map_or_else(|| self.variant(), |w| w.variant.clone())
+    }
+
+    fn address_of(&self, variant: &Variant) -> Option<String> {
+        let url = self.address(&self.playback.files, variant.quality.as_deref())?;
+        Some(details::with_audio_index(&url, variant.audio))
+    }
+
+    /// Another voice or quality, both of which are in the stream's address.
+    /// Where the network has its moments, the film goes on until the way to
+    /// the new stream is seen to be open.
+    fn change(&mut self, variant: Variant, open: &Opener, store: &mut Store, now: f64) {
+        // One that was on its way already is told of: its line stays up.
+        let told = matches!(self.shown_note(now), Some(Note::Coming(..)));
+        self.drop_the_wish(now);
+        if variant == self.variant() {
+            self.undo = None;
+            return;
+        }
+        let Some(url) = self.address_of(&variant) else { return };
+        if self.careful && self.started && !self.buffering && !self.ended {
+            self.log.push("the way to the new stream is looked at first".into());
+            let look = self.ask_the_way(url.clone(), ASKING.0);
+            let from = if told { now } else { now + COMING_AFTER };
+            self.note = Some((Note::Coming(variant.clone(), self.variant()), from, f64::INFINITY));
+            let playing = self.playing;
+            self.wish = Some(Wish { variant, url, look, since: now, way: None, again: false, playing });
+        } else {
+            self.swap(variant, url, open, store, now);
+        }
+    }
+
+    fn swap(&mut self, variant: Variant, url: String, open: &Opener, store: &mut Store, now: f64) {
+        if self.started {
+            self.before = Some(self.variant());
+        }
+        (self.playback.audio, self.playback.quality) = (variant.audio, variant.quality);
+        if self.stream.is_none() {
+            // About to be opened as it is: with this, then.
+            self.playback.url = url;
+            return;
+        }
+        // The viewer's doing: new addresses may be asked for if it is refused.
+        self.anew_at = None;
+        self.reload(url, open, store, now);
+    }
+
+    fn drop_the_wish(&mut self, now: f64) {
+        if self.wish.take().is_some()
+            && let Some((Note::Coming(..), _, until)) = &mut self.note
+        {
+            *until = now;
+        }
+    }
+
+    /// The voice or the quality that is on its way, from frame to frame.
+    fn mind_the_wish(&mut self, open: &Opener, store: &mut Store, now: f64) {
+        if self.wish.is_none() || self.away || self.hold.is_some() || self.jump_due.is_some() {
+            return;
+        }
+        if self.phase != Phase::Playing || self.ended {
+            // The film itself has stopped: it comes back as it was.
+            self.drop_the_wish(now);
+            return;
+        }
+        let Some(w) = &mut self.wish else { return };
+        let late = now - w.since > LOOK_FOR.0;
+        match w.way.or(late.then_some(Way::Cut)) {
+            None => {}
+            Some(Way::Cut) if !w.again => {
+                (w.way, w.since, w.again) = (None, now, true);
+                let url = w.url.clone();
+                let look = self.ask_the_way(url, ASKING.0);
+                if let Some(w) = &mut self.wish {
+                    w.look = look;
+                }
+            }
+            Some(Way::Cut) => {
+                let Some(w) = self.wish.take() else { return };
+                self.log.push("the new stream does not come: the film goes on as it was".into());
+                self.trouble = Some("the server does not answer for another voice or quality; the film goes on".into());
+                self.note = Some((Note::Kept(w.variant, self.variant()), now, now + NOTE));
+                if let Some(chosen) = self.undo.take() {
+                    store.choose_again(self.request.id, chosen);
+                }
+            }
+            // One that is refused gets a new address on its way.
+            Some(Way::Open | Way::Refused(_)) => {
+                let Some(Wish { variant, url, playing, .. }) = self.wish.take() else { return };
+                if let Some((Note::Coming(..), _, until)) = &mut self.note {
+                    *until = now;
+                }
+                let paused = playing && !self.playing;
+                self.swap(variant, url, open, store, now);
+                self.pause_at_start = paused;
+            }
+        }
+    }
+
     fn reload(&mut self, url: String, open: &Opener, store: &mut Store, now: f64) {
         let at = self.time(now);
         self.mark(at, store);
@@ -1898,16 +2268,19 @@ impl Player {
 
     fn apply_audio(&mut self, index: usize, store: &mut Store, open: &Opener, now: f64) {
         let Some(audio) = self.playback.audios.get(index) else { return };
+        let remembered = store.chosen(self.request.id);
         store.set_audio(self.request.id, details::SavedAudio::of(audio));
-        let next = details::with_audio_index(&self.playback.url, index);
-        if next != self.playback.url {
+        if details::audio_by_address(&self.playback.url) {
             self.log.push(format!("voice {} by address", index + 1));
-            self.reload(next, open, store, now);
-        } else if let Some(s) = &mut self.stream {
-            self.log.push(format!("voice {} by the media server ({} tracks)", index + 1, self.tracks));
-            s.select_audio(index.min(self.tracks.max(1) - 1));
+            self.undo.get_or_insert(remembered);
+            self.change(Variant { audio: index, ..self.wanted_variant() }, open, store, now);
+        } else {
+            if let Some(s) = &mut self.stream {
+                self.log.push(format!("voice {} by the media server ({} tracks)", index + 1, self.tracks));
+                s.select_audio(index.min(self.tracks.max(1) - 1));
+            }
+            self.playback.audio = index;
         }
-        self.playback.audio = index;
     }
 
     fn apply_subtitle(&mut self, index: Option<usize>, store: &mut Store) {
@@ -1933,21 +2306,24 @@ impl Player {
         let Some(sub) = self.playback.subtitles.get(index) else { return };
         let url = sub.url.clone();
         self.cues_for = Some(url.clone());
+        self.cues_tries = 0;
+        self.ask_for_cues(url);
+    }
+
+    fn ask_for_cues(&mut self, url: String) {
         self.cues_loading = true;
+        self.cues_tries += 1;
+        self.cues_again = None;
         self.wanted.push((Call::Subtitles(url.clone()), Ticket::Subtitles { url }));
     }
 
     fn select_quality(&mut self, quality: &str, open: &Opener, store: &mut Store, now: f64) {
         self.panel = Panel::None;
+        let remembered = store.chosen(self.request.id);
         store.set_quality(self.request.id, quality);
-        if self.playback.quality.as_deref() == Some(quality) {
-            return;
-        }
-        let Some(url) = self.address(&self.playback.files, Some(quality)) else { return };
-        let url = details::with_audio_index(&url, self.playback.audio);
-        self.playback.quality = Some(quality.to_owned());
         self.log.push(format!("quality {quality}"));
-        self.reload(url, open, store, now);
+        self.undo.get_or_insert(remembered);
+        self.change(Variant { quality: Some(quality.to_owned()), ..self.wanted_variant() }, open, store, now);
     }
 
     /// The next episode card's way on, in its last 20 seconds: the episode
@@ -2007,7 +2383,7 @@ impl Player {
         if self.started {
             let t = self.time(now);
             self.mark(t, store);
-        } else if self.stream.is_some() && now - self.position_at > SLOW_START {
+        } else if self.stream.is_some() && now - self.asked_at > SLOW_START {
             self.explain();
         }
         self.release_stream();
@@ -2158,9 +2534,13 @@ impl Player {
         {
             self.hold = None;
             self.seek_note = Some((h.from, h.target, now));
-            self.seek_to(h.target, now);
             self.show_controls(now);
-            self.mark(h.target, store);
+            self.stand_at(h.target, now);
+            if self.tapped.replace(now).is_some_and(|at| now - at < TAPS) {
+                self.jump_due = Some(now + TAPS_OVER);
+            } else {
+                self.jump(store, now);
+            }
         }
     }
 
@@ -2567,7 +2947,7 @@ impl Player {
             }
             Panel::Audio => {
                 self.panel = Panel::None;
-                if i != self.playback.audio {
+                if i != self.playback.audio || self.wish.is_some() {
                     self.apply_audio(i, store, open, now);
                 }
             }
@@ -2607,6 +2987,11 @@ impl Player {
             self.subtitle_background = !self.subtitle_background;
         }
         store.set_subtitle_style(self.subtitle_size, self.subtitle_background);
+    }
+
+    /// The line over the film, while it is time for it.
+    pub fn shown_note(&self, now: f64) -> Option<&Note> {
+        self.note.as_ref().filter(|(_, from, until)| (*from..*until).contains(&now)).map(|(note, ..)| note)
     }
 
     /// The subtitle in use.
@@ -2701,7 +3086,7 @@ impl Player {
              \"stream\":\"{}\",\"qualities\":{},\"quality\":{},\"audios\":{},\"audio\":{},\"tracks\":{},\"subtitles\":{},\"subtitle\":{},\"cues\":{},\
              \"series\":{},\"season\":{},\"video\":{},\"has_previous\":{},\"has_next\":{},\"resume_prompt\":{},\"next_card\":{},\"pause_screen\":{},\
              \"hold\":{},\"info\":{},\"start\":{},\"marks_waiting\":{},\"video_width\":{},\"video_height\":{},\"trailer\":{},\"windowed\":{},\
-             \"trying\":{},\"moved\":{},\"events\":{}}}",
+             \"trying\":{},\"once_more\":{},\"moved\":{},\"note\":\"{}\",\"events\":{}}}",
             self.time(now),
             self.duration,
             self.buffered,
@@ -2734,7 +3119,14 @@ impl Player {
             self.trailer.is_some(),
             self.window.is_some(),
             self.trying().map_or(0, |c| c.id),
-            self.moved.as_ref().is_some_and(|(_, _, at)| now - at < MOVED_NOTE),
+            self.once_more(),
+            matches!(self.shown_note(now), Some(Note::Moved { .. })),
+            match self.shown_note(now) {
+                Some(Note::Moved { .. }) => "moved",
+                Some(Note::Coming(..)) => "coming",
+                Some(Note::Kept(..)) => "kept",
+                None => "",
+            },
             serde_json::to_string(&self.stream.as_ref().map(|s| s.raw()).unwrap_or_default()).unwrap_or_default()
         )
     }
@@ -3487,14 +3879,18 @@ mod tests {
         assert_eq!(stream_kind("https://t/x.mp4"), "file");
     }
 
-    /// Streams that say what the test tells them, and the addresses asked for.
+    /// Streams that say what the test tells them, and what they were asked
+    /// for: the addresses and the places.
     #[derive(Clone, Default)]
-    struct Told(std::rc::Rc<std::cell::RefCell<(Vec<String>, Vec<Event>)>>);
+    struct Told(std::rc::Rc<std::cell::RefCell<Heard>>);
+    type Heard = (Vec<String>, Vec<Event>, Vec<i64>);
 
     impl Stream for Told {
         fn play(&mut self) {}
         fn pause(&mut self) {}
-        fn seek(&mut self, _ms: i64) {}
+        fn seek(&mut self, ms: i64) {
+            self.0.borrow_mut().2.push(ms / 1000);
+        }
         fn select_audio(&mut self, _index: usize) {}
         fn poll(&mut self) -> Vec<Event> {
             std::mem::take(&mut self.0.borrow_mut().1)
@@ -3518,6 +3914,9 @@ mod tests {
         }
         fn asked(&self) -> Vec<String> {
             self.0.borrow().0.clone()
+        }
+        fn sought(&self) -> Vec<i64> {
+            std::mem::take(&mut self.0.borrow_mut().2)
         }
     }
 
@@ -3558,7 +3957,7 @@ mod tests {
             p.wanted,
             [
                 (Call::Standing, Ticket::Standing),
-                (Call::Look(old.into(), ASKING.0), Ticket::Look),
+                (Call::Look(old.into(), ASKING.0), Ticket::Look(p.look)),
                 (Call::FreshLinks(media_id.clone()), Ticket::MediaLinks { media_id }),
             ]
         );
@@ -3593,11 +3992,18 @@ mod tests {
 
     /// The app's own look at the stream is back, and the next frame comes.
     fn looked(p: &mut Player, store: &mut Store, way: Way, now: f64) {
-        assert!(p.wanted.iter().any(|(_, t)| *t == Ticket::Look), "{:?}", p.wanted);
-        p.wanted.retain(|(_, t)| *t != Ticket::Look);
-        let seen = crate::live::Seen { way, domains: vec!["cdn.net".into(), "service-kp.com".into()] };
-        p.answer(&Ticket::Look, &Ok(Arc::new(Data::Look(seen))), store);
+        look_back(p, store, way);
         p.update(store, &|_, _| Err("nothing to open yet".into()), now);
+    }
+
+    /// The last look is back.
+    fn look_back(p: &mut Player, store: &mut Store, way: Way) {
+        let is_look = |t: &Ticket| matches!(t, Ticket::Look(_));
+        let ticket = p.wanted.iter().rev().map(|(_, t)| t).find(|t| is_look(t)).cloned();
+        let ticket = ticket.unwrap_or_else(|| panic!("no look: {:?}", p.wanted));
+        p.wanted.retain(|(_, t)| !is_look(t));
+        let seen = crate::live::Seen { way, domains: vec!["cdn.net".into(), "service-kp.com".into()] };
+        p.answer(&ticket, &Ok(Arc::new(Data::Look(seen))), store);
     }
 
     /// webOS 5 says "Media Not Found" to a 404 and "Playing error" to much
@@ -3660,12 +4066,13 @@ mod tests {
         // The look does not come back.
         let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
         finish_preparing(&mut p, &mut store, links_at("c"), None);
+        // On a TV that is new to this server it began with the stream.
         p.attach("w", &open, 0.0);
         error();
         p.update(&mut store, &open, 1.0);
-        p.update(&mut store, &open, 0.9 + LOOK_FOR);
+        p.update(&mut store, &open, LOOK_FOR.0 - 0.1);
         assert_eq!(p.phase, Phase::Loading);
-        p.update(&mut store, &open, 1.1 + LOOK_FOR);
+        p.update(&mut store, &open, LOOK_FOR.0 + 0.1);
         assert_eq!(p.phase, Phase::Failed(Problem::Silent));
 
         let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
@@ -3695,26 +4102,33 @@ mod tests {
 
     #[test]
     fn a_stream_that_does_not_come_is_looked_for() {
+        // A TV that is new to this server.
         let mut store = Store::open(None);
         let told = Told::default();
         let open = told.opener();
+        let mut p = ready(details::tests::SERIES, fresh_request(), &mut store);
+        finish_preparing(&mut p, &mut store, links_at("c"), None);
+        p.wanted.clear();
+        p.attach("w", &open, 0.0);
+        assert!(matches!(p.wanted[..], [(Call::Look(..), _)]), "at once: {:?}", p.wanted);
+        // The media server has its time, whatever the app finds.
+        look_back(&mut p, &mut store, Way::Cut);
+        p.update(&mut store, &open, LOOK_AFTER - 0.1);
+        assert!(p.phase == Phase::Loading && p.stream.is_some());
+        // Nobody answers: the page says so, and the owner hears of it.
+        p.update(&mut store, &open, LOOK_AFTER + 0.1);
+        assert_eq!(p.phase, Phase::Failed(Problem::Silent));
+        assert!(p.stream.is_none() && p.trouble.is_some());
+        assert_eq!(p.error_actions(Problem::Silent), [ErrorAction::Retry, ErrorAction::Back]);
+        // One that the server has given films to.
+        store.set_gives("");
         let started = |store: &mut Store| {
-            let mut p = ready(details::tests::SERIES, fresh_request(), store);
-            finish_preparing(&mut p, store, links_at("c"), None);
-            p.attach("w", &open, 0.0);
-            p.wanted.clear();
-            p.update(store, &open, LOOK_AFTER - 0.1);
+            let mut p = begun(store, &open, LOOK_AFTER - 0.1);
             assert!(p.wanted.is_empty(), "not yet");
             p.update(store, &open, LOOK_AFTER + 0.1);
             assert_eq!(p.phase, Phase::Loading);
             p
         };
-        // Nobody answers: the page says so, and the owner hears of it.
-        let mut p = started(&mut store);
-        looked(&mut p, &mut store, Way::Cut, 9.0);
-        assert_eq!(p.phase, Phase::Failed(Problem::Silent));
-        assert!(p.stream.is_none() && p.trouble.is_some());
-        assert_eq!(p.error_actions(Problem::Silent), [ErrorAction::Retry, ErrorAction::Back]);
         // Refused, new addresses are asked for.
         let mut p = started(&mut store);
         looked(&mut p, &mut store, Way::Refused(Some(403)), 9.0);
@@ -3727,6 +4141,360 @@ mod tests {
         told.says(Event::Playing);
         p.update(&mut store, &open, 31.0);
         assert_eq!(p.phase, Phase::Playing);
+    }
+
+    /// An episode whose stream was asked for at 0, and nothing came until
+    /// `now`.
+    fn begun(store: &mut Store, open: &Opener, now: f64) -> Player {
+        let mut p = ready(details::tests::SERIES, fresh_request(), store);
+        finish_preparing(&mut p, store, links_at("nl"), None);
+        p.attach("w", open, 0.0);
+        p.wanted.clear();
+        p.update(store, open, now);
+        p
+    }
+
+    /// A viewer's LG 75UN81006LB, 26 Dec 2026: the server that has given
+    /// films to the TV does not answer for a moment, and is there half a
+    /// minute later.
+    #[test]
+    fn a_server_that_gives_video_as_a_rule_is_asked_once_more() {
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        store.set_gives("");
+        for late in [false, true] {
+            let mut p = begun(&mut store, &open, LOOK_AFTER + 0.1);
+            p.device = Some(servers());
+            let first = p.look;
+            // No answer to the look is one, too.
+            let t = if late { LOOK_AFTER + 0.2 + LOOK_FOR.0 } else { 7.0 };
+            if late {
+                p.update(&mut store, &open, t);
+            } else {
+                look_back(&mut p, &mut store, Way::Cut);
+                p.update(&mut store, &open, t);
+            }
+            assert!(p.phase == Phase::Loading && p.anew && p.once_more() && p.shows(), "{:?}", p.log);
+            assert!(p.trying().is_none() && !p.wanted.iter().any(|(_, t)| *t == Ticket::Server));
+            new_links(&mut p, &mut store, Ok(links_at("nl2")));
+            p.update(&mut store, &open, t + 1.0);
+            assert_eq!(told.asked().last().unwrap(), "https://nl2/1080p/master-v1a1.m3u8");
+            assert!(p.once_more() && p.look != first && p.look != 0, "looked at from its start");
+            // The first look comes back only now: it was of the old stream.
+            let seen = crate::live::Seen { way: Way::Cut, domains: vec![] };
+            p.answer(&Ticket::Look(first), &Ok(Arc::new(Data::Look(seen))), &mut store);
+            assert_eq!(p.way, None);
+            if late {
+                // Again nothing: now the others are asked.
+                p.update(&mut store, &open, t + 1.1 + LOOK_FOR.0);
+                assert_eq!(p.trying().unwrap().label, "Россия", "{:?}", p.log);
+                assert!(!p.once_more());
+            } else {
+                told.says(Event::Playing);
+                p.update(&mut store, &open, t + 3.0);
+                assert!(p.phase == Phase::Playing && !p.once_more() && p.trouble.is_none());
+            }
+        }
+    }
+
+    /// The server goes silent in the middle of a film: it is asked once more,
+    /// and the device is not moved to another one for that.
+    #[test]
+    fn a_film_that_breaks_off_is_asked_for_once_more_where_it_was() {
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        for back in [true, false] {
+            let mut p = playing(&mut store, &told, false);
+            p.device = Some(servers());
+            told.says(Event::Error("Network Error".into()));
+            p.update(&mut store, &open, 101.0);
+            looked(&mut p, &mut store, Way::Cut, 107.0);
+            assert!(p.phase == Phase::Loading && p.once_more(), "{:?}", p.log);
+            new_links(&mut p, &mut store, Ok(links_at("nl")));
+            p.update(&mut store, &open, 108.0);
+            assert_eq!(
+                (p.playback.start, told.asked().last().unwrap().as_str()),
+                (101, "https://nl/1080p/master-v1a1.m3u8")
+            );
+            if back {
+                told.says(Event::Playing);
+                p.update(&mut store, &open, 110.0);
+                assert!(p.phase == Phase::Playing && p.playing && p.trouble.is_none());
+            } else {
+                p.update(&mut store, &open, 108.1 + LOOK_FOR.0);
+                assert_eq!(p.phase, Phase::Failed(Problem::Silent), "{:?}", p.log);
+                assert!(p.trouble.is_none() && !p.wanted.iter().any(|(_, t)| *t == Ticket::Server));
+                // «Retry» is a new start: then others are tried.
+                p.press(Button::Ok, false, &mut store, &open, 130.0);
+                new_links(&mut p, &mut store, Ok(links_at("nl")));
+                p.update(&mut store, &open, 130.5);
+                p.update(&mut store, &open, 131.0 + LOOK_AFTER);
+                looked(&mut p, &mut store, Way::Cut, 131.5 + LOOK_AFTER);
+                assert!(p.trying().is_some(), "{:?}", p.log);
+            }
+        }
+    }
+
+    /// The media server waited long, and all is there: its connection hung.
+    #[test]
+    fn a_connection_that_hung_is_made_once_more() {
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        store.set_gives("");
+        let mut p = begun(&mut store, &open, LOOK_AFTER + 0.1);
+        looked(&mut p, &mut store, Way::Open, 5.0);
+        told.says(Event::Error("Network Error".into()));
+        p.update(&mut store, &open, 20.2);
+        looked(&mut p, &mut store, Way::Open, 20.6);
+        assert!(p.anew && p.once_more(), "{:?}", p.log);
+        new_links(&mut p, &mut store, Ok(links_at("nl2")));
+        p.update(&mut store, &open, 21.0);
+        told.says(Event::Playing);
+        p.update(&mut store, &open, 22.0);
+        assert_eq!(p.phase, Phase::Playing);
+        // That of another voice as well: it is what the viewer wants.
+        let mut p = playing(&mut store, &told, false);
+        p.apply_audio(1, &mut store, &open, 100.0);
+        told.says(Event::Error("Network Error".into()));
+        p.update(&mut store, &open, 120.2);
+        looked(&mut p, &mut store, Way::Open, 120.6);
+        assert!(p.anew && p.once_more(), "{:?}", p.log);
+        new_links(&mut p, &mut store, Ok(links_at("nl2")));
+        p.update(&mut store, &open, 121.0);
+        assert_eq!(told.asked().last().unwrap(), "https://nl2/1080p/master-v1a2.m3u8");
+        told.says(Event::Playing);
+        p.update(&mut store, &open, 122.0);
+        assert!(p.phase == Phase::Playing && p.playback.audio == 1 && p.note.is_none());
+        // One that the media server takes at once and cannot play is none.
+        let mut p = begun(&mut store, &open, 0.1);
+        told.says(Event::Error("Playing error".into()));
+        p.update(&mut store, &open, 0.8);
+        looked(&mut p, &mut store, Way::Open, 1.1);
+        assert_eq!(p.phase, Phase::Failed(Problem::Unplayable));
+    }
+
+    /// The episode plays from its start, and it has gone on to 100 s.
+    fn playing(store: &mut Store, told: &Told, careful: bool) -> Player {
+        let open = told.opener();
+        store.set_gives("");
+        let mut p = begun(store, &open, 0.1);
+        told.says(Event::Playing);
+        told.says(Event::Duration(2_400_000));
+        p.update(store, &open, 1.0);
+        told.says(Event::Time(100_000));
+        p.update(store, &open, 100.0);
+        assert!(p.phase == Phase::Playing && p.playing);
+        p.answer(&Ticket::MarkTime, &Ok(Arc::new(Data::Done)), store);
+        p.careful = careful;
+        p.wanted.clear();
+        told.sought();
+        p
+    }
+
+    /// The same TV a minute later: the film played, another voice was
+    /// chosen, its stream did not come, and the film ended on the page.
+    #[test]
+    fn a_voice_that_does_not_come_gives_way_to_what_played() {
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        let old = "https://nl/1080p/master-v1a1.m3u8";
+        for what in ["silent", "refused", "not for this TV"] {
+            let mut p = playing(&mut store, &told, false);
+            let quality = what != "silent";
+            if quality {
+                p.select_quality("720p", &open, &mut store, 100.0);
+                assert_eq!(store.quality(77), Some("720p"));
+                assert_eq!(told.asked().last().unwrap(), "https://nl/720p/master-v1a1.m3u8");
+            } else {
+                p.apply_audio(1, &mut store, &open, 100.0);
+                assert_eq!(store.audio(77).map(|a| a.id), Some(10));
+                assert_eq!(told.asked().last().unwrap(), "https://nl/1080p/master-v1a2.m3u8");
+            }
+            assert!(p.wish.is_none() && p.phase == Phase::Loading, "at once where the network is good");
+            let mut t = 101.0;
+            match what {
+                "silent" => {
+                    p.update(&mut store, &open, 100.1 + LOOK_AFTER);
+                    t = 100.2 + LOOK_AFTER + LOOK_FOR.0;
+                    p.update(&mut store, &open, t);
+                }
+                "refused" => {
+                    // Its address may hold no more: once more with a new one.
+                    told.says(Event::Refused(Some(404)));
+                    p.update(&mut store, &open, t);
+                    new_links(&mut p, &mut store, Ok(links_at("nl")));
+                    p.update(&mut store, &open, t + 0.1);
+                    assert_eq!(told.asked().last().unwrap(), "https://nl/720p/master-v1a1.m3u8");
+                    told.says(Event::Refused(Some(404)));
+                    p.update(&mut store, &open, t + 0.5);
+                }
+                _ => {
+                    told.says(Event::Error("Playing error".into()));
+                    p.update(&mut store, &open, t);
+                    look_back(&mut p, &mut store, Way::Open);
+                    p.update(&mut store, &open, t + 0.3);
+                }
+            }
+            assert_eq!(p.phase, Phase::Loading, "{what}: {:?}", p.log);
+            assert!(p.trouble.take().is_some_and(|t| t.ends_with("what played before goes on")));
+            p.update(&mut store, &open, t + 1.0);
+            assert_eq!(told.asked().last().unwrap(), old, "{what}");
+            assert_eq!((p.playback.start, p.playback.audio, p.playback.quality.as_deref()), (100, 0, Some("1080p")));
+            // Nor is it remembered for the title.
+            assert_eq!((store.audio(77), store.quality(77)), (None, None), "{what}");
+            told.says(Event::Playing);
+            p.update(&mut store, &open, t + 2.0);
+            assert!(p.phase == Phase::Playing && told.sought() == [100]);
+            let (Some(Note::Kept(wanted, kept)), None) = (p.shown_note(t + 2.0), p.shown_note(t + 2.1 + NOTE)) else {
+                panic!("{what}: {:?}", p.note)
+            };
+            assert_eq!((wanted.audio, kept.audio), (usize::from(!quality), 0));
+            assert_eq!(kept.quality.as_deref(), Some("1080p"));
+            assert_eq!(wanted.quality.as_deref(), Some(if quality { "720p" } else { "1080p" }));
+            // If that breaks off as well, the page tells of it: at once
+            // where new addresses were asked for just now.
+            p.wanted.clear();
+            told.says(Event::Error("Playing error".into()));
+            p.update(&mut store, &open, t + 3.0);
+            looked(&mut p, &mut store, Way::Cut, t + 3.2);
+            let problem = if what == "refused" {
+                Problem::Silent
+            } else {
+                assert!(p.once_more(), "{what}: {:?}", p.log);
+                new_links(&mut p, &mut store, Err(crate::api::Failure::Offline("no".into())));
+                Problem::NoConnection
+            };
+            assert_eq!(p.phase, Phase::Failed(problem), "{what}");
+        }
+    }
+
+    /// Where the network has its moments, the film goes on until the new
+    /// stream is there to be had.
+    #[test]
+    fn on_a_poor_network_the_film_goes_on_until_the_new_voice_is_there() {
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        // A look that got through tells of such a network.
+        store.set_gives("");
+        let mut p = begun(&mut store, &open, LOOK_AFTER + 0.1);
+        assert!(!p.careful);
+        looked(&mut p, &mut store, Way::Open, 5.0);
+        assert!(p.careful);
+        let mut p = playing(&mut store, &told, true);
+        let asked = told.asked().len();
+        p.apply_audio(1, &mut store, &open, 100.0);
+        p.update(&mut store, &open, 100.5);
+        assert!(p.phase == Phase::Playing && p.shown_note(100.5).is_none());
+        p.update(&mut store, &open, 101.0);
+        assert!(matches!(p.shown_note(101.0), Some(Note::Coming(new, old)) if (new.audio, old.audio) == (1, 0)));
+        // The first connection hung; the quality is chosen meanwhile.
+        look_back(&mut p, &mut store, Way::Cut);
+        p.update(&mut store, &open, 106.0);
+        assert!(p.wanted.iter().any(|(_, t)| matches!(t, Ticket::Look(_))), "once more");
+        p.select_quality("720p", &open, &mut store, 107.0);
+        assert!(p.shown_note(107.0).is_some(), "the line stays up");
+        assert_eq!((told.asked().len(), &p.phase), (asked, &Phase::Playing));
+        // Paused, it stays so.
+        p.press(Button::Ok, false, &mut store, &open, 107.5);
+        look_back(&mut p, &mut store, Way::Open);
+        p.update(&mut store, &open, 108.0);
+        assert_eq!(told.asked()[asked..], ["https://nl/720p/master-v1a2.m3u8"]);
+        told.says(Event::Playing);
+        p.update(&mut store, &open, 109.0);
+        assert!(p.phase == Phase::Playing && !p.playing && p.shown_note(109.0).is_none());
+        assert_eq!((p.playback.audio, p.playback.quality.as_deref()), (1, Some("720p")));
+        assert_eq!((store.audio(77).map(|a| a.id), store.quality(77)), (Some(10), Some("720p")));
+
+        // It does not come: a line says so, and nothing else happens.
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        let mut p = playing(&mut store, &told, true);
+        let asked = told.asked().len();
+        p.apply_audio(1, &mut store, &open, 100.0);
+        look_back(&mut p, &mut store, Way::Cut);
+        p.update(&mut store, &open, 106.0);
+        p.update(&mut store, &open, 106.1 + LOOK_FOR.0);
+        assert!(matches!(p.shown_note(120.0), Some(Note::Kept(..))), "{:?}", p.log);
+        assert!(p.trouble.is_some() && p.wish.is_none() && store.audio(77).is_none());
+        assert_eq!((told.asked().len(), &p.phase, p.playback.audio), (asked, &Phase::Playing, 0));
+        // Chosen and taken back: nothing is waited for.
+        p.apply_audio(1, &mut store, &open, 130.0);
+        p.apply_audio(0, &mut store, &open, 131.0);
+        assert!(p.wish.is_none() && p.shown_note(131.0).is_none());
+        // The film stands: what is chosen is wanted now.
+        p.buffering = true;
+        p.select_quality("720p", &open, &mut store, 132.0);
+        assert_eq!(told.asked()[asked..], ["https://nl/720p/master-v1a1.m3u8"]);
+    }
+
+    /// On that TV «right» was tapped 17 times in four seconds: each tap asked
+    /// the media server for another place and KinoPub to remember it.
+    #[test]
+    fn quick_taps_are_one_jump() {
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        let mut p = playing(&mut store, &told, false);
+        let marks = |p: &Player| p.wanted.iter().filter(|(c, _)| matches!(c, Call::MarkTime { .. })).count();
+        let mut t = 100.0;
+        for n in 1..=17 {
+            p.press(Button::Right, false, &mut store, &open, t);
+            p.update(&mut store, &open, t + 0.05);
+            p.release(Button::Right, &mut store, t + 0.1);
+            // The old place is still told of.
+            told.says(Event::Time(100_500));
+            p.update(&mut store, &open, t + 0.15);
+            assert!((p.time(t + 0.15) - 100.0 - 10.0 * n as f64).abs() < 3.0, "{n}: {}", p.time(t + 0.15));
+            t += 0.215;
+        }
+        assert_eq!(told.sought(), [110], "the first goes at once");
+        assert_eq!(marks(&p), 1);
+        p.answer(&Ticket::MarkTime, &Ok(Arc::new(Data::Done)), &mut store);
+        p.wanted.clear();
+        p.update(&mut store, &open, t + TAPS_OVER);
+        let place = told.sought();
+        assert!(place.len() == 1 && (270..=273).contains(&place[0]), "{place:?}");
+        assert_eq!(marks(&p), 1);
+        assert_eq!(store.position(77, Some(1), Some(1)) as i64, place[0]);
+        // Tapped at leisure, each goes at once.
+        for at in [t + 2.0, t + 3.0] {
+            p.press(Button::Left, false, &mut store, &open, at);
+            p.release(Button::Left, &mut store, at + 0.1);
+            assert_eq!(told.sought().len(), 1);
+        }
+    }
+
+    #[test]
+    fn subtitles_that_did_not_come_are_asked_for_again() {
+        use crate::api::Failure;
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        let mut p = playing(&mut store, &told, false);
+        p.apply_subtitle(Some(0), &mut store);
+        let asked = |p: &mut Player| {
+            let calls = std::mem::take(&mut p.wanted);
+            calls.into_iter().map(|(_, t)| t).find(|t| matches!(t, Ticket::Subtitles { .. }))
+        };
+        let ticket = asked(&mut p).unwrap();
+        for n in 1..CUES_TRIES {
+            let t = 100.0 + 10.0 * n as f64;
+            p.answer(&ticket, &Err(Failure::Offline("timeout".into())), &mut store);
+            p.update(&mut store, &open, t);
+            assert!(asked(&mut p).is_none(), "not at once");
+            p.update(&mut store, &open, t + CUES_AGAIN + 0.1);
+            assert_eq!(asked(&mut p).as_ref(), Some(&ticket), "{n}");
+        }
+        p.answer(&ticket, &Err(Failure::Offline("timeout".into())), &mut store);
+        p.update(&mut store, &open, 200.0);
+        p.update(&mut store, &open, 210.0);
+        assert!(asked(&mut p).is_none(), "enough is enough");
+        // Chosen anew, or not there at all.
+        p.apply_subtitle(None, &mut store);
+        p.apply_subtitle(Some(0), &mut store);
+        assert!(asked(&mut p).is_some());
+        p.answer(&ticket, &Err(Failure::Http(404)), &mut store);
+        p.update(&mut store, &open, 220.0);
+        p.update(&mut store, &open, 230.0);
+        assert!(asked(&mut p).is_none());
     }
 
     const NL: u64 = 8;
@@ -3783,8 +4551,8 @@ mod tests {
         p.update(&mut store, &open, 2.0);
         p.update(&mut store, &open, 2.1);
         assert!(p.phase == Phase::Playing && p.trying().is_none());
-        let (from, to, _) = p.moved.clone().unwrap();
-        assert_eq!((from.as_str(), to.as_str()), ("Нидерланды", "Россия"));
+        let moved = Note::Moved { from: "Нидерланды".into(), to: "Россия".into() };
+        assert_eq!((p.shown_note(2.2), p.shown_note(2.2 + NOTE)), (Some(&moved), None));
         assert_eq!(
             p.trouble.as_deref(),
             Some("the stream's server refused: HTTP 403; another server gives it: Россия")
@@ -3808,7 +4576,7 @@ mod tests {
             p.update(&mut store, &open, now + 0.5);
         }
         assert_eq!(p.phase, Phase::Failed(Problem::Refused(Some(403))));
-        assert!(p.tried_all_servers() && p.moved.is_none());
+        assert!(p.tried_all_servers() && p.note.is_none());
         let (call, ticket) = p.wanted.iter().find(|(_, t)| *t == Ticket::Server).unwrap();
         assert_eq!((call, ticket), (&set_server(42, NL).0, &Ticket::Server));
         assert!(p.log.iter().all(|l| !l.contains("://")), "{:?}", p.log);
@@ -3871,7 +4639,7 @@ mod tests {
         told.says(Event::Playing);
         p.update(&mut store, &open, 2.0);
         p.update(&mut store, &open, 2.1);
-        assert!(p.phase == Phase::Playing && p.moved.is_none());
+        assert!(p.phase == Phase::Playing && p.note.is_none());
         assert_eq!(set_to(&mut p, &mut store, &open, 2.2), NL);
         assert_eq!(p.phase, Phase::Playing);
     }

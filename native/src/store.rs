@@ -7,7 +7,9 @@
 //! - the voice chosen for each title (saveAudioPreference);
 //! - the subtitle language and quality chosen for each title, used again on
 //!   the next episode (proposal 9 of the player document);
-//! - the subtitle size and background (proposal 10).
+//! - the subtitle size and background (proposal 10);
+//! - which places' servers have given video to this TV: one of them that is
+//!   silent for once is asked again before another is tried.
 //!
 //! Writes go to a background thread; the render thread never waits for the
 //! disk.
@@ -21,6 +23,8 @@ use crate::details::SavedAudio;
 pub const FILE: &str = "playback.json";
 const PROGRESS_LIMIT: usize = 40;
 const TITLES_LIMIT: usize = 400;
+/// Kino.watch has two or three.
+const PLACES_LIMIT: usize = 8;
 
 /// A video's position, seconds, and when it was saved (unix ms).
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -56,6 +60,8 @@ struct Data {
     titles: BTreeMap<u64, Title>,
     subtitle_size: usize,
     subtitle_background: bool,
+    /// The places of servers that have given video, the latest last.
+    gave: Vec<String>,
 }
 
 impl Default for Data {
@@ -66,6 +72,7 @@ impl Default for Data {
             titles: BTreeMap::new(),
             subtitle_size: 1,
             subtitle_background: true,
+            gave: Vec::new(),
         }
     }
 }
@@ -185,6 +192,41 @@ impl Store {
         self.save();
     }
 
+    /// The voice and the quality chosen for a title, to be put back with
+    /// [`Store::choose_again`] if new ones turn out not to come.
+    pub fn chosen(&self, id: u64) -> (Option<SavedAudio>, Option<String>) {
+        (self.audio(id).cloned(), self.quality(id).map(str::to_owned))
+    }
+
+    pub fn choose_again(&mut self, id: u64, chosen: (Option<SavedAudio>, Option<String>)) {
+        if id == 0 || self.chosen(id) == chosen {
+            return;
+        }
+        let title = self.title_mut(id);
+        (title.audio, title.quality) = chosen;
+        self.save();
+    }
+
+    /// Whether the servers of a place ("nl") give video to this TV as a
+    /// rule. A file from before this was asked tells only that some do.
+    pub fn gives(&self, place: &str) -> bool {
+        if self.data.gave.is_empty() {
+            return !self.data.progress.is_empty();
+        }
+        self.data.gave.iter().any(|p| p == place)
+    }
+
+    pub fn set_gives(&mut self, place: &str) {
+        if self.data.gave.last().is_some_and(|p| p == place) {
+            return;
+        }
+        self.data.gave.retain(|p| p != place);
+        self.data.gave.push(place.to_owned());
+        let over = self.data.gave.len().saturating_sub(PLACES_LIMIT);
+        self.data.gave.drain(..over);
+        self.save();
+    }
+
     /// 0 small, 1 medium, 2 large.
     pub fn subtitle_size(&self) -> usize {
         self.data.subtitle_size.min(SUBTITLE_SIZES - 1)
@@ -248,6 +290,33 @@ mod tests {
         let mode = std::fs::metadata(dir.join(FILE)).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn knows_which_servers_give_video() {
+        let mut store = Store::open(None);
+        assert!(!store.gives("nl"), "a new TV knows of none");
+        store.set_position(5, 600, None, None);
+        assert!(store.gives("nl") && store.gives(""), "films were watched, from wherever");
+        store.set_gives("ru");
+        assert!(store.gives("ru") && !store.gives("nl"));
+        for place in ["nl", "ru", "", "a", "b", "c", "d", "e", "f"] {
+            store.set_gives(place);
+        }
+        assert!(store.gives("ru") && store.gives("") && !store.gives("nl"), "{:?}", store.data.gave);
+    }
+
+    #[test]
+    fn a_choice_can_be_taken_back() {
+        let mut store = Store::open(None);
+        store.set_quality(5, "1080p");
+        let chosen = store.chosen(5);
+        store.set_audio(5, SavedAudio { id: 9, name: "Дубляж (RUS)".into() });
+        store.set_quality(5, "2160p");
+        store.choose_again(5, chosen);
+        assert_eq!((store.audio(5), store.quality(5)), (None, Some("1080p")));
+        store.choose_again(0, (None, None));
+        assert_eq!(store.data.titles.len(), 1);
     }
 
     #[test]

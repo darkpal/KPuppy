@@ -377,7 +377,8 @@ class PlayerRun(Scenario):
     def silent(self):
         """The server that has the stream does not answer: there is none, or
         it takes the connection and says nothing. Media servers wait long for
-        such a one, or for ever; the page is to tell in half a minute."""
+        such a one, or for ever; the page is to tell in three quarters of a
+        minute, with a line on the screen of what is being tried."""
         label = "silent"
         if self.real:
             return
@@ -390,19 +391,99 @@ class PlayerRun(Scenario):
             t0 = time.monotonic()
             self.press("OK", pause=0.05)
             if status == 0:
-                p = self.wait_player(lambda p: p.get("trying"), 25.0, "another server")
+                p = self.wait_player(lambda p: p.get("trying"), 35.0, "another server")
                 self.check(name + ": the screen tells that another is tried", bool(p.get("trying")), str(p.get("trying")))
                 time.sleep(0.5)
                 self.snapshot("silent-trying", self.info)
-            p = self.wait_player(lambda p: str(p.get("phase")).startswith("failed"), 45.0, "failed")
+            # The server that has given films is asked twice, the two others
+            # once each.
+            p = self.wait_player(lambda p: str(p.get("phase")).startswith("failed"), 60.0, "failed")
             took = time.monotonic() - t0
-            self.check(name + ": it is told", p.get("phase") == "failed-silent" and took < 35, "{} after {:.1f} s".format(p.get("phase"), took))
+            self.check(name + ": it is told", p.get("phase") == "failed-silent" and took < 48, "{} after {:.1f} s".format(p.get("phase"), took))
             time.sleep(0.8)
             self.snapshot("silent-{}".format(status), self.info)
             self.c.call("FAKE refuse:0")
             self.start_playing(name + ", «Retry»")
             self.leave(name, "card")
             self.press("Back", pause=0.5)
+
+    def rough(self):
+        """A poor network, like that of a viewer's TV (26 December 2026). A
+        quality that does not come gives way to the one that played. A server
+        that has given films and is silent for once is asked once more, and
+        the device keeps it. From then on the film goes on while another
+        quality is waited for."""
+        label = "rough"
+        if self.real:
+            return
+        state = lambda: self.c.call("FAKE state").get("fake") or {}
+        had = state().get("server")
+        if not self.open_title("concerts", 1) or self.start_playing(label) is None:
+            return
+        best = self.player().get("quality")
+        # So that the server is known for one that gives films.
+        self.position_moves(label, seconds=2.0)
+        self.leave(label, "card")
+        self.press("Back", pause=0.5)
+        self.c.call("FAKE only:0:{}".format(best.rstrip("p")))
+
+        def other():
+            self.press("Red", pause=0.5)
+            self.press("Down", pause=0.2)
+            self.press("OK", pause=0.1)
+            return time.monotonic()
+
+        name = label + ", another quality"
+        if self.open_title("3d", 1) and self.start_playing(name) is not None:
+            time.sleep(1.0)
+            place = self.player().get("position", 0)
+            t0 = other()
+            loading = self.wait_player(lambda p: p.get("phase") == "loading", 3.0, "loading").get("phase") == "loading"
+            p = self.wait_player(lambda p: p.get("phase") != "loading", 25.0, "back")
+            took = time.monotonic() - t0
+            back = p.get("phase") == "playing" and p.get("quality") == best and abs(p.get("position", 0) - place) < 10
+            self.check(name + ": what played comes back", loading and back and took < 18, "{} {} at {:.0f} s, was at {:.0f} s; {:.1f} s".format(p.get("phase"), p.get("quality"), p.get("position", 0), place, took))
+            time.sleep(0.6)
+            self.check(name + ": a line tells of it", self.player().get("note") == "kept", str(self.player().get("note")))
+            self.snapshot("rough-kept", self.info)
+        self.leave(name, "card")
+        self.press("Back", pause=0.5)
+
+        name = label + ", the server"
+        self.c.call("FAKE refuse:1:0")
+        if not self.open_title("concerts", 2):
+            return
+        time.sleep(1.0)
+        # KinoPub itself is slow there, too: time to see the line.
+        self.c.call("FAKE slow:2000")
+        t0 = time.monotonic()
+        self.press("OK", pause=0.05)
+        p = self.wait_player(lambda p: p.get("once_more"), 20.0, "once more")
+        self.check(name + ": it is asked once more", p.get("once_more") is True, "after {:.1f} s".format(time.monotonic() - t0))
+        time.sleep(0.8)
+        self.snapshot("rough-once-more", self.info)
+        p = self.wait_player(lambda p: p.get("phase") == "playing", 10.0, "playing")
+        self.c.call("FAKE slow:0")
+        self.check(name + ": it gives the film", p.get("phase") == "playing" and state().get("server") == had, "{} after {:.1f} s, server {}".format(p.get("phase"), time.monotonic() - t0, state().get("server")))
+        name = label + ", the film goes on"
+        time.sleep(1.0)
+        place, t0, seen = self.player().get("position", 0), other(), set()
+        while time.monotonic() - t0 < 30 and "kept" not in seen:
+            p = self.player()
+            seen |= {p.get("phase"), p.get("note")}
+            if p.get("note") == "coming" and "looked at" not in seen:
+                seen.add("looked at")
+                time.sleep(0.4)
+                self.snapshot("rough-coming", self.info)
+            time.sleep(0.2)
+        took = time.monotonic() - t0
+        went = self.player().get("position", 0) - place
+        self.check(name + ": the new quality is waited for", {"coming", "kept"} <= seen, " ".join(sorted(str(x) for x in seen)))
+        self.check(name + " meanwhile", "loading" not in seen and took - 3 < went < took + 3, "{:.1f} s of the film in {:.1f} s".format(went, took))
+        self.c.call("FAKE only")
+        self.c.call("FAKE refuse:0")
+        self.leave(name, "card")
+        self.press("Back", pause=0.5)
 
     def servers(self):
         """The server of Kino.watch that the device is set to gives no video,
@@ -693,6 +774,8 @@ def run(args):
                 s.series(args.screensaver_minutes)
             if "refused" in args.parts:
                 s.refused()
+            if "rough" in args.parts:
+                s.rough()
             if "silent" in args.parts:
                 s.silent()
             if "servers" in args.parts:
@@ -710,7 +793,7 @@ def run(args):
         if args.kinopub == "fake":
             state = control.call("FAKE state").get("fake") or {}
             summary["fake"] = state
-            if not args.parts <= {"silent", "servers", "account"}:
+            if not args.parts <= {"rough", "silent", "servers", "account"}:
                 s.check("progress reached KinoPub", state.get("marks", 0) > 0, "{} marks".format(state.get("marks")))
         summary["checks"] = s.checks
         summary["memory"] = s.memory

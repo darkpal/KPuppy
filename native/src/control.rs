@@ -104,6 +104,9 @@ pub enum FakeCommand {
     /// The servers with these ids answer with this status; none: all give
     /// their videos.
     Servers(u32, Vec<u64>),
+    /// All qualities but this one are of a server that answers with this
+    /// status.
+    Only(Option<(u32, u32)>),
     /// Whether the subscription is active, and how many devices are bound.
     Account(bool, u32),
     /// Connections to it are cut, as by a provider.
@@ -183,6 +186,10 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
                         Command::Fake(FakeCommand::Account(*active == 1, *devices))
                     }
                     ("blocked", [Some(on @ 0..=1)]) => Command::Fake(FakeCommand::Blocked(*on == 1)),
+                    ("only", []) => Command::Fake(FakeCommand::Only(None)),
+                    ("only", [Some(status @ (0 | 1 | 200..=599)), Some(quality)]) => {
+                        Command::Fake(FakeCommand::Only(Some((*status, *quality))))
+                    }
                     ("servers", [Some(status @ (0 | 1 | 200..=599)), ids @ ..]) if ids.iter().all(Option::is_some) => {
                         Command::Fake(FakeCommand::Servers(
                             *status,
@@ -191,7 +198,7 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
                     }
                     _ => {
                         let known = "next, off, state, slow:<ms>, refuse:<n>:<status>, servers:<status>:<id>:…, \
-                                     account:<0 or 1>:<devices> or blocked:<0 or 1>";
+                                     only:<status>:<quality>, account:<0 or 1>:<devices> or blocked:<0 or 1>";
                         return Err(format!("FAKE {other}: {known}"));
                     }
                 }
@@ -578,6 +585,9 @@ mod tests {
         assert_eq!(servers("FAKE account:0:7"), Ok(Command::Fake(FakeCommand::Account(false, 7))));
         assert_eq!(servers("FAKE blocked:1"), Ok(Command::Fake(FakeCommand::Blocked(true))));
         assert_eq!(servers("FAKE blocked:2"), Err(()));
+        assert_eq!(servers("FAKE only:0:1080"), Ok(Command::Fake(FakeCommand::Only(Some((0, 1080))))));
+        assert_eq!(servers("FAKE only"), Ok(Command::Fake(FakeCommand::Only(None))));
+        assert_eq!(servers("FAKE only:0:x"), Err(()));
         assert_eq!(parse_command("PLAY stop"), Ok(Command::Play(PlayCommand::Stop)));
         assert_eq!(parse_command("PLAY pause"), Ok(Command::Play(PlayCommand::Pause)));
         assert_eq!(parse_command("PLAY seek 90.5"), Ok(Command::Play(PlayCommand::Seek(90.5))));

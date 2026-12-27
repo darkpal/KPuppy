@@ -37,8 +37,11 @@ pub const KEPT_FILE: &str = "unsent-event";
 pub const PLAYED_FILE: &str = "film-played";
 /// The last line of a run that has told of its end itself.
 pub const TOLD: &str = "told of its end";
-/// Lines of the journal that go with an event.
-pub const LINES: usize = 80;
+/// Lines of the journal that go with an event, and how many of them may be
+/// about slow frames: those come every two seconds and leave no room for what
+/// happened (36 of 80 from a viewer's TV, 26 Dec 2026).
+const LINES: usize = 80;
+const SLOW_LINES: usize = 8;
 /// A run this short may have ended at once, and this one may too: its crash
 /// is told of before anything else, s.
 const SHORT_RUN: f64 = 15.0;
@@ -95,6 +98,19 @@ impl About {
 }
 
 impl Run {
+    /// The end of a journal that began then.
+    pub fn end(lines: impl DoubleEndedIterator<Item = String>, began: f64) -> Run {
+        let mut slow = 0;
+        let mut told = |line: &String| {
+            let is_slow = line.contains(" slow frame(s)");
+            slow += usize::from(is_slow);
+            !is_slow || slow <= SLOW_LINES
+        };
+        let mut lines: Vec<String> = lines.rev().filter(|l| told(l)).take(LINES).collect();
+        lines.reverse();
+        Run { lines, began }
+    }
+
     /// Its length by the last line, s.
     pub fn length(&self) -> f64 {
         self.lines.iter().rev().find_map(|l| parts(l)).map_or(0.0, |p| p.0)
@@ -690,6 +706,19 @@ mod tests {
             end("0.120 fatal SDL_Init: 7 displays"),
             own("Start", "SDL_Init: 7 displays", "SDL_Init: # displays")
         );
+    }
+
+    #[test]
+    fn slow_frames_do_not_crowd_out_what_happened() {
+        let line = |n: u32| match n % 2 {
+            0 => format!("{n:9.3} play  event {n}"),
+            _ => format!("{n:9.3} warn  31 slow frame(s), worst 34 ms (swap 30 · wait 2 ms)"),
+        };
+        let run = Run::end((0..300).map(line), 5.0);
+        let slow = run.lines.iter().filter(|l| l.contains("slow")).count();
+        assert_eq!((run.lines.len(), slow, run.length()), (LINES, SLOW_LINES, 299.0));
+        assert!(run.lines[0].ends_with("event 156") && run.lines[LINES - 1] == line(299), "{:?}", run.lines[0]);
+        assert_eq!(Run::end(["a".to_owned(), "b".to_owned()].into_iter(), 0.0).lines, ["a", "b"]);
     }
 
     #[test]

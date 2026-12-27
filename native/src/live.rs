@@ -125,8 +125,19 @@ pub struct Seen {
 /// Goes a stream's way: its playlist, its best level, the head of a piece.
 /// For when the media server did not play it: is it the TV, the servers, or
 /// the net? What was found, and the journal's line, without an address. Each
-/// answer has `limit` to come.
+/// answer has `limit` to come, and once more as long: on a poor network a
+/// single connection hangs while the next one gets through at once.
 pub fn walk(transport: &dyn Transport, url: &str, limit: Duration) -> (Seen, String) {
+    let since = Instant::now();
+    let mut hung = 0;
+    let mut ask = |at: &str| match transport.ask(at, limit) {
+        // Nobody waits for the whole of it much longer than that.
+        Err(NetError::Timeout) if since.elapsed() < limit * 2 => {
+            hung += 1;
+            transport.ask(at, limit)
+        }
+        answered => answered,
+    };
     let mut domains: Vec<String> = Vec::new();
     let mut steps: Vec<String> = Vec::new();
     let mut at = url.to_owned();
@@ -136,7 +147,7 @@ pub fn walk(transport: &dyn Transport, url: &str, limit: Duration) -> (Seen, Str
         }
         let asked = domain(host(&at)).to_owned();
         add(&mut domains, &asked);
-        let (answer, giver) = match transport.ask(&at, limit) {
+        let (answer, giver) = match ask(&at) {
             Ok(answered) => answered,
             Err(e) => {
                 steps.push(format!("{what} from {asked}: {}", Refusal::Net(e)));
@@ -171,6 +182,9 @@ pub fn walk(transport: &dyn Transport, url: &str, limit: Duration) -> (Seen, Str
         Err(e) => (Way::Cut, format!("{} from {asked}", Refusal::Net(e))),
     };
     steps.push(format!("a piece: {piece}"));
+    if hung > 0 {
+        steps.push(format!("{hung} connection(s) hung"));
+    }
     (Seen { way, domains }, steps.join("; "))
 }
 
@@ -735,6 +749,28 @@ mod tests {
             assert_eq!((seen.way, line.rsplit("; ").next().unwrap()), (way, said));
             assert_eq!(seen.domains, ["cdn.net"]);
         }
+    }
+
+    /// A viewer's TV, 26 Dec 2026: the playlist came, the level did not. The
+    /// next connection often gets through.
+    #[test]
+    fn a_connection_that_hangs_is_made_once_more() {
+        let hung = || Err(NetError::Timeout);
+        let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow.m3u8\n";
+        let list = "#EXTM3U\n#EXTINF:6,\nseg-1.ts\n";
+        let limit = Duration::from_secs(6);
+        let found = |answers| {
+            let (seen, line) = walk(&Script::new(answers), "https://cdn.net/9.m3u8", limit);
+            (seen.way, line)
+        };
+        assert_eq!(
+            found(vec![hung(), says(200, master), hung(), says(200, list), says(206, "")]),
+            (Way::Open, "playlist 200; level 200; a piece: 206; 2 connection(s) hung".into())
+        );
+        assert_eq!(
+            found(vec![says(200, master), hung(), hung(), says(200, list)]),
+            (Way::Cut, "playlist 200; level from cdn.net: no answer".into())
+        );
     }
 
     #[test]

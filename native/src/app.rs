@@ -442,9 +442,7 @@ impl App {
 
     /// This run's journal, for an event that is told of.
     pub fn run(&self, now: f64) -> Run {
-        let entries = self.journal.entries();
-        let skip = entries.len().saturating_sub(crate::sentry::LINES);
-        Run { lines: entries.skip(skip).map(|e| e.line()).collect(), began: crate::probe::unix_now() as f64 - now }
+        Run::end(self.journal.entries().map(|e| e.line()), crate::probe::unix_now() as f64 - now)
     }
 
     /// An error the app goes on after.
@@ -2553,7 +2551,7 @@ mod tests {
         let look = |app: &mut App| {
             let api = app.api.as_mut().unwrap();
             let url = "https://cdn/secret/9.m3u8".to_owned();
-            api.request(Call::Look(url, std::time::Duration::from_secs(1)), Ticket::Look);
+            api.request(Call::Look(url, std::time::Duration::from_secs(1)), Ticket::Look(1));
         };
         app.untold.push(("refused".into(), 1.0));
         app.update(1.0);

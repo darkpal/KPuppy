@@ -163,6 +163,9 @@ pub struct Fake {
     /// FAKE servers:<status>:<id>…: these servers answer so, to every
     /// address made while the device is set to one of them.
     pub bad_servers: Mutex<(u32, Vec<u64>)>,
+    /// FAKE only:<status>:<quality>: a server that answers so has all the
+    /// other qualities.
+    pub only: Mutex<Option<(u32, u32)>>,
     /// FAKE account:<0 or 1>:<n>: whether the subscription is active, and
     /// how many devices the account has.
     pub account: Mutex<(bool, u32)>,
@@ -353,6 +356,7 @@ impl Fake {
             delay_ms: Default::default(),
             refuse: Default::default(),
             refuse_with: 403.into(),
+            only: Mutex::new(None),
             bad_servers: Mutex::default(),
             account: Mutex::new((true, 2)),
             blocked: Default::default(),
@@ -677,17 +681,23 @@ impl Fake {
                 };
                 let v = self.video(&s, id, season, number, "", true);
                 use std::sync::atomic::Ordering::Relaxed;
-                let mut files = v["files"].to_string();
+                let mut files = v["files"].clone();
                 let bad = self.bad_servers.lock().unwrap_or_else(|e| e.into_inner());
                 let bad = bad.1.contains(&s.server).then_some(bad.0);
                 let counted = self.refuse.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok();
-                if let Some(status) = bad.or(counted.then(|| self.refuse_with.load(Relaxed))) {
-                    let at = if status == NOBODY { "http://127.0.0.1:1" } else { refusing() };
-                    let there = format!("{at}/refused-{status}");
-                    let bipbop = BIPBOP.rsplit_once('/').map_or(BIPBOP, |(folder, _)| folder);
-                    files = files.replace(MUX, &there).replace(bipbop, &there);
+                let bad = bad.or(counted.then(|| self.refuse_with.load(Relaxed)));
+                let only = *self.only.lock().unwrap_or_else(|e| e.into_inner());
+                for file in files.as_array_mut().into_iter().flatten() {
+                    let there = only.is_none_or(|(_, there)| file["quality"] == format!("{there}p"));
+                    let bad = bad.or(only.filter(|_| !there).map(|(status, _)| status));
+                    if let Some(status) = bad {
+                        let at = if status == NOBODY { "http://127.0.0.1:1" } else { refusing() };
+                        let there = format!("{at}/refused-{status}");
+                        let bipbop = BIPBOP.rsplit_once('/').map_or(BIPBOP, |(folder, _)| folder);
+                        let moved = file.to_string().replace(MUX, &there).replace(bipbop, &there);
+                        *file = serde_json::from_str(&moved).unwrap_or_default();
+                    }
                 }
-                let files: Value = serde_json::from_str(&files).unwrap_or_default();
                 json_response(json!({"id": num("mid"), "files": files, "subtitles": v["subtitles"]}))
             }
             "/v1/watching/movies" => {

@@ -53,8 +53,9 @@ pub enum Ticket {
     MediaLinks {
         media_id: String,
     },
-    /// What a stream's server says to the app itself.
-    Look,
+    /// What a stream's server says to the app itself. Looks have numbers: on
+    /// a poor network an old one comes back after a newer has begun.
+    Look(u32),
     /// The player sets the device to another server.
     Server,
     /// How the account stands.
@@ -518,7 +519,7 @@ impl Api {
 
     /// A look at a stream's servers is under way.
     pub fn looking(&self) -> bool {
-        self.waiting.values().any(|(_, tickets)| tickets.contains(&Ticket::Look))
+        self.waiting.values().any(|(_, tickets)| tickets.iter().any(|t| matches!(t, Ticket::Look(_))))
     }
 
     /// Nobody waits for a live channel any more.
@@ -987,10 +988,10 @@ mod tests {
         let t = Arc::new(Script::new(vec![answer(403, "")]));
         let mut api = Api::new(t, logged_in(), "https://h".into(), 1);
         let url = "https://s1.cdn.net/secret/9.m3u8".to_owned();
-        api.request(Call::Look(url, Duration::from_secs(1)), Ticket::Look);
+        api.request(Call::Look(url, Duration::from_secs(1)), Ticket::Look(1));
         assert!(api.looking());
         let seen = live::Seen { way: live::Way::Refused(Some(403)), domains: vec!["cdn.net".into()] };
-        assert_eq!(wait(&mut api, 1), [(Ticket::Look, Ok(Arc::new(Data::Look(seen))))]);
+        assert_eq!(wait(&mut api, 1), [(Ticket::Look(1), Ok(Arc::new(Data::Look(seen))))]);
         assert!(!api.looking());
         assert_eq!(api.log, ["the stream's servers answer the app itself: playlist 403 “” from cdn.net"]);
         // The journal keeps all that a real server's answer has to say.

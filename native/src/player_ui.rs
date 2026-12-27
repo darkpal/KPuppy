@@ -13,7 +13,7 @@ use crate::i18n::{tr, tr_with};
 use crate::icons::Icon;
 use crate::look::{self, Frame, Kind, Label, alpha};
 use crate::motion::{FADE, FOCUS, Key, LAYER, SCROLL, mix};
-use crate::player::{ErrorAction, Follow, Lines, Panel, Phase, Player, Primary, Problem, ROWS};
+use crate::player::{ErrorAction, Follow, Lines, Note, Panel, Phase, Player, Primary, Problem, ROWS, Variant};
 use crate::text::{BOLD, MEDIUM, REGULAR, even_digits};
 use crate::theme;
 
@@ -161,13 +161,12 @@ pub fn draw(p: &mut Painter, pl: &Player, view: (f32, f32), ready: bool) {
     if pl.info {
         draw_info(p, pl);
     }
-    let moved = pl.moved.as_ref().filter(|(_, _, at)| now - at < crate::player::MOVED_NOTE);
-    let note =
-        p.motion.from(Key("player", 10, 0), 0.0, to(moved.is_some() && !panel && !seeking), FADE).clamp(0.0, 1.0);
+    let told = pl.shown_note(now).is_some() && !panel && !seeking;
+    let note = p.motion.from(Key("player", 10, 0), 0.0, to(told), FADE).clamp(0.0, 1.0);
     if note > 0.004
-        && let Some((from, to, _)) = &pl.moved
+        && let Some((said, ..)) = &pl.note
     {
-        draw_moved(p, pl, from, to, note);
+        draw_note(p, pl, said, note);
     }
     if low > 0.004 {
         draw_bottom(p, pl, view, low, quiet, seeking);
@@ -215,9 +214,12 @@ fn draw_behind(p: &mut Painter, pl: &Player, view: (f32, f32), light: f32, a: f3
 fn draw_waiting(p: &mut Painter, pl: &Player, view: (f32, f32), a: f32) {
     draw_behind(p, pl, view, 0.34, a);
     look::waiting(p, view.0 / 2.0, view.1 / 2.0, 36.0, alpha(WHITE, a));
-    if let Some(server) = pl.trying() {
-        let text = tr_with(p.lang, "serverTried", &[("a", &server.label)]);
-        let a = a * look::appear(p, "trying", server.id);
+    let line = match pl.trying() {
+        Some(server) => Some((tr_with(p.lang, "serverTried", &[("a", &server.label)]), server.id)),
+        None => pl.once_more().then(|| (tr(p.lang, "onceMore").to_owned(), u64::MAX)),
+    };
+    if let Some((text, id)) = line {
+        let a = a * look::appear(p, "trying", id);
         let x = (view.0 - p.measure(REGULAR, 28.0, &text)) / 2.0;
         p.text_box(REGULAR, 28.0, 42.0, x, view.1 / 2.0 + 84.0, &text, alpha(theme::TEXT_BODY, a), view.0);
     }
@@ -925,10 +927,30 @@ fn draw_next(p: &mut Painter, pl: &Player, at: f64, focus: usize, view: (f32, f3
     p.text_box(REGULAR, 44.0, 54.0, x, y + 66.0, &title, alpha(WHITE, a), right - x - 20.0);
 }
 
-/// Another server gives the film: under the title, out of the way of the
-/// subtitles and of the bar.
-fn draw_moved(p: &mut Painter, pl: &Player, from: &str, to: &str, v: f32) {
-    let text = tr_with(p.lang, "serverChanged", &[("a", from), ("b", to)]);
+/// A voice's name in a line over the film is no longer than this.
+const VOICE_W: f32 = 720.0;
+
+/// What a line over the film says: of another server that gives it, or of a
+/// voice or a quality that is on its way or did not come.
+fn note_text(p: &mut Painter, pl: &Player, note: &Note) -> String {
+    let lang = p.lang;
+    let quality = |c: &Variant| look::stream_quality(c.quality.as_deref().unwrap_or(""), lang).0;
+    let (keys, c, was) = match note {
+        Note::Moved { from, to } => return tr_with(lang, "serverChanged", &[("a", from), ("b", to)]),
+        Note::Coming(c, was) => (["voiceComing", "qualityComing"], c, was),
+        Note::Kept(c, was) => (["voiceKept", "qualityKept"], c, was),
+    };
+    if c.audio == was.audio {
+        return tr_with(lang, keys[1], &[("a", &quality(c)), ("b", &quality(was))]);
+    }
+    let voice = pl.playback.audios.get(c.audio).map_or(String::new(), |a| details::audio_name(a, false));
+    let voice = p.fit(REGULAR, 28.0, &voice, VOICE_W);
+    tr_with(lang, keys[0], &[("a", &voice)])
+}
+
+/// Under the title, out of the way of the subtitles and of the bar.
+fn draw_note(p: &mut Painter, pl: &Player, note: &Note, v: f32) {
+    let text = note_text(p, pl, note);
     let lined = episode_line(pl, p.lang).is_some() || pl.version.is_some();
     let w = p.measure(REGULAR, 28.0, &text) + 56.0;
     let y = if lined { 172.0 } else { 140.0 };
@@ -1038,5 +1060,18 @@ mod tests {
         assert_eq!(bar_share(LEFT, view), 0.0);
         assert_eq!(bar_share(1920.0 - LEFT, view), 1.0);
         assert!((bar_share(960.0, view) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_line_about_a_voice_with_a_long_name_fits_the_screen() {
+        use crate::i18n::Lang;
+        let mut text = crate::text::Text::new(&crate::fonts::ALL).unwrap();
+        let style = crate::text::Style { font: REGULAR, px: 28.0 };
+        for lang in Lang::ALL {
+            for key in ["voiceComing", "voiceKept"] {
+                let w = text.measure(style, &tr_with(lang, key, &[("a", "")])) + VOICE_W + 56.0;
+                assert!(w <= 1920.0 - 2.0 * LEFT, "{key} in {lang:?}: {w}");
+            }
+        }
     }
 }

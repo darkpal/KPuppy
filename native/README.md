@@ -201,7 +201,7 @@ installed in; on a computer, SDL's preference path):
 | `kinopub-session.json` | access and refresh tokens, mode 0600 | the app only: never read by tools, never in reports |
 | `home.json` | the last home screen, mode 0600 | the next start, shown until fresh rows arrive |
 | `posters/` | downloaded posters by a hash of their address, at most 150 MB (oldest go first) | the app |
-| `playback.json` | places, voices and qualities chosen, by title, mode 0600 | the app |
+| `playback.json` | places, voices and qualities chosen, by title; which countries' servers have given video; mode 0600 | the app |
 | `searches.json` | recent searches, mode 0600 | the app |
 | `people.json` | whose photo is where, for three months, mode 0600 | the app |
 | `tmdb.txt` | one's own key for TMDB in place of the app's, put there by hand | the app only |
@@ -243,11 +243,28 @@ took a fifth of a second):
   keeps a place of its own.
 - When a stream does not play or breaks off, the app goes its way itself
   before it tells anything: the playlist, its best level, the head of a piece
-  (`live::walk`, waited for 10 s). It does the same when a stream has not come
-  in 5 s: the media server may wait for ever for a server that is not there.
+  (`live::walk`). Each answer has 6 s and, if none comes, 6 more over a new
+  connection; the whole look is waited for 10 s. It does the same when a
+  stream has not come in 4 s, and at once with a server that has given no film
+  here yet: the media server may wait for ever for a server that is not there.
   The media server's own words are no guide: to an HTTP 403 webOS 11.2 says
   40403, to a 404 webOS 5.4 says 202 «Media Not Found», and both say 100
   «Playing error» to much else.
+- A server that has given films here (half a minute of one will do) and is
+  silent for once is asked once more, with new addresses, before any other; so
+  is one whose connection hung. A line under the ring says so. On 26 December
+  2026 a server got 4 s, did not answer, and played the same film half a
+  minute later, once the viewer had pressed «Retry».
+- Another voice or quality has an address of its own. If its stream does not
+  come, what played before goes on at its place, the choice is not remembered,
+  and a line over the film says so: that evening a film ended on the error
+  page instead. Where it took a look to get a film going, the app goes the way
+  of the new stream first, twice if need be, and the film plays on meanwhile.
+- Quick taps on an arrow are one jump: the first goes at once, the media
+  server and KinoPub hear of the last place 0.3 s after the last tap. They
+  used to hear of each, 17 times in four seconds that evening.
+- Subtitles that did not come for lack of a connection are asked for again,
+  2 s later and four times in all.
 - If the servers refuse, or the film had begun and everything is there, new
   addresses are asked for and it goes on at its place with the same quality
   and voice: once in two minutes by itself, and at every «Retry».
@@ -264,7 +281,8 @@ took a fifth of a second):
   with a Russian system language got 403 on 23 December 2026. The device is
   set to the next server, whose name stands under the ring, its addresses are
   asked for, and the stream is opened; the app looks at once whether anybody
-  is there, and waits 4 s for each answer instead of 10. The change may take a
+  is there, and waits 4 s for each answer, twice, and 8 s in all. The change
+  itself has 25 s: on a poor network it took 10.8. It may take a
   moment to come through: while the new addresses name the old place (`loc=nl`
   in KinoPub's), they are asked for again, three times 1.5 s apart. The first
   server that plays is kept, and a line on the screen says so. If the film was
@@ -568,7 +586,7 @@ without the owner. It is in `src/control.rs`, behind the Cargo feature
 | `PLAY stop` | stops it and waits until its pipeline is torn down |
 | `PLAYER` | the player of a card (stage 4): phase, position, length, quality, voice and subtitle choices, the media server's audio tracks, panels, prompts and cards over the picture; otherwise what the player research sees (stage, element chain, decoder, position, buffering, errors without stream addresses, CPU load, available memory); `null` when nothing plays |
 | `TYPE <text>` | text as the TV's keyboard sends it (`+` for a space), to the field that has the focus |
-| `FAKE next\|off\|state\|slow:<ms>` | the made-up KinoPub (`src/fake.rs`): `next` turns it on for the next launch only, `off` takes that back, `slow:<ms>` makes every answer wait that long (loading screens), `state` tells what it was sent (marks, toggles, lists) or `null` in the real mode. In that mode the app keeps its session, home screen and playback file in `fake/` of its data folder, is signed in at once and plays public test streams (Big Buck Bunny at Mux; Apple's example with two voices for series with an even id). `KPUPPY_FAKE=1` does the same on a computer |
+| `FAKE next\|off\|state\|slow:<ms>\|…` | the made-up KinoPub (`src/fake.rs`): `next` turns it on for the next launch only, `off` takes that back, `slow:<ms>` makes every answer wait that long (loading screens), `only:<status>:<quality>` leaves one quality and puts the others on a server that answers so (`only` ends it), `state` tells what it was sent (marks, toggles, lists) or `null` in the real mode. In that mode the app keeps its session, home screen and playback file in `fake/` of its data folder, is signed in at once and plays public test streams (Big Buck Bunny at Mux; Apple's example with two voices for series with an even id). `KPUPPY_FAKE=1` does the same on a computer |
 
   Synthetic presses are journalled as `ctrl press <button>` and not counted
   as remote keys, so the key table still shows only what the real remote
@@ -684,6 +702,9 @@ plays what refusals of the stream's server lead to: `FAKE refuse:<n>:<status>`
 makes the next n answers name files on a server of the test build that
 answers with that status. `--parts silent` does the same with a server that is
 not there (status 1) and one that takes the connection and says nothing (0).
+`--parts rough` is a poor network: a quality that does not come, a server that
+is silent for once, and a film that plays on while another quality is waited
+for (`FAKE only:<status>:<quality>`).
 `--parts account` tells of an ended subscription and of too many devices
 (`FAKE account:<0 or 1>:<devices>`), and `FAKE blocked:<0 or 1>` cuts the
 connections to the made-up KinoPub as a provider does.

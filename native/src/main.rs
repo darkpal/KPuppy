@@ -187,10 +187,9 @@ fn fatal(message: &str) -> ! {
             (teller.about.model, teller.about.firmware) = tv;
         }
         let text = dir.and_then(|d| std::fs::read_to_string(d.join(journal::JOURNAL_FILE)).ok()).unwrap_or_default();
-        let lines: Vec<&str> = text.lines().collect();
-        let lines = lines[lines.len().saturating_sub(sentry::LINES)..].iter().map(|l| (*l).to_owned()).collect();
         let began = probe::unix_now() as f64 - uptime_ms() as f64 / 1000.0;
-        let event = sentry::Event::end(message, &version_label(), sentry::Run { lines, began });
+        let run = sentry::Run::end(text.lines().map(str::to_owned), began);
+        let event = sentry::Event::end(message, &version_label(), run);
         if teller.tell(&event)
             && let Some(dir) = dir
         {
@@ -1315,8 +1314,13 @@ fn main() {
                 };
                 // A frame handed over late shows as a long wait in the
                 // frame after it, so the previous frame's work is given too.
+                // The TV's own part comes first: a report from afar has room
+                // for no more than the beginning of a line.
                 slow_detail = format!(
-                    "events {:.0} (answers {:.1}) · draw {:.0} (setup {:.0}, build {:.0} with text {:.1}, driver {:.1}, flush {:.0}, posters {:.0}) · swap {:.0} · wait {:.0} ms; {screen}; {events} events, {} journal lines, {} layouts, {} glyphs, {} uploads, {} draw calls, {} quads{}; the frame before: {}",
+                    "swap {:.0} · wait {:.0} ms{}; {screen}; events {:.0} (answers {:.1}) · draw {:.0} (setup {:.0}, build {:.0} with text {:.1}, driver {:.1}, flush {:.0}, posters {:.0}); {events} events, {} journal lines, {} layouts, {} glyphs, {} uploads, {} draw calls, {} quads{}; the frame before: {}",
+                    parts.swap,
+                    part(t_swapped, end),
+                    if held { ", held by the TV" } else { "" },
                     parts.events,
                     parts.answers,
                     parts.draw,
@@ -1326,8 +1330,6 @@ fn main() {
                     parts.driver,
                     part(t_built, t_flushed),
                     part(t_flushed, t_images),
-                    parts.swap,
-                    part(t_swapped, end),
                     app.journal.total - journal_before,
                     parts.layouts,
                     parts.glyphs,
@@ -1336,7 +1338,7 @@ fn main() {
                     gfx.quads,
                     frame_notes.iter().map(|n| format!("; {n}")).collect::<String>(),
                     previous_parts.describe()
-                ) + if held { "; held by the TV" } else { "" };
+                );
             }
         }
         previous_parts = parts;
@@ -2171,13 +2173,16 @@ mod test_build {
                             }
                             None => "{\"ok\":false,\"error\":\"not the made-up KinoPub\"}".to_owned(),
                         },
-                        (c @ (FakeCommand::Account(..) | FakeCommand::Blocked(_)), _) => {
+                        (c @ (FakeCommand::Account(..) | FakeCommand::Blocked(_) | FakeCommand::Only(_)), _) => {
                             use std::sync::atomic::Ordering::Relaxed;
                             match (fake, c) {
                                 (None, _) => "{\"ok\":false,\"error\":\"not the made-up KinoPub\"}".to_owned(),
                                 (Some(f), c) => {
                                     match c {
                                         FakeCommand::Blocked(on) => f.blocked.store(on, Relaxed),
+                                        FakeCommand::Only(only) => {
+                                            *f.only.lock().unwrap_or_else(|e| e.into_inner()) = only;
+                                        }
                                         FakeCommand::Account(active, devices) => {
                                             *f.account.lock().unwrap_or_else(|e| e.into_inner()) = (active, devices);
                                         }
