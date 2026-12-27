@@ -3,7 +3,7 @@
 <!-- A first heading "## 0.6.0 — 22 декабря 2026", with the version of Cargo.toml, releases it to everybody:
 see README.md, Releasing. Only what users see, in Russian, against the last version that was out. -->
 
-## Следующая версия
+## 0.7.6 — 27 декабря 2026
 
 **Сеть с перебоями.** Если сервер с видео замолчал ненадолго, приложение само просит фильм ещё раз и пишет об этом на
 экране, а другому серверу даёт больше времени на ответ. Раньше появлялась ошибка, и помогала только кнопка «Повторить».
