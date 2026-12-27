@@ -262,7 +262,7 @@ took a fifth of a second):
   of the new stream first, twice if need be, and the film plays on meanwhile.
 - Quick taps on an arrow are one jump: the first goes at once, the media
   server and KinoPub hear of the last place 0.3 s after the last tap. They
-  used to hear of each, 17 times in four seconds that evening.
+  used to hear of each, 15 times in three seconds that evening.
 - Subtitles that did not come for lack of a connection are asked for again,
   2 s later and four times in all.
 - If the servers refuse, or the film had begun and everything is there, new

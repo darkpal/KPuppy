@@ -4427,7 +4427,7 @@ mod tests {
         assert_eq!(told.asked()[asked..], ["https://nl/720p/master-v1a1.m3u8"]);
     }
 
-    /// On that TV «right» was tapped 17 times in four seconds: each tap asked
+    /// On that TV «right» was tapped 15 times in three seconds: each tap asked
     /// the media server for another place and KinoPub to remember it.
     #[test]
     fn quick_taps_are_one_jump() {
