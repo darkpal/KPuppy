@@ -30,11 +30,22 @@ pub struct Local {
     pub language: Option<String>,
     /// Crashes and errors are told of (src/sentry.rs), if the build can.
     pub tell_crashes: bool,
+    /// GitHub is asked once a day whether there is a newer version
+    /// (src/newest.rs).
+    pub tell_newer: bool,
 }
 
 impl Default for Local {
     fn default() -> Self {
-        Local { quality: None, builtin: true, show_continue: true, pin_menu: false, language: None, tell_crashes: true }
+        Local {
+            quality: None,
+            builtin: true,
+            show_continue: true,
+            pin_menu: false,
+            language: None,
+            tell_crashes: true,
+            tell_newer: true,
+        }
     }
 }
 
@@ -73,6 +84,7 @@ mod tests {
             pin_menu: true,
             language: Some("uk".into()),
             tell_crashes: false,
+            tell_newer: false,
         };
         chosen.save(dir.as_ref());
         assert_eq!(Local::load(dir.as_ref()), chosen);
@@ -81,7 +93,7 @@ mod tests {
         std::fs::write(path.join(FILE), br#"{"quality":"480p"}"#).unwrap();
         let read = Local::load(dir.as_ref());
         assert_eq!(read.quality.as_deref(), Some("480p"));
-        assert!(read.builtin && read.show_continue && !read.pin_menu && read.tell_crashes);
+        assert!(read.builtin && read.show_continue && !read.pin_menu && read.tell_crashes && read.tell_newer);
         let _ = std::fs::remove_dir_all(path);
     }
 }

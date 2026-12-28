@@ -193,8 +193,26 @@ fn response(status: u16, body: Vec<u8>) -> Result<Response, NetError> {
 /// portrait, never a photo of anybody, by a made-up author.
 pub struct Portraits;
 
+/// FAKE newest:<a>:<b>:<c>: the version that the list of Homebrew Channel
+/// has; otherwise this one.
+pub static NEWEST: Mutex<Option<[u32; 3]>> = Mutex::new(None);
+
+/// The list that Homebrew Channel reads (src/newest.rs).
+fn list() -> Vec<u8> {
+    let version = match *NEWEST.lock().unwrap_or_else(|e| e.into_inner()) {
+        Some([a, b, c]) => format!("{a}.{b}.{c}"),
+        None => env!("CARGO_PKG_VERSION").to_owned(),
+    };
+    let manifest = format!("https://list.test/download/native-v{version}/manifest.json");
+    json!({"packages": [{"id": crate::report::APP_ID, "manifestUrl": manifest}]}).to_string().into_bytes()
+}
+
 impl Transport for Portraits {
     fn send(&self, request: &Request) -> Result<Response, NetError> {
+        if request.url == crate::newest::FEED {
+            std::thread::sleep(Duration::from_millis(300));
+            return Ok(Response { status: 200, body: list(), elapsed: Duration::from_millis(300) });
+        }
         const FACES: [&[u8]; 6] = [
             include_bytes!("../testdata/faces/0.jpg"),
             include_bytes!("../testdata/faces/1.jpg"),

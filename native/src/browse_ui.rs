@@ -11,7 +11,7 @@ use crate::auth::{Auth, Phase};
 use crate::browse::{
     self, Area, Browse, CHIP_GAP, CHIP_H, CardStyle, FILTERS_TOP, GRID_GAP, GRID_TOP, GridArea, Group, MENU_ITEM_H,
     MENU_W, MENU_W_OPEN, MenuId, OPTION_H, PANEL_TOP, PANEL_W, ROW_CARD, ROW_CARDS_Y, ROW_LEFT, ROW_PITCH, ROW_TITLE_H,
-    SUB_H, SUB_STEP, SUB_X, TABS_H, TABS_TOP, TOAST_SECONDS,
+    SUB_H, SUB_STEP, SUB_X, TABS_H, TABS_TOP,
 };
 use crate::feed::Section;
 use crate::gfx::{Color, Gfx, ImageTexture};
@@ -1214,6 +1214,13 @@ pub(crate) fn draw_menu(p: &mut Painter, b: &Browse, rail: f32) {
         p.round_rect(rect[0], rect[1], rect[2], rect[3], 14.0, alpha(Color([255, 255, 255, 46]), held.max(marked) * m));
         let bright = if g == here || on || b.menu.hover == Some(g) { 1.0 } else { mix(0.62, 0.8, names) };
         p.icon(g.icon(), 40.0, mid - 20.0, 40.0, alpha(WHITE, bright * shown));
+        if g == Group::Settings {
+            // A newer version is told of there.
+            let news = p.motion.to(Key("menu", 3, 0), if b.newer { 1.0 } else { 0.0 }, FADE).clamp(0.0, 1.0);
+            if news > 0.004 {
+                p.round_rect(73.0, mid - 25.0, 14.0, 14.0, 7.0, alpha(theme::ATTENTION, news * shown));
+            }
+        }
         if names > 0.0 {
             // One after another, from top to bottom.
             let turn =
@@ -1288,10 +1295,10 @@ pub(crate) fn draw_clock(p: &mut Painter, a: f32) {
 pub(crate) fn draw_toast(p: &mut Painter, b: &Browse) {
     let Some((text, at)) = &b.toast else { return };
     let age = p.now - at;
-    if !(0.0..TOAST_SECONDS).contains(&age) {
+    if !(0.0..b.toast_for).contains(&age) {
         return;
     }
-    let going = TOAST_SECONDS - age < 0.35;
+    let going = b.toast_for - age < 0.35;
     message(p, "toast", text, if going { 0.0 } else { 1.0 });
 }
 

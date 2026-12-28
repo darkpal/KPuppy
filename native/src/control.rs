@@ -111,6 +111,9 @@ pub enum FakeCommand {
     Account(bool, u32),
     /// Connections to it are cut, as by a provider.
     Blocked(bool),
+    /// There is this version to update to (none: no newer one), and the app
+    /// asks at once.
+    Newest(Option<[u32; 3]>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -187,6 +190,8 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
                     }
                     ("blocked", [Some(on @ 0..=1)]) => Command::Fake(FakeCommand::Blocked(*on == 1)),
                     ("only", []) => Command::Fake(FakeCommand::Only(None)),
+                    ("newest", []) => Command::Fake(FakeCommand::Newest(None)),
+                    ("newest", [Some(a), Some(b), Some(c)]) => Command::Fake(FakeCommand::Newest(Some([*a, *b, *c]))),
                     ("only", [Some(status @ (0 | 1 | 200..=599)), Some(quality)]) => {
                         Command::Fake(FakeCommand::Only(Some((*status, *quality))))
                     }
@@ -198,7 +203,7 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
                     }
                     _ => {
                         let known = "next, off, state, slow:<ms>, refuse:<n>:<status>, servers:<status>:<id>:…, \
-                                     only:<status>:<quality>, account:<0 or 1>:<devices> or blocked:<0 or 1>";
+                                     only:<status>:<quality>, account:<0 or 1>:<devices>, blocked:<0 or 1> or newest:<a>:<b>:<c>";
                         return Err(format!("FAKE {other}: {known}"));
                     }
                 }
@@ -588,6 +593,8 @@ mod tests {
         assert_eq!(servers("FAKE only:0:1080"), Ok(Command::Fake(FakeCommand::Only(Some((0, 1080))))));
         assert_eq!(servers("FAKE only"), Ok(Command::Fake(FakeCommand::Only(None))));
         assert_eq!(servers("FAKE only:0:x"), Err(()));
+        assert_eq!(servers("FAKE newest:9:8:7"), Ok(Command::Fake(FakeCommand::Newest(Some([9, 8, 7])))));
+        assert_eq!(servers("FAKE newest:9:8"), Err(()));
         assert_eq!(parse_command("PLAY stop"), Ok(Command::Play(PlayCommand::Stop)));
         assert_eq!(parse_command("PLAY pause"), Ok(Command::Play(PlayCommand::Pause)));
         assert_eq!(parse_command("PLAY seek 90.5"), Ok(Command::Play(PlayCommand::Seek(90.5))));

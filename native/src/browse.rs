@@ -126,8 +126,9 @@ pub const OPTION_H: f32 = 78.0;
 pub const POINTER_WAKE: f32 = 36.0;
 /// At its end a list gives way at this speed and comes back.
 pub const EDGE_PUSH: f32 = 420.0;
-/// How long a toast stays, seconds.
+/// How long a toast stays, seconds; and one that holds two sentences.
 pub const TOAST_SECONDS: f64 = 2.5;
+pub const LONG_TOAST: f64 = 7.0;
 /// Seconds between attempts to load what failed for lack of network.
 pub const AUTO_RETRY: f64 = 10.0;
 
@@ -634,6 +635,9 @@ pub struct Browse {
     /// Base-unit size of the screen.
     pub view: (f32, f32),
     pub toast: Option<(String, f64)>,
+    pub toast_for: f64,
+    /// There is a newer version (src/newest.rs): a dot at the settings.
+    pub newer: bool,
     pub drawn: RefCell<Drawn>,
     /// Focus moves and their causes, for the journal of test builds (no
     /// titles: positions only).
@@ -696,6 +700,8 @@ impl Browse {
             pointer_anchor: None,
             view: (1920.0, 1080.0),
             toast: None,
+            toast_for: TOAST_SECONDS,
+            newer: false,
             drawn: RefCell::new(Drawn::default()),
             focus_events: Vec::new(),
             focus: FocusKey::Home(0, 0),
@@ -2161,7 +2167,7 @@ impl Browse {
         self.home.scroll_y.moving(now)
             || self.home.scroll_x.iter().any(|t| t.moving(now))
             || self.grids.iter().any(|g| g.scroll_y.moving(now))
-            || self.toast.as_ref().is_some_and(|(_, t)| now - t < TOAST_SECONDS)
+            || self.toast.as_ref().is_some_and(|(_, t)| now - t < self.toast_for)
             || self.pages.moving(self.menu.selected, now)
     }
 
@@ -2193,7 +2199,11 @@ impl Browse {
     }
 
     pub fn show_toast(&mut self, text: &str, now: f64) {
-        self.toast = Some((text.to_owned(), now));
+        (self.toast, self.toast_for) = (Some((text.to_owned(), now)), TOAST_SECONDS);
+    }
+
+    pub fn show_long_toast(&mut self, text: &str, now: f64) {
+        (self.toast, self.toast_for) = (Some((text.to_owned(), now)), LONG_TOAST);
     }
 }
 

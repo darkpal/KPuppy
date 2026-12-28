@@ -17,7 +17,7 @@ use std::sync::Arc;
 use crate::api::{Answer, Api, Call, Data, Ticket};
 use crate::auth::{Auth, Phase};
 use crate::browse::{Area, Browse, KeptGrid, MenuId, Outcome};
-use crate::i18n::{Lang, tr};
+use crate::i18n::{Lang, tr, tr_with};
 use crate::input::{
     BackAction, BackGate, Button, Combo, EventLog, HoldToExit, SC_POINTER_CLICK, SC_WEBOS_CURSOR_HIDE,
     SC_WEBOS_CURSOR_SHOW, SeenKeys, classify, describe_key, describe_key_short,
@@ -25,6 +25,7 @@ use crate::input::{
 use crate::item::ItemPage;
 use crate::journal::Journal;
 use crate::net::Transport;
+use crate::newest::Newest;
 use crate::pages::PageOut;
 use crate::people::People;
 use crate::player::{Opener, Player, Stream};
@@ -55,6 +56,8 @@ pub const DEFAULTS_FILE: &str = "device-defaults-applied";
 /// A card's details are fetched once the focus rests on it this long
 /// (proposal 15 of the UX document).
 const PRELOAD_AFTER: f64 = 0.3;
+/// A newer version is not told of before the home screen has settled.
+const TELL_AFTER: f64 = 4.0;
 /// webOS hides the pointer when it has not moved for this long, seconds.
 const POINTER_SHOWS: f64 = 5.0;
 /// The stream is prepared once the focus rests on "Play" this long
@@ -245,6 +248,9 @@ pub struct App {
     pub screen_view: (f32, f32),
     /// A stream handed to the TV's player: whether it took it.
     tv_player: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    /// Is there a newer version? And whether Homebrew Channel has opened.
+    pub newest: Newest,
+    store_opens: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     /// For the main loop: open (true) or close the TV's keyboard.
     pub text_input: Option<bool>,
     /// The TV's keyboard was asked for and not closed since.
@@ -376,6 +382,8 @@ impl App {
             left: Left::default(),
             screen_view: (1920.0, 1080.0),
             tv_player: None,
+            newest: Newest::default(),
+            store_opens: None,
             text_input: None,
             text_input_on: false,
             voice: None,
@@ -398,6 +406,7 @@ impl App {
         self.browse_settings(network.dir.clone(), now);
         self.api = Some(Api::new(Arc::clone(&network.transport), session, network.base.clone(), 3));
         self.people = People::new(network.dir.clone(), network.photos.clone());
+        self.newest = Newest::new(network.dir.clone(), network.photos.clone(), self.local.tell_newer);
         if logged_in {
             let saved = network.dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(HOME_FILE)).ok());
             let rows = saved.map_or(0, |s| self.browse.feed.load_home(&s));
@@ -501,6 +510,10 @@ impl App {
         if let Some(on) = changed(self.local.tell_crashes, local.tell_crashes) {
             self.journal.log(ms(now), "info", &format!("setting: crashes are told of {on}"));
             self.telling.teller.on = on;
+        }
+        if let Some(on) = changed(self.local.tell_newer, local.tell_newer) {
+            self.journal.log(ms(now), "info", &format!("setting: newer versions are asked for {on}"));
+            self.newest.on = on;
         }
         self.local = local;
         self.browse.pinned = self.local.pin_menu;
@@ -1194,6 +1207,12 @@ impl App {
             PageOut::Toast(text) => self.browse.show_toast(&text, now),
             PageOut::Settings => self.settings_changed(now),
             PageOut::Report => self.report_requested = Some(AskedBy::Settings),
+            PageOut::Update if self.store_opens.is_some() => {}
+            PageOut::Update => {
+                self.journal.log(ms(now), "info", "Homebrew Channel is asked to open");
+                self.browse.show_toast(tr(self.lang, "storeOpens"), now);
+                self.store_opens = Some(crate::newest::open_store());
+            }
             PageOut::Back => self.back_to_card(now),
         }
     }
@@ -1955,6 +1974,42 @@ impl App {
         }
         self.preload(now);
         self.prepare(now);
+        self.look_for_newer(now);
+    }
+
+    /// A newer version: asked for once a day, while nothing else is going on,
+    /// and told of as often.
+    fn look_for_newer(&mut self, now: f64) {
+        let browsing = *self.top() == Screen::Browse && self.player.is_none();
+        let quiet = browsing && self.browse.feed.rows.iter().any(|r| !r.items.is_empty());
+        let unix = crate::probe::unix_now();
+        self.newest.update(now, unix, quiet);
+        for line in std::mem::take(&mut self.newest.log) {
+            self.journal.log(ms(now), "info", &line);
+        }
+        let newer = self.newest.newer();
+        self.browse.newer = newer.is_some();
+        self.browse.pages.settings.set_newer(newer.map(|v| v.to_string()));
+        // On the home screen, and not in place of another message.
+        let b = &self.browse;
+        let said = b.toast.as_ref().is_some_and(|(_, at)| now - at < b.toast_for);
+        if quiet
+            && now > TELL_AFTER
+            && b.menu.selected == MenuId::Home
+            && !b.menu_open()
+            && !said
+            && let Some(version) = self.newest.tell(unix)
+        {
+            let text = tr_with(self.lang, "newerOut", &[("a", &version.to_string())]);
+            self.browse.show_long_toast(&text, now);
+        }
+        if let Some(Ok(result)) = self.store_opens.as_ref().map(|rx| rx.try_recv()) {
+            self.store_opens = None;
+            if let Err(e) = result {
+                self.journal.log(ms(now), "info", &format!("Homebrew Channel did not open: {e}"));
+                self.browse.show_long_toast(tr(self.lang, "storeFailed"), now);
+            }
+        }
     }
 
     /// The details of a card the focus rests on (UX proposal 15).

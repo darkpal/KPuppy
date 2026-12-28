@@ -8,6 +8,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 const APP: &str = "com.webos.app.photovideo";
+/// Opens an app of the TV.
+pub const LAUNCH: &str = "luna://com.webos.applicationManager/launch";
 
 /// What applicationManager/launch is sent: the web app's payload.
 pub fn launch_payload(url: &str, title: &str, thumbnail: &str, start: u32) -> String {
@@ -48,11 +50,11 @@ pub fn launch(url: &str, title: &str, thumbnail: &str, start: u32) -> mpsc::Rece
 }
 
 fn send(payload: &str) -> Result<(), String> {
-    answer(&crate::bus::ask("luna://com.webos.applicationManager/launch", payload, Duration::from_secs(5))?)
+    answer(&crate::bus::ask(LAUNCH, payload, Duration::from_secs(5))?)
 }
 
 /// The launch's answer, reduced to what may be logged.
-fn answer(out: &str) -> Result<(), String> {
+pub fn answer(out: &str) -> Result<(), String> {
     let v: serde_json::Value = serde_json::from_str(out.trim()).map_err(|_| "an answer that is not JSON".to_owned())?;
     if v["returnValue"].as_bool() == Some(true) {
         return Ok(());

@@ -51,6 +51,7 @@ mod media;
 mod motion;
 mod names;
 mod net;
+mod newest;
 mod pages;
 mod people;
 mod player;
@@ -1708,8 +1709,9 @@ mod test_build {
         use crate::browse::{Area, GridArea, MenuId};
         let b = &app.browse;
         let menu = format!(
-            "{{\"role\":\"menu\",\"open\":{},\"selected\":\"{}\",\"focus\":\"{}\",\"page\":\"{}\",\"in_pages\":{},\"tabs\":{}}}",
+            "{{\"role\":\"menu\",\"open\":{},\"newer\":{},\"selected\":\"{}\",\"focus\":\"{}\",\"page\":\"{}\",\"in_pages\":{},\"tabs\":{}}}",
             b.menu_open(),
+            b.newer,
             b.menu.selected.name(),
             b.menu.focus.name(),
             b.menu.target().name(),
@@ -1811,8 +1813,7 @@ mod test_build {
             Area::Menu => "menu".to_owned(),
             Area::Content => b.page_name().to_owned(),
         };
-        let toast =
-            b.toast.as_ref().filter(|(_, t)| now - t < crate::browse::TOAST_SECONDS).map(|(text, _)| text.as_str());
+        let toast = b.toast.as_ref().filter(|(_, t)| now - t < b.toast_for).map(|(text, _)| text.as_str());
         let elements = format!(
             "[{menu},{page},{{\"role\":\"toast\",\"text\":{}}},{{\"role\":\"banner\",\"name\":\"back-again\",\"visible\":{}}},{{\"role\":\"hud\",\"visible\":{}}},{{\"role\":\"pointer\",\"active\":{}}}]",
             toast.map_or("null".to_owned(), |t| format!("\"{}\"", json_escape(t))),
@@ -2191,6 +2192,11 @@ mod test_build {
                                     "{\"ok\":true}".to_owned()
                                 }
                             }
+                        }
+                        (FakeCommand::Newest(version), _) => {
+                            *crate::fake::NEWEST.lock().unwrap_or_else(|e| e.into_inner()) = version;
+                            app.newest.forget();
+                            "{\"ok\":true}".to_owned()
                         }
                         (FakeCommand::Next, Some(m)) => match std::fs::write(&m, "1") {
                             Ok(()) => "{\"ok\":true,\"next_launch\":\"fake\"}".to_owned(),

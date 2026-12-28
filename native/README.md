@@ -71,6 +71,7 @@ native/
     people.rs                 photos of directors and actors: TMDB, Wikipedia, Wikidata
     spelling.rs               whether a Cyrillic and a Latin spelling are of one name
     faces.rs                  the face in a photo, which goes into the middle of its circle
+    newest.rs                 whether there is a newer version, from the list Homebrew Channel reads
     seasons.rs                the episodes of a series, seasons as tabs
     player.rs, player_ui.rs   the player: state and keys; what stands over the video
     media.rs, luna.rs         playback through the TV's media server over the system bus
@@ -206,11 +207,12 @@ installed in; on a computer, SDL's preference path):
 | `people.json` | whose photo is where, for three months, mode 0600 | the app |
 | `tmdb.txt` | one's own key for TMDB in place of the app's, put there by hand | the app only |
 | `system-language` | the TV's menu language found last time | the next start |
-| `settings.json` | the app's own settings: default quality, player, «Continue watching», the menu kept open, the language chosen, whether crashes are told of | the app |
+| `settings.json` | the app's own settings: default quality, player, «Continue watching», the menu kept open, the language chosen, whether crashes are told of, whether newer versions are | the app |
 | `device-registration` | how the device was registered with KinoPub | the app |
 | `journal.log`, `journal.prev.log`, `session`, `last-report.json` | the journal (see below) | reports |
 | `unsent-event` | a crash or an error until Sentry has taken it, mode 0600 | the next start |
 | `film-played` | the version that has told that a film plays here, mode 0600 | the app, so that it tells it once |
+| `newest.json` | the newest version, when it was looked up and when the viewer was told, mode 0600 | the app |
 | `navigation.log` | test builds: focus moves for the navigation test, positions only | the agent, over SSH |
 | `control-code` | test builds: the pairing code | scenario scripts, over SSH |
 
@@ -230,6 +232,20 @@ to the owner's project in Sentry (`sentry.rs`; what is in them stands below). Th
 method, path with numbers replaced by `{id}`, parameter names without
 values, status, time and size; never tokens, codes, account names, titles
 or ids of what was watched.
+
+Once a day (`newest.rs`) the app reads `homebrew/apps.json` of this
+repository at raw.githubusercontent.com, the list that Homebrew Channel
+reads: a version is told of once it can be had there. The request has the
+name and the version of the app in its User-Agent and nothing of the TV or
+of the account. It goes out 20 s after the start at the earliest, never while
+something plays, and an hour after one that failed; a failure is seen in the
+journal only. The version is read out of the address of the release's
+manifest; the manifest itself is left alone, since GitHub's count of its
+downloads says how many installed the version. Until the app is updated
+there is a dot at the settings in the menu, a line in them that opens
+Homebrew Channel (`luna://com.webos.applicationManager/launch`), and once a
+day a message on the home screen. «Tell about new versions» in the settings
+stops all of it, the request as well.
 
 On a poor network (a TV in Russia, 23 December 2026: every tenth connection
 hung in the TLS handshake for all of the 20 s an answer may take, the others
@@ -586,7 +602,7 @@ without the owner. It is in `src/control.rs`, behind the Cargo feature
 | `PLAY stop` | stops it and waits until its pipeline is torn down |
 | `PLAYER` | the player of a card (stage 4): phase, position, length, quality, voice and subtitle choices, the media server's audio tracks, panels, prompts and cards over the picture; otherwise what the player research sees (stage, element chain, decoder, position, buffering, errors without stream addresses, CPU load, available memory); `null` when nothing plays |
 | `TYPE <text>` | text as the TV's keyboard sends it (`+` for a space), to the field that has the focus |
-| `FAKE next\|off\|state\|slow:<ms>\|…` | the made-up KinoPub (`src/fake.rs`): `next` turns it on for the next launch only, `off` takes that back, `slow:<ms>` makes every answer wait that long (loading screens), `only:<status>:<quality>` leaves one quality and puts the others on a server that answers so (`only` ends it), `state` tells what it was sent (marks, toggles, lists) or `null` in the real mode. In that mode the app keeps its session, home screen and playback file in `fake/` of its data folder, is signed in at once and plays public test streams (Big Buck Bunny at Mux; Apple's example with two voices for series with an even id). `KPUPPY_FAKE=1` does the same on a computer |
+| `FAKE next\|off\|state\|slow:<ms>\|…` | the made-up KinoPub (`src/fake.rs`): `next` turns it on for the next launch only, `off` takes that back, `slow:<ms>` makes every answer wait that long (loading screens), `only:<status>:<quality>` leaves one quality and puts the others on a server that answers so (`only` ends it), `newest:<a>:<b>:<c>` puts this version into the list of Homebrew Channel (`newest`: the app's own) and has the app look at once, `state` tells what it was sent (marks, toggles, lists) or `null` in the real mode. In that mode the app keeps its session, home screen and playback file in `fake/` of its data folder, is signed in at once and plays public test streams (Big Buck Bunny at Mux; Apple's example with two voices for series with an even id). `KPUPPY_FAKE=1` does the same on a computer |
 
   Synthetic presses are journalled as `ctrl press <button>` and not counted
   as remote keys, so the key table still shows only what the real remote
@@ -736,7 +752,8 @@ history (red removes a title, the tabs), bookmarks (a folder opened, made
 and deleted), collections (opened, sorted, red loads all), search (two
 letters on the on-screen keyboard, a result's card, searches for its
 director and an actor and back, the search remembered), settings (a device setting and the server saved and restored,
-«Continue watching» off and on, the menu kept open), live TV (a film as
+«Continue watching» off and on, the menu kept open), a newer version (its
+message, dot and line, and all of it switched off), live TV (a film as
 a channel plays) and the TV's keyboard (the microphone key opens it; the
 TV's own screen picture shows it). `--kinopub real` only looks: nothing is
 removed, made, changed or played, and the owner's own lists are not

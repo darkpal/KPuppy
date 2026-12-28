@@ -23,7 +23,7 @@ TV's own keyboard for voice input (proposal 16).
         --code-file ~/.local/share/KPuppy/native/control-code --kinopub fake
 
 --parts picks some of: menu, genre, watching, history, bookmarks, collections, search,
-settings, live, voice, moves (all by default), and tvplayer — only when
+settings, newer, live, voice, moves (all by default), and tvplayer — only when
 named, with the owner's leave: «Native (webOS)» in the settings hands a made-up
 film to the TV's «Photo & Video» app, which is closed after. The same
 guards as player.py: no
@@ -46,7 +46,7 @@ from player import FREE_TO_USE, START_FREE_MB, STOP_FREE_MB, Stop, element, pair
 from smoke import Scenario  # noqa: E402
 from tv import APP_ID, TV, TV_PLAYER  # noqa: E402
 
-PARTS = ("menu", "genre", "watching", "history", "bookmarks", "collections", "search", "settings", "live", "voice", "moves", "tvplayer")
+PARTS = ("menu", "genre", "watching", "history", "bookmarks", "collections", "search", "settings", "newer", "live", "voice", "moves", "tvplayer")
 # tvplayer opens another app: only when asked for by name.
 DEFAULT_PARTS = PARTS[:-1]
 
@@ -465,6 +465,51 @@ class PagesRun(Scenario):
             str(report),
         )
         self.snapshot("settings-report", self.info)
+
+    def newer(self):
+        """A newer version in the list of Homebrew Channel (src/newest.rs):
+        one message a day on the home screen, a dot at the settings in the
+        menu, the first line of the settings. On a TV Homebrew Channel is
+        not opened: it is another app."""
+        if self.real:
+            return
+        said = lambda: element(self.c.tree(), "toast").get("text") or ""
+        marked = lambda e: e.get("newer") is True
+        quiet = lambda e: e.get("newer") is False
+        self.c.screen("home", pause=0.8)
+        self.check("newer: this version is the newest", quiet(self.page("menu")) and not said(), said())
+        self.c.screen("movies", pause=0.4)
+        self.c.call("FAKE newest:0:99:0")
+        self.check("newer: the settings are marked in the menu", marked(self.wait("menu", marked)))
+        time.sleep(0.5)
+        self.check("newer: no message but on the home screen", "0.99.0" not in said(), said())
+        self.c.screen("home", pause=0.8)
+        self.wait("toast", lambda e: e.get("text"), timeout=3.0)
+        self.check("newer: the home screen tells of it", "0.99.0" in said(), said())
+        self.picture("newer-home")
+        self.wait("toast", lambda e: not e.get("text"))
+        self.c.screen("movies", pause=0.6)
+        self.c.screen("home", pause=1.2)
+        self.check("newer: once a day", not said() and marked(self.page("menu")), said())
+        e = self.open("settings", "settings", lambda e: not e.get("loading", True))
+        self.check("newer: the settings begin with it", e.get("focus") == "update" and self.row_value("update") == "0.99.0")
+        self.picture("newer-settings")
+        if not self.tv:
+            self.press("Ok", pause=0.4)
+            self.check("newer: without Homebrew Channel, where else to get it", "github.com/darkpal/KPuppy" in said(), said())
+        self.to_row("newer")
+        self.press("Ok", pause=0.4)
+        e = self.page("settings")
+        self.check(
+            "newer: switched off, there is no trace of it",
+            quiet(self.page("menu")) and self.row_value("update") is None and e.get("focus") == "newer",
+            "focus {}".format(e.get("focus")),
+        )
+        self.press("Ok", pause=0.4)
+        e = self.page("settings")
+        self.check("newer: and on again", marked(self.page("menu")) and e.get("focus") == "newer", "focus {}".format(e.get("focus")))
+        self.c.call("FAKE newest")
+        self.check("newer: updated, nothing is said", quiet(self.wait("menu", quiet)) and self.row_value("update") is None)
 
     def live(self):
         e = self.open("livetv", "livetv", lambda e: not e.get("loading", True))

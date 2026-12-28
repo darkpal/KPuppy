@@ -16,7 +16,7 @@ use crate::browse::OPTION_H;
 use crate::browse_ui::{Painter, PanelRow, WHITE, panel, panel_first};
 use crate::details::{self, Choice, Device, TOGGLES};
 use crate::gfx::Color;
-use crate::i18n::{Lang, tr};
+use crate::i18n::{Lang, tr, tr_with};
 use crate::icons::Icon;
 use crate::images::{ImageKey, Source};
 use crate::input::Button;
@@ -44,6 +44,8 @@ const TOGGLE_KEYS: [&str; 5] = ["support4k", "supportHevc", "supportHdr", "suppo
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Row {
+    /// There is a newer version: opens Homebrew Channel.
+    Update,
     /// One of the device's on/off settings (details::TOGGLES).
     Toggle(usize),
     Server,
@@ -54,6 +56,7 @@ pub enum Row {
     Continue,
     Pin,
     Language,
+    Newer,
     Crashes,
     Report,
 }
@@ -61,6 +64,7 @@ pub enum Row {
 impl Row {
     fn label(self) -> &'static str {
         match self {
+            Row::Update => "newerVersion",
             Row::Toggle(i) => TOGGLE_KEYS[i],
             Row::Server => "server",
             Row::Streaming => "streaming",
@@ -70,6 +74,7 @@ impl Row {
             Row::Continue => "showContinueWatching",
             Row::Pin => "pinSideMenu",
             Row::Language => "language",
+            Row::Newer => "tellNewer",
             Row::Crashes => "tellCrashes",
             Row::Report => "sendReport",
         }
@@ -78,6 +83,7 @@ impl Row {
     /// What it does, for the text beside the list.
     fn about(self) -> &'static str {
         match self {
+            Row::Update => "aboutUpdate",
             Row::Toggle(0) => "about4k",
             Row::Toggle(1) => "aboutHevc",
             Row::Toggle(2) => "aboutHdr",
@@ -91,6 +97,7 @@ impl Row {
             Row::Continue => "aboutContinue",
             Row::Pin => "aboutPin",
             Row::Language => "aboutLanguage",
+            Row::Newer => "aboutNewer",
             Row::Crashes => "aboutCrashes",
             Row::Report => "aboutReport",
         }
@@ -121,6 +128,8 @@ pub struct SettingsPage {
     pub status: Option<&'static str>,
     /// The build can tell of crashes: there is a switch for it.
     pub can_tell: bool,
+    /// The version there is to update to.
+    newer: Option<String>,
     /// The number of the report sent last, and how that is doing.
     pub report: Option<(String, Sending)>,
     pub col: usize,
@@ -140,8 +149,24 @@ pub struct SettingsPage {
 impl SettingsPage {
     /// As it opens again: with what does not come from KinoPub.
     pub fn anew(self) -> SettingsPage {
-        let SettingsPage { local, dir, can_tell, report, .. } = self;
-        SettingsPage { local, dir, can_tell, report, ..SettingsPage::default() }
+        let SettingsPage { local, dir, can_tell, newer, report, .. } = self;
+        SettingsPage { local, dir, can_tell, newer, report, ..SettingsPage::default() }
+    }
+
+    /// There is a newer version, or there is none any more: its line is the
+    /// first, and the focus stays where it was.
+    pub fn set_newer(&mut self, version: Option<String>) {
+        if self.newer == version {
+            return;
+        }
+        if self.col == 0 && (self.loading || self.loaded) {
+            match (&self.newer, &version) {
+                (None, Some(_)) => self.row += 1,
+                (Some(_), None) => self.row = self.row.saturating_sub(1),
+                _ => {}
+            }
+        }
+        self.newer = version;
     }
 
     pub fn opened(&mut self, _now: f64) {
@@ -154,7 +179,8 @@ impl SettingsPage {
     /// The two parts: the app's own settings and the device's, which come
     /// from KinoPub.
     fn columns(&self) -> [Vec<Row>; 2] {
-        let mut own = vec![Row::Quality, Row::Player, Row::Continue, Row::Pin, Row::Language];
+        let mut own: Vec<Row> = self.newer.is_some().then_some(Row::Update).into_iter().collect();
+        own.extend([Row::Quality, Row::Player, Row::Continue, Row::Pin, Row::Language, Row::Newer]);
         own.extend(self.can_tell.then_some(Row::Crashes));
         own.push(Row::Report);
         if self.loading {
@@ -315,10 +341,15 @@ impl SettingsPage {
                 self.local.pin_menu = !self.local.pin_menu;
                 return self.save_local();
             }
+            Row::Newer => {
+                self.local.tell_newer = !self.local.tell_newer;
+                return self.save_local();
+            }
             Row::Crashes => {
                 self.local.tell_crashes = !self.local.tell_crashes;
                 return self.save_local();
             }
+            Row::Update => return PageOut::Update,
             // One at a time.
             Row::Report if self.sending() => {}
             Row::Report => return PageOut::Report,
@@ -440,6 +471,7 @@ impl SettingsPage {
 
     fn value(&self, row: Row, lang: Lang) -> Option<String> {
         match row {
+            Row::Update => self.newer.clone(),
             Row::Report => {
                 self.report.as_ref().filter(|(_, how)| *how == Sending::Sent).map(|(number, _)| number.clone())
             }
@@ -459,6 +491,7 @@ impl SettingsPage {
             Row::Toggle(i) => self.device.as_ref().map(|d| d.toggles[i]),
             Row::Continue => Some(self.local.show_continue),
             Row::Pin => Some(self.local.pin_menu),
+            Row::Newer => Some(self.local.tell_newer),
             Row::Crashes => Some(self.local.tell_crashes),
             _ => None,
         }
@@ -521,7 +554,8 @@ impl SettingsPage {
                 p.text_box(MEDIUM, 84.0, 100.0, x, y, number, alpha(WHITE, a), w + 10.0);
                 y += 116.0;
             }
-            for line in p.lines(REGULAR, 28.0, tr(lang, about), w, 9) {
+            let about = tr_with(lang, about, &[("a", env!("CARGO_PKG_VERSION"))]);
+            for line in p.lines(REGULAR, 28.0, &about, w, 9) {
                 p.text_box(REGULAR, 28.0, 42.0, x, y, &line, alpha(theme::TEXT_BODY, a), w + 10.0);
                 y += 42.0;
             }
@@ -572,7 +606,9 @@ impl SettingsPage {
             right = tx - 20.0;
         } else if let Some(value) = self.value(row, lang) {
             let vw = p.measure(REGULAR, 28.0, &value).min(w * 0.5);
-            p.text_box(REGULAR, 28.0, h, right - vw, y, &value, alpha(theme::TEXT_2, a), vw + 2.0);
+            // What is new has the colour of new episodes.
+            let c = if row == Row::Update { theme::ATTENTION } else { theme::TEXT_2 };
+            p.text_box(REGULAR, 28.0, h, right - vw, y, &value, alpha(c, a), vw + 2.0);
             right -= vw + 24.0;
         } else if row == Row::Recommended && self.applying || row == Row::Report && self.sending() {
             look::waiting(p, right - 18.0, y + h / 2.0, 14.0, alpha(WHITE, a));
@@ -673,7 +709,7 @@ mod tests {
         let lang = Lang::Ru;
         // Below the app's own part.
         assert_eq!(s.focused(), Row::Quality);
-        for _ in 0..6 {
+        for _ in 0..7 {
             s.press(Button::Down, (1920.0, 1080.0), lang, 0.0);
         }
         assert_eq!(s.focused(), Row::Toggle(0));
@@ -700,7 +736,7 @@ mod tests {
         assert_eq!(s.value(Row::Server, lang).as_deref(), Some("Нидерланды"));
         assert!(s.scroll.target() > 0.0, "the list follows the focus");
         // The app's own part stands above.
-        for _ in 0..8 {
+        for _ in 0..9 {
             s.press(Button::Up, (1920.0, 1080.0), lang, 0.0);
         }
         assert_eq!(s.focused(), Row::Pin);
@@ -738,7 +774,7 @@ mod tests {
             s.press(Button::Down, view, Lang::Ru, 0.0);
         }
         assert_eq!(s.focused(), Row::Report);
-        for _ in 0..3 {
+        for _ in 0..4 {
             s.press(Button::Up, view, Lang::Ru, 0.0);
         }
         assert_eq!(s.press(Button::Ok, view, Lang::Ru, 0.0), PageOut::Settings);
@@ -746,6 +782,35 @@ mod tests {
         // KinoPub's come below; the focus stays.
         s.answer(&Ticket::SettingsDevice, &Ok(Arc::new(Data::Device(device()))), 0.0);
         assert_eq!(s.focused(), Row::Continue);
+    }
+
+    /// A newer version comes first on the page, without taking the focus away
+    /// from what the viewer is at.
+    #[test]
+    fn a_newer_version_is_the_first_line() {
+        let view = (1920.0, 1080.0);
+        let mut s = SettingsPage::default();
+        s.opened(0.0);
+        s.press(Button::Down, view, Lang::Ru, 0.0);
+        assert_eq!(s.focused(), Row::Player);
+        s.set_newer(Some("0.7.9".into()));
+        assert_eq!((s.focused(), s.row), (Row::Player, 2));
+        s.set_newer(Some("0.8.0".into()));
+        assert_eq!((s.focused(), s.row), (Row::Player, 2));
+        // Opened again, the page begins with it.
+        let mut s = s.anew();
+        s.opened(0.0);
+        assert_eq!((s.focused(), s.value(Row::Update, Lang::Ru).as_deref()), (Row::Update, Some("0.8.0")));
+        assert_eq!(s.press(Button::Ok, view, Lang::Ru, 0.0), PageOut::Update);
+        // Whoever does not want to know has it no more.
+        for _ in 0..6 {
+            s.press(Button::Down, view, Lang::Ru, 0.0);
+        }
+        assert_eq!((s.focused(), s.switch(Row::Newer)), (Row::Newer, Some(true)));
+        assert_eq!(s.press(Button::Ok, view, Lang::Ru, 0.0), PageOut::Settings);
+        assert!(!s.local.tell_newer);
+        s.set_newer(None);
+        assert_eq!((s.focused(), s.columns()[0][0]), (Row::Newer, Row::Quality));
     }
 
     #[test]

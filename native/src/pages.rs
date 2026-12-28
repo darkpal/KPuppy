@@ -47,6 +47,8 @@ pub enum PageOut {
     Settings,
     /// A report is to be sent («Send a report» in the settings).
     Report,
+    /// The newer version is to be had in Homebrew Channel.
+    Update,
 }
 
 /// Top of a page's content below its title, and below tabs with a line of
