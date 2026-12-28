@@ -3,18 +3,21 @@
    the order, has the film played, writes down how far it has gone and opens
    KPuppy again. Media Station X asks this very page for its first list, so that
    it is sure to be here before the list is; opened by an old list, it only looks
-   for orders. Some browsers show a page inside another a storage of its own:
+   for orders. A list that is left by a link Media Station X keeps, and on the
+   way back it shows the kept one and asks nobody: hence `restore: false`. Some browsers show a page inside another a storage of its own:
    so the order lies in a cookie too, and the news go home in the address. By
    hand in ES5; the messages are those of Media Station X's interaction plugins,
    and only such as version 0.1.134 of 2021 knows, the one a TV of 2016 has. */
 (function () {
   var TYPE = 'interactionPlugin', ORDER = 'kpuppy_order', TAKEN = 'kpuppy_taken', JOURNAL = 'kpuppy_outside', FRESH = 120000, STOPPED = 1
+  // Which list KPuppy was opened from; the first one, of 25 December 2026, told no number.
+  var LIST = 2
   var EVENTS = { load: 'загружает', play: 'пустил', pause: 'пауза', restart: 'сначала', stop: 'остановлен' }
   var tizen = /Tizen/.test(navigator.userAgent)
   // With «?first» the first list is asked for here, and nothing is done before that.
   var waited = /[?&]first/.test(location.search), version = ''
   var answers = {}, asked = 0, ready = false, lines = [], last = 0
-  var film = null, taken = 0, began = 0, position = 0, noted = 0, passed = {}, silent = 0, closing = 0, leaving = 0, left = 0
+  var film = null, taken = 0, began = 0, position = 0, noted = 0, passed = {}, silent = 0, plays = false, again = 0, closing = 0, leaving = 0, left = 0
 
   function now() { return new Date().getTime() }
   function read(name) { try { return JSON.parse(localStorage.getItem(name)) } catch (e) { return null } }
@@ -63,7 +66,7 @@
       delete answers[inner.requestId]
       if (done) done(data)
     } else if (inner && typeof inner.voice === 'number') speak(inner.voice)
-    else if (data.message === 'home') home()
+    else if (data.message === 'home' && now() - again > 1500) home()
   }
 
   // The first list: the film that is waited for, or the way into KPuppy. The way
@@ -77,13 +80,19 @@
     if (/(?:^|;\s*)kpuppy_mark=/.test(document.cookie)) sees.push('cookie')
     var state = 'Media Station X ' + (version || 'без версии') + ', видно: ' + (sees.join(' и ') || 'ничего')
     tell('response:' + request, {
-      type: 'list',
+      type: 'pages',
       headline: 'KPuppy',
-      template: { type: 'control', layout: '0,0,8,1' },
-      items: [
-        { icon: 'play-arrow', label: 'KPuppy', action: 'link:' + location.protocol + '//' + location.host + '/#msx=' + encodeURIComponent(packed(state)) },
-        { type: 'space', layout: '0,1,12,1', text: state }
-      ]
+      restore: false, // known since 0.1.120
+      cache: false,
+      pages: [{
+        items: [
+          { type: 'control', layout: '0,0,8,1', focus: true, icon: 'play-arrow', label: 'KPuppy',
+            action: 'link:' + location.protocol + '//' + location.host + '/#msx=' + encodeURIComponent(packed({ state: state, list: LIST })) },
+          // Should a list be kept all the same: this brings in outside.js anew, and it finds the order.
+          { type: 'control', layout: '0,1,8,1', icon: 'replay', label: '4K не началось? Нажмите здесь', action: 'content:request:interaction:init@' + location.href },
+          { type: 'space', layout: '0,2,12,1', text: 'Проба ' + (window.__TRIAL__ || '') + ' · ' + state }
+        ]
+      }]
     })
   }
 
@@ -103,13 +112,22 @@
     return next
   }
 
-  // The list of one film, which begins by itself.
   function taking(order) {
+    film = order
+    taken = now()
+    began = position = noted = silent = 0
+    plays = false
+    passed = {}
+    log('взял ' + film.quality + ' с ' + Math.floor(film.position || 0) + ' с')
+    if (film.bycookie) log('заказ пришёл через cookie')
+    return one()
+  }
+  // The list of one film, which begins by itself.
+  function one() {
     // Not «back» to the list: that would load this page anew just when it has to bring us home.
     var leave = '[player:eject|interaction:commit:message:home]'
     var properties = {
-      'tizen:stream:SET_MODE_4K': 'TRUE',
-      'resume:position': order.position > 5 ? String(Math.floor(order.position)) : 'none',
+      'resume:position': film.position > 5 ? String(Math.floor(film.position)) : 'none',
       'trigger:background': leave,
       'trigger:end': leave,
       'button:content:icon': 'record-voice-over',
@@ -118,22 +136,23 @@
       'button:next:display': 'false',
       'button:speed:display': 'false'
     }
-    if (!tizen || order.voices.length < 2) properties['button:content:display'] = 'false'
-    film = order
-    taken = now()
-    began = position = noted = silent = 0
-    passed = {}
-    log('взял ' + film.quality + ' с ' + Math.floor(film.position || 0) + ' с')
-    if (film.bycookie) log('заказ пришёл через cookie')
+    if (film.quality === '2160p') properties['tizen:stream:SET_MODE_4K'] = 'TRUE'
+    if (!tizen || film.voices.length < 2) properties['button:content:display'] = 'false'
     return {
-      type: 'list',
+      type: 'pages',
       headline: film.title,
-      template: { type: 'control', layout: '0,0,12,1' },
-      items: [{
-        focus: true, execute: true,
-        icon: 'play-arrow', label: film.title, playerLabel: film.title, background: film.poster || null,
-        action: 'video:' + film.url,
-        properties: properties
+      restore: false,
+      cache: false,
+      pages: [{
+        items: [{
+          type: 'control', layout: '0,0,12,1', focus: true, execute: true,
+          icon: 'play-arrow', label: film.title, playerLabel: film.title, background: film.poster || null,
+          action: 'video:' + film.url,
+          properties: properties
+        }, {
+          type: 'control', layout: '0,1,12,1',
+          icon: 'arrow-back', label: film.words.home || 'Вернуться в KPuppy', action: 'interaction:commit:message:home'
+        }]
       }]
     }
   }
@@ -148,7 +167,7 @@
     stands(video)
     if (!passed[what] || what === 'stop') log(EVENTS[what] + (what === 'stop' ? ' на ' + position + ' с' : ''))
     passed[what] = true
-    if (what !== 'stop') return
+    if (what !== 'stop' || now() - again < 1500) return
     note()
     if (began || now() - taken > 5000) closing = setTimeout(home, 1200)
   }
@@ -158,11 +177,11 @@
     if (!film) return
     clearTimeout(closing)
     note()
-    var address = film.home + '#outside=', news = { film: place(), time: position }
+    var address = film.home + '#outside=', news = { film: place(), time: position, failed: !began && !plays && now() - taken > 10000 }
     film = null
     left = now()
     leaving = setTimeout(function () { log('назад по ссылке'); tell('link:' + address + packed(news)) }, 1500)
-    try { window.top.location.href = address + packed({ film: news.film, time: news.time, lines: lines }) } catch (e) {}
+    try { window.top.location.href = address + packed({ film: news.film, time: news.time, failed: news.failed, lines: lines }) } catch (e) {}
   }
   window.addEventListener('pagehide', function () { clearTimeout(leaving) }, false)
 
@@ -203,13 +222,32 @@
         log('играет, место ' + position + ' из ' + Math.floor(video.duration || 0) + ' с')
         if (tizen && film.voice > 0) speak(film.voice)
       }
-      if (!began && !silent && now() - taken > 15000) {
-        silent = 1
+      if (!began && silent < 2 && now() - taken > (silent ? 90000 : 20000)) {
+        silent++
         log('не играет: ' + (video ? 'состояние ' + video.state + ', место ' + video.position : 'о видео ничего не известно'))
+        if (tizen) stuck(silent === 2)
       }
       if (began && now() - noted > 10000) note()
     })
   }, 3000)
+  // The player itself is asked, for of its refusals nobody tells here. IDLE after twenty seconds: an old
+  // TV may not know who signs the film's address, so once more without encryption. IDLE after a minute
+  // and a half: it will not play, and the screen stays black. Then it is time to go home.
+  function stuck(over) {
+    ask('response:request:player:tizen:info', function (data) {
+      var player = data.response && data.response.tizen, info = player && player.info
+      if (!film) return
+      log('сам плеер: ' + (info ? info.state + ', ' + (info.version || 'без версии') : 'не отвечает'))
+      if (info && /PLAYING|PAUSED/.test(info.state)) plays = true
+      if (!info || !/NONE|IDLE/.test(info.state)) return
+      if (over) { tell('player:eject'); home() } else if (/^https:/.test(film.url)) {
+        film.url = film.url.replace(/^https:/, 'http:')
+        again = now() // the first try going away is not the end of the film
+        log('пробую без шифрования')
+        tell('content:data', one())
+      }
+    })
+  }
   function place() { return film.id + ':' + (film.season === undefined ? '' : film.season) + ':' + film.video }
   function note() {
     if (!film || !(position > 0) || (film.position > 60 && position < 10)) return

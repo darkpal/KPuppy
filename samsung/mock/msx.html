@@ -1,51 +1,85 @@
 <!DOCTYPE html>
-<!-- A made-up Media Station X, on another port as on the TV on another site: just what outside.js asks of it.
-     ?old keeps a list from before outside.js, ?deaf passes on no messages of its own, ?apart gives it a storage of its own. -->
+<!-- A made-up Media Station X, on another port as on the TV on another site: just what outside.js asks of it, and one
+     thing the real one does unasked. The list that a link is opened from it keeps, even when it is closed in the
+     meantime, and next time shows the kept one and asks nobody, unless the list says `restore: false`. That is why
+     4K did not start on the TV of 2016.
+     ?old has kept a list of 25 December 2026, ?deaf passes on no messages of its own, ?apart gives outside.js a storage of its own. -->
 <html><head><meta charset="utf-8"><title>made-up MSX</title></head>
 <body style="background:#223;color:#fff;font:26px sans-serif"><pre id="log"></pre>
 <script>
 var TYPE = 'interactionPlugin', KPUPPY = 'http://' + location.hostname + ':' + (location.port - 1)
-var log = document.getElementById('log'), frame = null, film = null, from = 0
+var PLAYER = /apart/.test(location.search) ? KPUPPY.replace(/\d+$/, function (port) { return +port + 2 }) : KPUPPY
+var OLD = { headline: 'KPuppy', items: [{ label: 'KPuppy', action: 'link:' + KPUPPY + '/#msx=' + encodeURIComponent(btoa('"Media Station X 0.1.134"')) }] }
+var log = document.getElementById('log'), frame = null, ready = false, wanted = null, list = null, chosen = 0, film = null, from = 0
 function say(text) { log.textContent += text + '\n'; console.log('MSX: ' + text) }
 function send(message) { message.type = TYPE; frame.contentWindow.postMessage(message, '*') }
 function where() { return film ? from + (new Date().getTime() - film.since) / 1000 : 0 }
+function items() { return (list.pages ? list.pages[0].items : list.items).filter(function (item) { return item.action }) }
+function show(data) {
+  list = data
+  chosen = 0
+  say('list ' + list.headline + ': ' + items().map(function (item) { return item.label }).join(' | '))
+  items().forEach(function (item) { if (item.execute) act(item.action, item) })
+}
+function load(url) {
+  if (frame && frame.src === url) return
+  if (frame) document.body.removeChild(frame)
+  ready = false
+  frame = document.createElement('iframe')
+  frame.style.display = 'none'
+  frame.src = url
+  document.body.appendChild(frame)
+}
 function act(action, item) {
   if (action.charAt(0) === '[') { action.slice(1, -1).split('|').forEach(function (one) { act(one, item) }); return }
-  var url = action.slice(action.indexOf(':') + 1)
-  if (/^interaction:commit:message:/.test(action)) return !/deaf/.test(location.search) && send({ data: { message: action.slice(27) } })
-  if (action === 'interaction:commit') return send({ data: { data: item.data } })
-  if (/^interaction:load:/.test(action)) {
-    frame = document.createElement('iframe')
-    frame.style.display = 'none'
-    frame.src = action.slice(17)
-    document.body.appendChild(frame)
-  } else if (/^video:/.test(action)) {
+  var url = action.slice(action.indexOf(':') + 1), request = /^content:request:interaction:(\w+)@(.+)$/.exec(action)
+  if (request) {
+    load(request[2])
+    wanted = request[1]
+    if (ready) want()
+  } else if (/^interaction:commit:message:/.test(action)) return !/deaf/.test(location.search) && send({ data: { message: action.slice(27) } })
+  else if (action === 'interaction:commit') return send({ data: { data: item.data } })
+  else if (/^video:/.test(action)) {
     from = parseFloat(item.properties['resume:position']) || 0
     film = { since: new Date().getTime(), item: item }
     say('plays ' + url.replace(/^.*\//, '…/') + ' from ' + from + ', label ' + item.playerLabel)
     send({ data: { event: 'video:play' } })
-  } else if (action === 'player:eject') { send({ data: { event: 'video:stop' } }); say('stopped at ' + Math.round(where())); film = null }
-  else if (/^link:/.test(action)) { say('opens ' + url); location.href = url }
-  else say(action)
+  } else if (action === 'player:eject') { if (film) { send({ data: { event: 'video:stop' } }); say('stopped at ' + Math.round(where())); film = null } }
+  else if (/^link:/.test(action)) {
+    if (list.restore !== false) localStorage.setItem('kept', JSON.stringify(list))
+    say('opens ' + url)
+    location.href = url
+  } else say(action)
 }
+function want() { if (wanted) send({ data: { requestId: 'list', dataId: wanted } }); wanted = null }
 window.addEventListener('message', function (event) {
   var m = event.data
   if (!m || m.type !== TYPE || m.sender !== 'plugin') return
-  if (m.action === 'interaction:init') return send({ init: 1, data: [] })
-  if (m.action === 'content:data') { say('content ' + m.data.headline); return act(m.data.items[0].action, m.data.items[0]) }
+  if (m.action === 'interaction:init') { ready = true; send({ init: 1, data: [] }); return want() }
+  if (m.action === 'content:data' || m.action === 'response:list') return show(m.data)
   if (/^response:/.test(m.action)) { say('voices ' + m.data.items.map(function (i) { return (i.icon === 'check' ? '*' : '') + i.label }).join(', ')); return act(m.data.items[1].action, m.data.items[1]) }
   if (/^interaction:commit:/.test(m.action)) {
     var data = { data: { requestId: m.data.requestId, dataId: m.data.dataId } }
     if (m.data.dataId === 'video') data.video = film ? { data: { state: 2, position: where(), duration: 6300 } } : null
-    else data.response = { tizen: { info: { tracks: { audio: [{ index: 1 }, { index: 2 }] } } } }
+    else if (m.data.dataId === 'info') data.info = { application: { version: 'made up' } }
+    else data.response = { tizen: { info: { version: 'made up', state: film ? 'PLAYING' : 'NONE', tracks: { audio: [{ index: 1 }, { index: 2 }] } } } }
     return send({ data: data })
   }
   act(m.action)
 }, false)
 window.addEventListener('keydown', function (event) {
-  if (event.keyCode === 13 && !film) act('link:' + KPUPPY + '/')
-  if (event.keyCode === 10009 && film) act(film.item.properties['trigger:background'])
-  if (event.keyCode === 38 && film) send({ data: { requestId: 'r1', dataId: 'voices' } })
+  var code = event.keyCode
+  if (film) {
+    if (code === 10009) act(film.item.properties['trigger:background'])
+    if (code === 38) send({ data: { requestId: 'r1', dataId: 'voices' } })
+  } else if (list) {
+    if (code === 38 || code === 40) chosen = Math.max(0, Math.min(items().length - 1, chosen + code - 39))
+    if (code === 13) act(items()[chosen].action, items()[chosen])
+  }
 }, false)
-if (!/old/.test(location.search)) act('interaction:load:' + (/apart/.test(location.search) ? KPUPPY.replace(/\d+$/, function (port) { return +port + 2 }) : KPUPPY) + '/msx/player.html')
+var kept = localStorage.getItem('kept')
+localStorage.removeItem('kept')
+if (/old/.test(location.search) && !sessionStorage.getItem('old')) { sessionStorage.setItem('old', 1); kept = JSON.stringify(OLD) }
+if (kept) { say('shows the list it has kept'); show(JSON.parse(kept)) }
+else act('content:request:interaction:init@' + PLAYER + '/msx/player.html?first')
 </script></body></html>

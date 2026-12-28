@@ -102,10 +102,13 @@ cpSync(here('./public'), site, { recursive: true })
 // What Media Station X asks for once the address is typed in.
 const msx = {
   'start.json': { name: 'KPuppy', version: '0.2', parameter: `content:request:interaction:init@${address}/msx/player.html?first` },
-  // The list of before, for whoever has its address: outside.js comes in by the page's action.
+  // The address of before: whoever still has it is led to the same list. A Media Station X that does
+  // not follow `reference` shows the list below, and outside.js comes in by the page's action.
   'kpuppy.json': {
+    reference: `request:interaction:init@${address}/msx/player.html?first`,
     type: 'list',
     headline: 'KPuppy',
+    restore: false,
     // The page's own action, known since 0.1.112, brings in outside.js. `ready` came only with 0.1.142, and
     // the action of the whole list would take the place of the list.
     pages: [{
@@ -116,6 +119,5 @@ const msx = {
 }
 mkdirSync(`${site}/msx`, { recursive: true })
 for (const [name, value] of Object.entries(msx)) writeFileSync(`${site}/msx/${name}`, JSON.stringify(value, null, 2))
-const page = (before = '') => `<!DOCTYPE html>\n<meta charset="utf-8">\n<title>KPuppy</title>\n${before}<script>${outside}</script>\n`
-writeFileSync(`${site}/msx/player.html`, page())
+writeFileSync(`${site}/msx/player.html`, `<!DOCTYPE html>\n<meta charset="utf-8">\n<title>KPuppy</title>\n<script>window.__TRIAL__='${id}'</script>\n<script>${outside}</script>\n`)
 console.log('built', id)

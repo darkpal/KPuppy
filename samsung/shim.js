@@ -188,12 +188,17 @@
     var there = /^#msx=(.+)$/.exec(location.hash)
     if (there) {
       history.replaceState(null, '', location.pathname)
-      say('на связи ' + JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(there[1]))))), 'video')
+      there = JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(there[1])))))
+      // The list of 25 December 2026 told a mere line. Media Station X may still keep it, and with it no film is found.
+      window.__list = there.list ? 'new' : 'old'
+      say((there.list ? 'на связи ' : 'старый список, ') + (there.state || there), 'video')
     } else if (!hash) say('связи с Media Station X нет: открыто старым списком или без него', 'video')
     if (hash) {
       history.replaceState(null, '', location.pathname)
       localStorage.removeItem('kpuppy_order')
       hash = JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(hash[1])))))
+      window.__list = 'new'
+      window.__failed = hash.failed
       if (hash.lines) news = hash.lines
       if (hash.time > 0 && /^\d+:\d*:\d+$/.test(hash.film)) {
         var progress = JSON.parse(localStorage.getItem('kpuppy_playback_progress') || '{}')

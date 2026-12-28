@@ -20,28 +20,40 @@ const words = {
     none: 'Видео не началось. Выберите другое качество («вниз», затем OK) или другой сервер в настройках.',
     hand: 'Передаю фильм плееру телевизора…', voices: 'Озвучка',
     alone: '4K показывает только плеер Media Station X. Откройте KPuppy через него или выключите «Поддержка 4K» в настройках.',
-    left: 'Media Station X не взял фильм. Закройте его совсем, откройте снова и включите фильм ещё раз.',
+    left: 'Media Station X не взял фильм. Включите его ещё раз, и если вместо фильма снова откроется список, нажмите в нём «4K не началось?».',
+    old: 'Media Station X показывает старый список, с ним 4K не начнётся. Вернитесь в него, нажмите «Назад», выберите Exit и откройте Media Station X снова.',
+    failed: 'Плеер телевизора не начал этот фильм. Подробности записал журнал: Настройки → Журнал. Без «Поддержки 4K» фильмы идут в 1080p.',
+    home: 'Вернуться в KPuppy',
   },
   uk: {
     wait: 'Завантажую…', other: '{a} не пішло, пробую інший потік', lower: '{a} на цьому телевізорі не пішло, вмикаю {b}',
     none: 'Відео не почалося. Виберіть іншу якість («вниз», потім OK) або інший сервер у налаштуваннях.',
     hand: 'Передаю фільм плеєру телевізора…', voices: 'Озвучка',
     alone: '4K показує лише плеєр Media Station X. Відкрийте KPuppy через нього або вимкніть «Підтримка 4K» у налаштуваннях.',
-    left: 'Media Station X не взяв фільм. Закрийте його зовсім, відкрийте знову й увімкніть фільм ще раз.',
+    left: 'Media Station X не взяв фільм. Увімкніть його ще раз, і якщо замість фільму знову відкриється список, натисніть у ньому «4K не началось?».',
+    old: 'Media Station X показує старий список, з ним 4K не почнеться. Поверніться до нього, натисніть «Назад», виберіть Exit і відкрийте Media Station X знову.',
+    failed: 'Плеєр телевізора не почав цей фільм. Подробиці записав журнал: Налаштування → Журнал. Без «Підтримки 4K» фільми йдуть у 1080p.',
+    home: 'Повернутися до KPuppy',
   },
   en: {
     wait: 'Loading…', other: '{a} has not started, trying another stream', lower: '{a} does not play on this TV, switching to {b}',
     none: 'The video has not started. Choose another quality (down, then OK) or another server in the settings.',
     hand: 'Handing the film to the TV’s own player…', voices: 'Audio',
     alone: 'Only Media Station X’s player shows 4K. Open KPuppy from it or turn off 4K support in the settings.',
-    left: 'Media Station X has not taken the film. Close it completely, open it again and start the film once more.',
+    left: 'Media Station X has not taken the film. Start it once more, and if the list opens again instead of the film, press “4K не началось?” in it.',
+    old: 'Media Station X shows an old list, and 4K does not start with it. Go back to it, press Back, choose Exit and open Media Station X again.',
+    failed: 'The TV’s own player has not started this film. The log has the details: Settings → Log. Without 4K support films play in 1080p.',
+    home: 'Back to KPuppy',
   },
   de: {
     wait: 'Wird geladen…', other: '{a} startet nicht, versuche einen anderen Stream', lower: '{a} läuft auf diesem Fernseher nicht, wechsle zu {b}',
     none: 'Das Video startet nicht. Wähle eine andere Qualität (nach unten, dann OK) oder einen anderen Server in den Einstellungen.',
     hand: 'Der Film geht an den Player des Fernsehers…', voices: 'Tonspur',
     alone: '4K zeigt nur der Player von Media Station X. Öffne KPuppy darüber oder schalte die 4K-Unterstützung in den Einstellungen aus.',
-    left: 'Media Station X hat den Film nicht übernommen. Beende es ganz, öffne es neu und starte den Film noch einmal.',
+    left: 'Media Station X hat den Film nicht übernommen. Starte ihn noch einmal, und wenn statt des Films wieder die Liste erscheint, drücke dort „4K не началось?“.',
+    old: 'Media Station X zeigt eine alte Liste, damit startet 4K nicht. Geh dorthin zurück, drücke „Zurück“, wähle Exit und öffne Media Station X neu.',
+    failed: 'Der Player des Fernsehers hat den Film nicht gestartet. Einzelheiten stehen im Protokoll: Einstellungen → Protokoll. Ohne 4K-Unterstützung laufen Filme in 1080p.',
+    home: 'Zurück zu KPuppy',
   },
 }
 const speech = (language: string) => words[language as keyof typeof words] ?? words.en
@@ -113,10 +125,18 @@ function leaveOrder(order: { voices: string[] } | null): void {
 }
 
 const chosen = () => speech(memory('kpuppy_language') ?? navigator.language.slice(0, 2))
+/** What shim.js has read from the address: which list led here, and how the last film went. */
+const come = window as unknown as { __list?: 'new' | 'old'; __failed?: boolean }
 export function handOver({ audios, ...film }: Order): void {
   const text = chosen()
+  if (come.__list === 'old') {
+    say('не отдаю плееру телевизора: Media Station X держит старый список')
+    notice(text.old, true)
+    window.setTimeout(() => notice(null), 15000)
+    return
+  }
   leaveOrder({
-    ...film, voices: audios.map(getAudioTrackName), words: { voices: text.voices },
+    ...film, voices: audios.map(getAudioTrackName), words: { voices: text.voices, home: text.home },
     home: `${location.protocol}//${location.host}/`, key: getTokens()?.access, at: Date.now(),
   })
   say(`отдаю плееру телевизора: ${film.quality}`)
@@ -144,14 +164,17 @@ function notice(text: string | null, cover = false): void {
   panel.firstChild!.textContent = text
 }
 
-// An order that still lies here: Media Station X keeps its list until it is
-// closed, and an old list knows nothing of orders.
+// An order that still lies here was found by nobody. Media Station X keeps the list
+// that a link was opened from, even when it is closed in the meantime, and shows it
+// again without asking outside.js: so it was until the list forbade that.
 const lies = JSON.parse(memory(ORDER) ?? 'null') as { at: number } | null
+const left = !!lies && Date.now() - lies.at < 120000
 leaveOrder(null)
-if (lies && Date.now() - lies.at < 120000) {
-  say('Media Station X фильм не взял')
-  notice(chosen().left)
-  window.setTimeout(() => notice(null), 12000)
+if (left) say('Media Station X фильм не взял')
+const news = come.__list === 'old' ? chosen().old : left ? chosen().left : come.__failed ? chosen().failed : null
+if (news) {
+  notice(news)
+  window.setTimeout(() => notice(null), 15000)
 }
 
 // ---- The start itself.
