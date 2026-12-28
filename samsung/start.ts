@@ -22,7 +22,7 @@ const words = {
     alone: '4K показывает только плеер Media Station X. Откройте KPuppy через него или выключите «Поддержка 4K» в настройках.',
     left: 'Media Station X не взял фильм. Включите его ещё раз, и если вместо фильма снова откроется список, нажмите в нём «4K не началось?».',
     old: 'Media Station X показывает старый список, с ним 4K не начнётся. Вернитесь в него, нажмите «Назад», выберите Exit и откройте Media Station X снова.',
-    failed: 'Плеер телевизора не начал этот фильм. Подробности записал журнал: Настройки → Журнал. Без «Поддержки 4K» фильмы идут в 1080p.',
+    failed: 'Плеер телевизора не показал этот фильм. Снимите этот экран, OK его закроет. Без «Поддержки 4K» фильмы идут в 1080p.',
     home: 'Вернуться в KPuppy',
   },
   uk: {
@@ -32,7 +32,7 @@ const words = {
     alone: '4K показує лише плеєр Media Station X. Відкрийте KPuppy через нього або вимкніть «Підтримка 4K» у налаштуваннях.',
     left: 'Media Station X не взяв фільм. Увімкніть його ще раз, і якщо замість фільму знову відкриється список, натисніть у ньому «4K не началось?».',
     old: 'Media Station X показує старий список, з ним 4K не почнеться. Поверніться до нього, натисніть «Назад», виберіть Exit і відкрийте Media Station X знову.',
-    failed: 'Плеєр телевізора не почав цей фільм. Подробиці записав журнал: Налаштування → Журнал. Без «Підтримки 4K» фільми йдуть у 1080p.',
+    failed: 'Плеєр телевізора не показав цей фільм. Сфотографуйте цей екран, OK його закриє. Без «Підтримки 4K» фільми йдуть у 1080p.',
     home: 'Повернутися до KPuppy',
   },
   en: {
@@ -42,7 +42,7 @@ const words = {
     alone: 'Only Media Station X’s player shows 4K. Open KPuppy from it or turn off 4K support in the settings.',
     left: 'Media Station X has not taken the film. Start it once more, and if the list opens again instead of the film, press “4K не началось?” in it.',
     old: 'Media Station X shows an old list, and 4K does not start with it. Go back to it, press Back, choose Exit and open Media Station X again.',
-    failed: 'The TV’s own player has not started this film. The log has the details: Settings → Log. Without 4K support films play in 1080p.',
+    failed: 'The TV’s own player has not shown this film. Take a photo of this screen, OK closes it. Without 4K support films play in 1080p.',
     home: 'Back to KPuppy',
   },
   de: {
@@ -52,14 +52,14 @@ const words = {
     alone: '4K zeigt nur der Player von Media Station X. Öffne KPuppy darüber oder schalte die 4K-Unterstützung in den Einstellungen aus.',
     left: 'Media Station X hat den Film nicht übernommen. Starte ihn noch einmal, und wenn statt des Films wieder die Liste erscheint, drücke dort „4K не началось?“.',
     old: 'Media Station X zeigt eine alte Liste, damit startet 4K nicht. Geh dorthin zurück, drücke „Zurück“, wähle Exit und öffne Media Station X neu.',
-    failed: 'Der Player des Fernsehers hat den Film nicht gestartet. Einzelheiten stehen im Protokoll: Einstellungen → Protokoll. Ohne 4K-Unterstützung laufen Filme in 1080p.',
+    failed: 'Der Player des Fernsehers hat den Film nicht gezeigt. Fotografiere diesen Bildschirm, OK schließt ihn. Ohne 4K-Unterstützung laufen Filme in 1080p.',
     home: 'Zurück zu KPuppy',
   },
 }
 const speech = (language: string) => words[language as keyof typeof words] ?? words.en
 
 // ---- The journal of shim.js.
-interface Journal { say: (text: string, kind?: string) => void; show: (on: boolean) => void }
+interface Journal { say: (text: string, kind?: string) => void; show: (on: boolean, why?: string) => void }
 const journal = () => (window as unknown as { __journal?: Journal }).__journal
 const say = (text: string) => journal()?.say(text, 'video')
 export const showJournal = () => journal()?.show(true)
@@ -74,7 +74,7 @@ function memory(name: string, value?: string | null): string | null {
 }
 
 // ---- Which stream.
-interface File { quality: string; codec?: string; url: { http?: string; hls?: string } }
+interface File { quality: string; codec?: string; url: { http?: string; hls?: string; hls2?: string; hls4?: string } }
 const hevc = (file: File) => /265|hevc/i.test(file.codec ?? '') || file.quality === '2160p'
 
 /** Whether a TV that has just signed in asks for 4K. The TVs of 2016 do without:
@@ -107,19 +107,33 @@ export function outside(files: File[] | undefined, quality: string | undefined):
   return !!file && hevc(file)
 }
 
+/** Everything the TV's own player may try, the likeliest first. Plain HLS is what Samsung TVs
+ *  of 2015 to 2020 are said to do best; HLS2 has only the first voice; HLS4 needs what came
+ *  in 2017. Where 4K does not play at all, 1080p may. */
+export function ways(files: File[], quality: string, voice = 0): Array<{ name: string; quality: string; url: string }> {
+  const of = (which: string, names: Array<[string, 'hls' | 'hls2' | 'hls4' | 'http']>) => {
+    const url = best(files, which)?.url ?? {}
+    return names.filter(([, key]) => url[key]).map(([name, key]) => ({ name, quality: which, url: url[key]! }))
+  }
+  const all = of(quality, [['HLS', 'hls'], ['HLS2', 'hls2'], ['файл', 'http'], ['HLS4', 'hls4']])
+    .filter(({ name }) => name !== 'HLS4' || !/Tizen 2\./.test(navigator.userAgent))
+  if (voice > 0) all.sort((a, b) => Number(a.name === 'HLS2') - Number(b.name === 'HLS2'))
+  return quality === '2160p' ? [...all, ...of('1080p', [['HLS', 'hls'], ['файл', 'http']])] : all
+}
+
 interface Order {
-  url: string; quality: string; title: string; poster?: string; position: number
+  files: File[]; quality: string; title: string; poster?: string; position: number
   id: number; video: number; season?: number; voice: number; audios: Audio[]
 }
 /** In the storage, and once more in a cookie: inside Media Station X some
  *  browsers show outside.js a storage of its own. Null takes both away. */
-function leaveOrder(order: { voices: string[] } | null): void {
+function leaveOrder(order: { voices: string[]; ways: object[]; [more: string]: unknown } | null): void {
   const packed = (value: object) => btoa(unescape(encodeURIComponent(JSON.stringify(value))))
-  let text = ''
-  if (order) {
-    text = packed(order)
-    if (text.length > 3800) text = packed({ ...order, voices: [] })
-  }
+  // A cookie holds four thousand characters: the voices go first, then the last streams.
+  const kept = order && { ...order, ways: order.ways.slice() }
+  let text = kept ? packed(kept) : ''
+  if (kept && text.length > 3800) text = packed({ ...kept, voices: kept.voices = [] })
+  while (kept && text.length > 3800 && kept.ways.length > 1) { kept.ways.pop(); text = packed(kept) }
   memory(ORDER, order && JSON.stringify(order))
   document.cookie = `${ORDER}=${text}; path=/msx/; max-age=${order ? 120 : 0}${location.protocol === 'https:' ? '; SameSite=None; Secure' : ''}`
 }
@@ -127,8 +141,8 @@ function leaveOrder(order: { voices: string[] } | null): void {
 const chosen = () => speech(memory('kpuppy_language') ?? navigator.language.slice(0, 2))
 /** What shim.js has read from the address: which list led here, and how the last film went. */
 const come = window as unknown as { __list?: 'new' | 'old'; __failed?: boolean }
-export function handOver({ audios, ...film }: Order): void {
-  const text = chosen()
+export function handOver({ audios, files, ...film }: Order): void {
+  const text = chosen(), streams = ways(files, film.quality, film.voice)
   if (come.__list === 'old') {
     say('не отдаю плееру телевизора: Media Station X держит старый список')
     notice(text.old, true)
@@ -136,10 +150,10 @@ export function handOver({ audios, ...film }: Order): void {
     return
   }
   leaveOrder({
-    ...film, voices: audios.map(getAudioTrackName), words: { voices: text.voices, home: text.home },
+    ...film, ways: streams, voices: audios.map(getAudioTrackName), words: { voices: text.voices, home: text.home },
     home: `${location.protocol}//${location.host}/`, key: getTokens()?.access, at: Date.now(),
   })
-  say(`отдаю плееру телевизора: ${film.quality}`)
+  say(`отдаю плееру телевизора: ${streams.map((s) => `${s.name} ${s.quality}`).join(', ')}`)
   notice(text.hand, true)
   window.setTimeout(() => history.back(), 400)
   window.setTimeout(() => {
@@ -171,7 +185,8 @@ const lies = JSON.parse(memory(ORDER) ?? 'null') as { at: number } | null
 const left = !!lies && Date.now() - lies.at < 120000
 leaveOrder(null)
 if (left) say('Media Station X фильм не взял')
-const news = come.__list === 'old' ? chosen().old : left ? chosen().left : come.__failed ? chosen().failed : null
+const news = come.__list === 'old' ? chosen().old : left ? chosen().left : null
+if (come.__failed) journal()?.show(true, chosen().failed)
 if (news) {
   notice(news)
   window.setTimeout(() => notice(null), 15000)

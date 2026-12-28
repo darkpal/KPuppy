@@ -19,10 +19,20 @@
     for (var i = 0; i < list.length; i++) out.push(list[i].at + '  ' + list[i].text + (list[i].n > 1 ? '  ×' + list[i].n : ''))
     return out
   }
+  // The last film in the TV's own player: its report stays until the next one, for the photo is taken later.
+  var film = null, why = ''
+  function report() {
+    if (!film || !film.lines || !film.lines.length) return ''
+    var at = film.at ? new Date(film.at) : null
+    function two(n) { return (n < 10 ? '0' : '') + n }
+    return 'Последний фильм в плеере телевизора' + (at ? ', ' + two(at.getDate()) + '.' + two(at.getMonth() + 1) + ' в ' + two(at.getHours()) + ':' + two(at.getMinutes()) : '') + '\n' + film.lines.join('\n')
+  }
   var panel = null, since = 0
   function open() { return panel && panel.style.display !== 'none' }
   function draw() {
-    panel.textContent = head() + '\n\n' + told(films).slice(-14).join('\n') + '\n\n' + told(lines).slice(-10).join('\n')
+    var last = report()
+    panel.textContent = (why ? why + '\n\n' : '') + head() + '\n\n' + (last ? last + '\n\n' : '') +
+      told(films).slice(last ? -6 : -14).join('\n') + '\n\n' + told(lines).slice(last ? -2 : -10).join('\n')
   }
   function head() {
     var model = ''
@@ -30,7 +40,8 @@
     return 'KPuppy для Samsung, проба ' + (window.__TRIAL__ || '') + '   ' + model + '\n' + navigator.userAgent +
       '\n' + window.innerWidth + '×' + window.innerHeight + ' · tizen ' + (typeof window.tizen) + ' · webapis ' + (typeof window.webapis)
   }
-  function show(on) {
+  function show(on, note) {
+    why = (on && note) || ''
     if (!panel) {
       if (!document.body) return
       panel = document.createElement('pre')
@@ -42,7 +53,7 @@
     since = new Date().getTime()
     if (on) draw()
   }
-  window.__journal = { say: say, show: show, text: function () { return told(lines).join('\n') + '\n--- видео\n' + told(films).join('\n') } }
+  window.__journal = { say: say, show: show, text: function () { return told(lines).join('\n') + '\n--- видео\n' + told(films).join('\n') + '\n' + report() } }
   window.onerror = function (message, url, line, column) {
     // The hosting's own badge is written for newer browsers.
     if (String(url).indexOf('/.netlify/') > 0) return true
@@ -181,8 +192,9 @@
 
   // ---- What outside.js has to tell after a film: in the address, and in the storage where it is the same one.
   try {
-    var news = JSON.parse(localStorage.getItem('kpuppy_outside') || '[]'), hash = /^#outside=(.+)$/.exec(location.hash)
-    localStorage.removeItem('kpuppy_outside')
+    var hash = /^#outside=(.+)$/.exec(location.hash)
+    film = JSON.parse(localStorage.getItem('kpuppy_outside') || 'null')
+    if (film && !film.lines) film = null // as it was written before 29 December 2026
     // By this outside.js sees whether cookies reach it, and by «#msx» it is seen that outside.js is there.
     document.cookie = 'kpuppy_mark=1; path=/msx/; max-age=31536000' + (location.protocol === 'https:' ? '; SameSite=None; Secure' : '')
     var there = /^#msx=(.+)$/.exec(location.hash)
@@ -199,13 +211,12 @@
       hash = JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(hash[1])))))
       window.__list = 'new'
       window.__failed = hash.failed
-      if (hash.lines) news = hash.lines
+      if (hash.lines) localStorage.setItem('kpuppy_outside', JSON.stringify(film = { at: started, lines: hash.lines }))
       if (hash.time > 0 && /^\d+:\d*:\d+$/.test(hash.film)) {
         var progress = JSON.parse(localStorage.getItem('kpuppy_playback_progress') || '{}')
         progress[hash.film] = { time: Math.floor(hash.time), updatedAt: started }
         localStorage.setItem('kpuppy_playback_progress', JSON.stringify(progress))
       }
     }
-    for (var o = 0; o < news.length && o < 12; o++) say(String(news[o]), 'video')
   } catch (e) { say('вести из Media Station X не разобрал: ' + e, 'video') }
 })();

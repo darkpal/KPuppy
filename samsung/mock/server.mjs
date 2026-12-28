@@ -24,8 +24,12 @@ const audios = [{ id: 1, index: 1, codec: 'aac', channels: 2, lang: 'rus', type:
 // HLS, and with «no-hls» as the fourth word nothing does.
 const kind = process.argv[3], hls = (name) => `${origin}/clip/${name}/master.m3u8`
 const device = { support4k: 1, supportHevc: 1, supportHdr: 1, supportSsl: 1, mixedPlaylist: 0 }
+const hevc = (quality) => ({ quality, codec: 'h265', url: {
+  http: `${origin}/clip/${kind}.mp4?${quality}`, hls: `${origin}/clip/stuck/${quality}/master-v1a1.m3u8`,
+  hls2: `${origin}/clip/stuck/hls2/${quality}.m3u8`, hls4: `${origin}/clip/stuck/hls4/${quality}.m3u8`,
+} })
 const files = () => device.supportHevc && kind
-  ? [{ quality: '2160p', codec: 'h265', url: { http: `${origin}/clip/${kind}.mp4`, hls: hls('stuck') } }, ...['1080p', '720p'].map((quality) => ({ quality, codec: 'h265', url: { http: `${origin}/clip/${kind}.mp4`, hls: hls('stuck') } }))]
+  ? ['2160p', '1080p', '720p'].map(hevc)
   : ['1080p', '720p'].map((quality) => ({ quality, codec: 'h264', url: { http: `${origin}/clip/hd.mp4`, hls: hls(process.argv[4] === 'no-hls' ? 'stuck' : 'hd') } }))
 const full = (id) => {
   const base = item(id)
