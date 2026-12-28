@@ -3,7 +3,7 @@
 <!-- A first heading "## 0.6.0 — 22 декабря 2026", with the version of Cargo.toml, releases it to everybody:
 see README.md, Releasing. Only what users see, in Russian, against the last version that was out. -->
 
-## Следующая версия
+## 0.7.7 — 28 декабря 2026
 
 - пишет на главной, что вышла новая версия, раз в сутки
 - обновиться можно прямо из настроек: первая строка открывает Homebrew Channel
