@@ -12,7 +12,7 @@
    Media Station X's interaction plugins, and only such as version 0.1.134 of
    2021 knows, the one a TV of 2016 has. */
 (function () {
-  var TYPE = 'interactionPlugin', ORDER = 'kpuppy_order', TAKEN = 'kpuppy_taken', JOURNAL = 'kpuppy_outside', WAY = 'kpuppy_way', FRESH = 120000, STOPPED = 1
+  var TYPE = 'interactionPlugin', ORDER = 'kpuppy_order', TAKEN = 'kpuppy_taken', JOURNAL = 'kpuppy_outside', WAY = 'kpuppy_played', FRESH = 120000, STOPPED = 1
   // Which list KPuppy was opened from; the first one, of 25 December 2026, told no number.
   var LIST = 2
   var EVENTS = { load: 'загружает', play: 'пустил', pause: 'пауза', restart: 'сначала', stop: 'остановлен' }
@@ -20,9 +20,10 @@
   // With «?first» the first list is asked for here, and nothing is done before that.
   var waited = /[?&]first/.test(location.search), version = ''
   var answers = {}, asked = 0, ready = false, lines = [], last = 0
-  var film = null, taken = 0, position = 0, noted = 0, passed = {}, closing = 0, leaving = 0, left = 0
+  // `there` is said once the place where the film was left is reached: only then its position counts.
+  var film = null, taken = 0, there = false, position = 0, noted = 0, passed = {}, closing = 0, leaving = 0, left = 0
   // The stream that is tried: its number, since when, when it was opened, when the picture moved, where it was last seen.
-  var tried = 0, since = 0, loaded = 0, opened = 0, began = 0, seen = -1, lost = 0, placed = 0, still = 0, cuts = 0, played = false, over = false, frank = false, ticks = 0
+  var tried = 0, since = 0, resumed = false, jump = 0, jumping = 0, loaded = 0, opened = 0, began = 0, seen = -1, lost = 0, placed = 0, still = 0, cuts = 0, played = false, over = false, frank = false, ticks = 0
 
   function now() { return new Date().getTime() }
   function read(name) { try { return JSON.parse(localStorage.getItem(name)) } catch (e) { return null } }
@@ -32,7 +33,7 @@
   // KPuppy shows these lines in its journal.
   function log(text) {
     lines.push('+' + ((now() - taken) / 1000).toFixed(1) + '  ' + text)
-    lines = lines.slice(-14)
+    if (lines.length > 20) lines.splice(3, 1) // how it began is kept, and how it went on last
     write(JOURNAL, { at: taken, lines: lines })
   }
   function tell(action, data) {
@@ -71,6 +72,7 @@
       delete answers[inner.requestId]
       if (done) done(data)
     } else if (inner && typeof inner.voice === 'number') speak(inner.voice)
+    else if (inner && typeof inner.way === 'number') choose(inner.way)
     else if (data.message === 'home' && now() - since > 1500) home()
   }
 
@@ -125,6 +127,7 @@
     taken = now()
     position = noted = tried = cuts = 0
     played = over = frank = false
+    there = !(film.position > 5)
     passed = {}
     // What has played on this TV before comes first.
     for (var i = 1; i < ways.length; i++) if (ways[i].name === known && ways[i].quality === film.quality) ways.unshift(ways.splice(i, 1)[0])
@@ -134,7 +137,7 @@
   }
   function begin() {
     since = now() // for a moment, what stops is the stream of before
-    loaded = opened = began = lost = still = placed = 0
+    loaded = opened = began = lost = still = placed = jump = jumping = 0
     seen = -1
     return one()
   }
@@ -143,10 +146,15 @@
   function one() {
     // Not «back» to the list: that would load this page anew just when it has to bring us home.
     var leave = '[player:eject|interaction:commit:message:home]'
-    var way = film.ways[tried], from = position || film.position, title = film.title
+    var way = film.ways[tried], from = Math.floor(there ? position : film.position), title = film.title
     if (tried) title += ' · ' + (tried + 1) + '/' + film.ways.length + (way.quality === film.quality ? '' : ' · ' + way.quality)
+    // How a stream comes to the place where the film was left: see `Way` in start.ts.
+    film.straight = !!way.straight
+    if (from <= 5 || film.straight) from = 0
+    if (way.jump) { jump = from; from = 0 }
+    resumed = from > 0
     var properties = {
-      'resume:position': from > 5 ? String(Math.floor(from)) : 'none',
+      'resume:position': from ? String(from) : 'none',
       'trigger:background': leave,
       'trigger:end': leave,
       'button:content:icon': 'record-voice-over',
@@ -160,7 +168,7 @@
     // These two hold every quality, and the player would begin with the poorest.
     if (/HLS[24]/.test(way.name)) properties['tizen:stream:ADAPTIVE_INFO'] = 'STARTBITRATE=HIGHEST'
     // HLS2 has one voice only.
-    if (!tizen || film.voices.length < 2 || way.name === 'HLS2') properties['button:content:display'] = 'false'
+    if (!tizen || (film.voices.length < 2 && !film.pieces) || way.name === 'HLS2') properties['button:content:display'] = 'false'
     return {
       type: 'pages',
       headline: title,
@@ -170,7 +178,7 @@
         items: [{
           type: 'control', layout: '0,0,12,1', focus: true, execute: true,
           icon: 'play-arrow', label: title, playerLabel: title, background: film.poster || null,
-          action: 'video:' + voiced(way),
+          action: 'video:' + address(way),
           properties: properties
         }, {
           type: 'control', layout: '0,1,12,1',
@@ -179,8 +187,12 @@
       }]
     }
   }
-  /** Plain HLS holds one voice, and its number stands in the address. */
-  function voiced(way) { return way.name === 'HLS' ? way.url.replace(/master-v1a\d+/, 'master-v1a' + (film.voice + 1)) : way.url }
+  /** Plain HLS holds one voice, and so does DASH: its number stands in the address. */
+  function address(way) {
+    if (way.dash) return film.home + 'film/' + film.pieces + '/' + (film.voice + 1) + '/' + way.dash + '/film.mpd'
+    return way.name === 'HLS' ? way.url.replace(/master-v1a\d+/, 'master-v1a' + (film.voice + 1)) : way.url
+  }
+  function voiced() { return film.ways[tried].name === 'HLS' || !!film.ways[tried].dash }
 
   // What the player goes through. That it has stopped is the second way home,
   // should the message at the end not come.
@@ -203,7 +215,7 @@
     if (!film) return
     clearTimeout(closing)
     note()
-    var address = film.home + '#outside=', news = { film: place(), time: position, failed: !played && now() - taken > 10000 }
+    var address = film.home + '#outside=', news = { film: place(), time: back() ? 0 : position, failed: !played && now() - taken > 10000 }
     film = null
     left = now()
     leaving = setTimeout(function () { log('назад по ссылке'); tell('link:' + address + packed(news)) }, 1500)
@@ -218,11 +230,23 @@
       label: film.voices[i], focus: i === film.voice, icon: i === film.voice ? 'check' : 'blank',
       action: '[back|interaction:commit]', data: { voice: i }
     })
+    // As long as it is a trial: which of the streams this TV takes best, whoever sits before it can try out.
+    for (i = 0; film && film.pieces && i < film.ways.length; i++) items.push({
+      label: 'Поток: ' + film.ways[i].name + ' ' + film.ways[i].quality, icon: i === tried ? 'check' : 'blank',
+      action: '[back|interaction:commit]', data: { way: i }
+    })
     return { type: 'list', headline: film ? film.words.voices : '', template: { type: 'control', layout: '0,0,8,1' }, items: items }
+  }
+  function choose(index) {
+    if (!film) return
+    tried = index
+    over = false
+    log('выбран поток ' + name())
+    tell('content:data', begin())
   }
   function speak(index) {
     if (!film) return
-    if (film.ways[tried].name === 'HLS') {
+    if (voiced()) {
       film.voice = index
       log('озвучка ' + (index + 1))
       return tell('content:data', begin())
@@ -243,12 +267,13 @@
     if (!video || !(video.position > 0) || video.state === STOPPED) return false
     var moves = seen >= 0 && video.position > seen
     seen = video.position
-    position = Math.floor(seen)
-    return moves
+    if (film.straight || seen > film.position - 20) there = true
+    if (there) position = Math.floor(seen)
+    return moves && (there || jump > 0)
   }
   setInterval(function () {
     // Twice a second until it plays, for a player that opens and drops a stream does so fast; then every three seconds.
-    if (!film || over || (++ticks % 6 && began)) return
+    if (!film || over || (++ticks % (jumping ? 2 : 6) && began)) return
     var mine = since
     if (began || ticks % 2) ask('video', function (data) {
       var video = data.video && (data.video.data || data.video.info || data.video), stopped = !video || video.state === STOPPED
@@ -256,11 +281,25 @@
       if (stands(video) && !began) {
         began = now()
         played = true
-        if (film.ways[tried].quality === film.quality) write(WAY, film.ways[tried].name)
-        log(name() + ': играет через ' + spent(since) + ', место ' + position + ' из ' + Math.floor(video.duration || 0) + ' с')
-        if (tizen && film.voice > 0 && film.ways[tried].name !== 'HLS') speak(film.voice)
+        if (!film.straight && film.ways[tried].quality === film.quality) write(WAY, film.ways[tried].name)
+        log(name() + ': играет через ' + spent(since) + ', место ' + Math.floor(seen) + ' из ' + Math.floor(video.duration || 0) + ' с')
+        var voice = tizen && film.voice > 0 && !voiced()
+        if (voice) speak(film.voice)
+        // One thing at a time: first the voice, then the place.
+        if (jump) setTimeout(function () {
+          if (!film || mine !== since) return
+          jumping = now()
+          log('перехожу к ' + jump + ' с')
+          tell('player:seek:' + jump)
+        }, voice ? 4000 : 0)
       }
-      if (began) {
+      if (jumping) {
+        if (seen > placed && placed > jump - 20) {
+          log('перешёл за ' + spent(jumping))
+          jump = jumping = 0
+        } else if (now() - jumping > 25000) return next('не перешёл, место ' + Math.floor(seen) + ' с')
+        placed = seen
+      } else if (began) {
         // Nobody has stopped it, and yet it stands: the network may be gone.
         still = position > placed ? 0 : still + 1
         placed = position
@@ -276,20 +315,21 @@
     })
     // Of the player's refusals nobody tells here: so it is asked itself what it is at. Not before it is
     // there, or Media Station X shows an error. Later only when the picture stands though nobody has stopped it.
-    if (tizen && (began ? still > 1 : now() - (loaded || since + 6000) > 1000)) ask('response:request:player:tizen:info', function (data) {
+    if (tizen && (began ? jumping || still > 1 : now() - (loaded || since + 6000) > 1000)) ask('response:request:player:tizen:info', function (data) {
       var player = data.response && data.response.tizen, info = (player && player.info) || {}, state = info.state
       if (!film || over || mine !== since || !state) return
       frank = true
       if (began) {
-        if (still > 1 && /NONE|IDLE/.test(state)) cut()
+        lost = /NONE|IDLE/.test(state) ? lost + 1 : 0
+        if (jumping) { if (lost > 2) next('не перешёл, ' + state) } else if (lost && still > 1) cut()
         return
       }
       if (/READY|PLAYING|PAUSED/.test(state)) {
         lost = 0
         if (!opened) { opened = now(); log(name() + ': открыт через ' + spent(since) + said(info)) }
-        else if (state !== 'PAUSED' && now() - opened > 40000) next('время стоит, ' + state)
+        else if (state !== 'PAUSED' && now() - opened > (resumed ? 25000 : 40000)) next('время стоит, ' + state)
       } else if (opened) { if (++lost > 2) next('открыл и бросил через ' + spent(opened) + ', ' + state) }
-      else if (now() - (loaded || since + 6000) > (state === 'NONE' ? 4000 : film.ways[tried].quality === '2160p' ? 30000 : 20000)) next('не открыл, ' + state)
+      else if (now() - (loaded || since + 6000) > (state === 'NONE' ? 4000 : 20000)) next('не открыл, ' + state)
     })
   }, 500)
   function spent(from) { return ((now() - from) / 1000).toFixed(1) + ' с' }
@@ -321,8 +361,10 @@
     tell('content:data', begin())
   }
   function place() { return film.id + ':' + (film.season === undefined ? '' : film.season) + ':' + film.video }
+  /** Before the place where the film was left last time, and not because somebody went back: that place is kept. */
+  function back() { return film.position > 60 && position < (film.straight ? film.position : 10) }
   function note() {
-    if (!film || !(position > 0) || (film.position > 60 && position < 10)) return
+    if (!film || !(position > 0) || back()) return
     noted = now()
     var kept = read('kpuppy_playback_progress') || {}, tokens = read('kpuppy_tokens'), season = film.season
     var key = (tokens && tokens.access) || film.key

@@ -1,0 +1,7 @@
+# For Netlify: what build.mjs leaves in out/, the site and the function beside it.
+[build]
+  publish = "site"
+  command = ""
+
+[functions]
+  directory = "functions"

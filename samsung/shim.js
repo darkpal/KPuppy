@@ -38,7 +38,14 @@
     var model = ''
     try { model = window.webapis.productinfo.getRealModel() + ' · ' + window.webapis.productinfo.getFirmware() } catch (e) {}
     return 'KPuppy для Samsung, проба ' + (window.__TRIAL__ || '') + '   ' + model + '\n' + navigator.userAgent +
-      '\n' + window.innerWidth + '×' + window.innerHeight + ' · tizen ' + (typeof window.tizen) + ' · webapis ' + (typeof window.webapis)
+      '\n' + window.innerWidth + '×' + window.innerHeight + ' · tizen ' + (typeof window.tizen) + ' · webapis ' + (typeof window.webapis) + ' · MSE ' + sources()
+  }
+  // What a page could play by itself, piece by piece.
+  function sources() {
+    var media = window.MediaSource || window.WebKitMediaSource, found = []
+    var kinds = { 'H.264': 'video/mp4; codecs="avc1.640028"', HEVC: 'video/mp4; codecs="hvc1.2.4.L150.B0"', hev1: 'video/mp4; codecs="hev1.2.4.L150.B0"', VP9: 'video/webm; codecs="vp9"' }
+    for (var kind in kinds) try { if (media.isTypeSupported(kinds[kind])) found.push(kind) } catch (e) {}
+    return media ? found.join(', ') || 'пусто' : 'нет'
   }
   function show(on, note) {
     why = (on && note) || ''

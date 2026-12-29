@@ -22,7 +22,7 @@ function forSamsung(): Plugin {
           const { itemId: currentItemId, seriesId, selectedMenuId } = stateRef.current
           saveReturnTo({ itemId: currentItemId, seriesId, selectedMenuId, screenFocus: screenFocusRef.current })
           samsung.handOver({
-            files: files || [], quality: initialQuality, title, poster: item.posters?.wide || item.posters?.big, position: startTime,
+            files: files || [], quality: initialQuality, title, poster: item.posters?.wide || item.posters?.big, position: startTime, seconds: durationForResume || 0,
             id: itemId, video: videoNumber, season: isSeries ? season : undefined, voice: initialAudioIndex, audios
           })
           return

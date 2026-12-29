@@ -75,7 +75,8 @@ for (const [name, code] of [...Object.entries(files).filter(([n]) => n.endsWith(
   parse(code, { ecmaVersion: 5 })
   console.log(name, 'is ES5,', Math.round(code.length / 1024), 'KB')
 }
-const id = createHash('sha256').update(Object.values(files).join('') + shim + outside).digest('hex').slice(0, 8)
+const list = readFileSync(here('./functions/film.mjs'), 'utf8')
+const id = createHash('sha256').update(Object.values(files).join('') + shim + outside + list).digest('hex').slice(0, 8)
 for (const [name, code] of Object.entries(files)) writeFileSync(`${site}/${name.replace('.', `-${id}.`)}`, code)
 writeFileSync(`${site}/index.html`, `<!DOCTYPE html>
 <html lang="ru">
@@ -98,6 +99,8 @@ writeFileSync(`${site}/index.html`, `<!DOCTYPE html>
 </html>
 `)
 cpSync(here('./public'), site, { recursive: true })
+cpSync(here('./functions'), here('./out/functions'), { recursive: true })
+cpSync(here('./netlify.toml'), here('./out/netlify.toml'))
 
 // What Media Station X asks for once the address is typed in.
 const msx = {

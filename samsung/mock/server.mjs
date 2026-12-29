@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, normalize } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { list as pieces } from '../functions/film.mjs'
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url))
 const site = here('../out/site'), clips = here('./clip'), posters = here('./posters')
@@ -79,6 +80,11 @@ const serve = (request, response) => {
       return response.end(JSON.stringify(answer))
     }
     const path = normalize(url.pathname)
+    if (path.startsWith('/film/')) {
+      const [, , what, voice, way] = path.split('/')
+      response.writeHead(200, { 'content-type': 'application/dash+xml', 'access-control-allow-origin': '*' })
+      return response.end(pieces(JSON.parse(Buffer.from(what, 'base64url').toString()), Number(voice), way))
+    }
     const file = path.startsWith('/clip/') ? join(clips, path.slice(5)) : path.startsWith('/poster/') ? join(posters, path.slice(8)) : join(site, path.endsWith('/') ? `${path}index.html` : path)
     if (!existsSync(file) || !statSync(file).isFile()) { response.writeHead(404); return response.end('no such file') }
     response.writeHead(200, { 'content-type': types[extname(file)] || 'application/octet-stream', 'access-control-allow-origin': '*' })

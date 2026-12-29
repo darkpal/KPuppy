@@ -107,22 +107,50 @@ export function outside(files: File[] | undefined, quality: string | undefined):
   return !!file && hevc(file)
 }
 
-/** Everything the TV's own player may try, the likeliest first. Plain HLS is what Samsung TVs
- *  of 2015 to 2020 are said to do best; HLS2 has only the first voice; HLS4 needs what came
- *  in 2017. Where 4K does not play at all, 1080p may. */
-export function ways(files: File[], quality: string, voice = 0): Array<{ name: string; quality: string; url: string }> {
-  const of = (which: string, names: Array<[string, 'hls' | 'hls2' | 'hls4' | 'http']>) => {
+/** A stream for the TV's own player: an address, or DASH from functions/film.mjs, and how its pieces are asked for. How
+ *  it gets to where the film was left: the player's own way if nothing is said; with «jump» the picture comes first and
+ *  moves then; «straight» plays from the beginning. */
+interface Way { name: string; quality: string; url?: string; dash?: 'http' | 'https'; jump?: boolean; straight?: boolean }
+/** Everything it may try, the likeliest first. The player of 2016 does not open HEVC through HLS: that comes in
+ *  fragments of MP4, which it knows only in DASH, and so the site lists the same fragments for it that way. The whole
+ *  file it plays, but Kino.watch gives that from the beginning on only: whoever moves in it waits for minutes, and the
+ *  player gives up. Newer TVs are said to do best with plain HLS; HLS2 has only the first voice. Where 4K does not play
+ *  at all, 1080p may. */
+export function ways(files: File[], quality: string, voice = 0): Way[] {
+  const of = (which: string, ...names: Array<[string, 'hls' | 'hls2' | 'hls4' | 'http']>): Way[] => {
     const url = best(files, which)?.url ?? {}
     return names.filter(([, key]) => url[key]).map(([name, key]) => ({ name, quality: which, url: url[key]! }))
   }
-  const all = of(quality, [['HLS', 'hls'], ['HLS2', 'hls2'], ['файл', 'http'], ['HLS4', 'hls4']])
-    .filter(({ name }) => name !== 'HLS4' || !/Tizen 2\./.test(navigator.userAgent))
+  const file: [string, 'http'] = ['файл', 'http'], hls: [string, 'hls'] = ['HLS', 'hls']
+  if (old()) {
+    // Without encryption first: so Samsung's table has it for that year, and so it was seen to play.
+    const dash: Way[] = pieces(files, quality)
+      ? [{ name: 'DASH', quality, dash: 'http' }, { name: 'DASH 2', quality, dash: 'http', jump: true }, { name: 'DASH 3', quality, dash: 'https' }] : []
+    const whole = [...of(quality, file), ...(quality === '2160p' ? of('1080p', file) : [])].map((way) => ({ ...way, straight: true }))
+    if (dash.length || whole.length) return [...dash, ...whole]
+  }
+  const all = of(quality, hls, ['HLS2', 'hls2'], file, ['HLS4', 'hls4'])
   if (voice > 0) all.sort((a, b) => Number(a.name === 'HLS2') - Number(b.name === 'HLS2'))
-  return quality === '2160p' ? [...all, ...of('1080p', [['HLS', 'hls'], ['файл', 'http']])] : all
+  return quality === '2160p' ? [...all, ...of('1080p', hls, file)] : all
+}
+const old = () => /Tizen 2\./.test(navigator.userAgent)
+
+const SIZES: Record<string, [number, number]> = { '2160p': [3840, 2160], '1080p': [1920, 1080], '720p': [1280, 720] }
+/** What functions/film.mjs has to know of a film: where its pieces lie, how long it is and what its voices are. The
+ *  page cannot look at the pieces themselves: the TV of 2016 refuses it those servers, with encryption, probably for
+ *  not knowing who signs their certificates today, and without. Its player goes there all the same. */
+export function pieces(files: File[], quality: string, seconds = 0, audios: Audio[] = []) {
+  const file = best(files, quality), hls = file && hevc(file) && file.url.hls
+  if (!hls || !old()) return null
+  const [width, height] = SIZES[quality] ?? [854, 480]
+  return {
+    base: hls.replace(/\/[^/]*$/, ''), seconds, width, height,
+    audio: audios.map((a) => /^e/i.test(a.codec) ? 'ec-3' : /ac-?3/i.test(a.codec) ? 'ac-3' : 'mp4a.40.2'),
+  }
 }
 
 interface Order {
-  files: File[]; quality: string; title: string; poster?: string; position: number
+  files: File[]; quality: string; title: string; poster?: string; position: number; seconds: number
   id: number; video: number; season?: number; voice: number; audios: Audio[]
 }
 /** In the storage, and once more in a cookie: inside Media Station X some
@@ -141,20 +169,22 @@ function leaveOrder(order: { voices: string[]; ways: object[]; [more: string]: u
 const chosen = () => speech(memory('kpuppy_language') ?? navigator.language.slice(0, 2))
 /** What shim.js has read from the address: which list led here, and how the last film went. */
 const come = window as unknown as { __list?: 'new' | 'old'; __failed?: boolean }
-export function handOver({ audios, files, ...film }: Order): void {
-  const text = chosen(), streams = ways(files, film.quality, film.voice)
+export function handOver({ audios, files, seconds, ...film }: Order): void {
+  const text = chosen()
   if (come.__list === 'old') {
     say('не отдаю плееру телевизора: Media Station X держит старый список')
     notice(text.old, true)
     window.setTimeout(() => notice(null), 15000)
     return
   }
+  notice(text.hand, true)
+  const streams = ways(files, film.quality, film.voice), known = pieces(files, film.quality, seconds, audios)
+  say(`отдаю плееру телевизора: ${streams.map((s) => `${s.name} ${s.quality}`).join(', ')}`)
   leaveOrder({
-    ...film, ways: streams, voices: audios.map(getAudioTrackName), words: { voices: text.voices, home: text.home },
+    ...film, ways: streams, pieces: known && btoa(JSON.stringify(known)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+    voices: audios.map(getAudioTrackName), words: { voices: text.voices, home: text.home },
     home: `${location.protocol}//${location.host}/`, key: getTokens()?.access, at: Date.now(),
   })
-  say(`отдаю плееру телевизора: ${streams.map((s) => `${s.name} ${s.quality}`).join(', ')}`)
-  notice(text.hand, true)
   window.setTimeout(() => history.back(), 400)
   window.setTimeout(() => {
     leaveOrder(null)
