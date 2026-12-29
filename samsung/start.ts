@@ -124,8 +124,11 @@ export function ways(files: File[], quality: string, voice = 0): Way[] {
   const file: [string, 'http'] = ['файл', 'http'], hls: [string, 'hls'] = ['HLS', 'hls']
   if (old()) {
     // Without encryption first: so Samsung's table has it for that year, and so it was seen to play.
-    const dash: Way[] = pieces(files, quality)
-      ? [{ name: 'DASH', quality, dash: 'http' }, { name: 'DASH 2', quality, dash: 'http', jump: true }, { name: 'DASH 3', quality, dash: 'https' }] : []
+    const dash: Way[] = !pieces(files, quality) ? [] : [
+      { name: 'DASH', quality, dash: 'http' }, { name: 'DASH 2', quality, dash: 'http', jump: true },
+      ...(quality === '2160p' && pieces(files, '1080p') ? [{ name: 'DASH', quality: '1080p', dash: 'http' as const }] : []),
+      { name: 'DASH 3', quality, dash: 'https' },
+    ]
     const whole = [...of(quality, file), ...(quality === '2160p' ? of('1080p', file) : [])].map((way) => ({ ...way, straight: true }))
     if (dash.length || whole.length) return [...dash, ...whole]
   }
@@ -145,7 +148,8 @@ export function pieces(files: File[], quality: string, seconds = 0, audios: Audi
   const [width, height] = SIZES[quality] ?? [854, 480]
   return {
     base: hls.replace(/\/[^/]*$/, ''), seconds, width, height,
-    audio: audios.map((a) => /^e/i.test(a.codec) ? 'ec-3' : /ac-?3/i.test(a.codec) ? 'ac-3' : 'mp4a.40.2'),
+    // A letter for each: all this goes into an address.
+    audio: audios.map((a) => /^e/i.test(a.codec) ? 'e' : /ac-?3/i.test(a.codec) ? 'c' : 'a').join(''),
   }
 }
 
@@ -178,10 +182,13 @@ export function handOver({ audios, files, seconds, ...film }: Order): void {
     return
   }
   notice(text.hand, true)
-  const streams = ways(files, film.quality, film.voice), known = pieces(files, film.quality, seconds, audios)
+  const streams = ways(files, film.quality, film.voice), known: Record<string, string> = {}
+  for (const { dash, quality } of streams) {
+    if (dash) known[quality] = btoa(JSON.stringify(pieces(files, quality, seconds, audios))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  }
   say(`отдаю плееру телевизора: ${streams.map((s) => `${s.name} ${s.quality}`).join(', ')}`)
   leaveOrder({
-    ...film, ways: streams, pieces: known && btoa(JSON.stringify(known)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+    ...film, ways: streams, pieces: streams[0]?.dash && known,
     voices: audios.map(getAudioTrackName), words: { voices: text.voices, home: text.home },
     home: `${location.protocol}//${location.host}/`, key: getTokens()?.access, at: Date.now(),
   })

@@ -6,14 +6,14 @@ export const config = { path: '/film/:what/:voice/:way/film.mpd' }
 
 const attr = (value) => String(value).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
 // What every film seen in HEVC was, or less than that: the player finds out by itself from the pieces.
-const HEVC = 'hvc1.2.4.L153.B0'
+const HEVC = 'hvc1.2.4.L153.B0', VOICES = { a: 'mp4a.40.2', c: 'ac-3', e: 'ec-3' }
 
 /** The player counts by itself: the server numbers the pieces by the ten seconds in which their first picture is, and
  *  so the hundredth lies near the thousandth second whatever the length of a piece. A number in whose ten seconds no
  *  piece begins is an empty one. Alone the picture is told a quarter of a second late against the sound. */
 export function list(film, voice, way) {
   const { seconds, audio, width, height } = film, base = film.base.replace(/^https?/, way === 'https' ? 'https' : 'http')
-  const length = `PT${Number(seconds).toFixed(3)}S`, sound = attr(audio[voice - 1] ?? audio[0] ?? 'mp4a.40.2')
+  const length = `PT${Number(seconds).toFixed(3)}S`, sound = VOICES[audio[voice - 1]] ?? VOICES.a
   const pieces = (track, late = 0) => `<SegmentTemplate timescale="1000" duration="10000" startNumber="1"${late ? ` presentationTimeOffset="${late}"` : ''} initialization="${attr(`${base}/init-${track}.mp4`)}" media="${attr(`${base}/seg-$Number$-${track}.m4s`)}"/>`
   return `<?xml version="1.0" encoding="UTF-8"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-main:2011" type="static" mediaPresentationDuration="${length}" minBufferTime="PT10S">

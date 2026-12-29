@@ -13,8 +13,9 @@ describe('a film for the TV of 2016', () => {
   it('goes to the player as DASH, and as the whole file only after that', () => {
     as('Tizen 2.4.0')
     expect(ways(files, '2160p').map(({ name, quality, straight, jump }) => [name, quality, !!straight, !!jump])).toEqual([
-      ['DASH', '2160p', false, false], ['DASH 2', '2160p', false, true], ['DASH 3', '2160p', false, false], ['файл', '2160p', true, false], ['файл', '1080p', true, false],
+      ['DASH', '2160p', false, false], ['DASH 2', '2160p', false, true], ['DASH', '1080p', false, false], ['DASH 3', '2160p', false, false], ['файл', '2160p', true, false], ['файл', '1080p', true, false],
     ])
+    expect(ways(files, '1080p').map(({ name }) => name)).toEqual(['DASH', 'DASH 2', 'DASH 3', 'файл'])
     expect(ways([{ quality: '2160p', codec: 'h265', url: { http: 'a.mp4' } }], '2160p').map(({ name }) => name)).toEqual(['файл'])
   })
 
@@ -26,7 +27,7 @@ describe('a film for the TV of 2016', () => {
 
   it('knows from the address of the HLS where the pieces lie', () => {
     as('Tizen 2.4.0')
-    expect(pieces(files, '2160p', 8744, audios)).toEqual({ base: given, seconds: 8744, width: 3840, height: 2160, audio: ['mp4a.40.2', 'ac-3'] })
+    expect(pieces(files, '2160p', 8744, audios)).toEqual({ base: given, seconds: 8744, width: 3840, height: 2160, audio: 'ac' })
     expect(pieces(files, '1080p', 8744, audios)).toMatchObject({ width: 1920, height: 1080 })
     expect(pieces([{ quality: '1080p', codec: 'h264', url: { hls: 'a/master.m3u8' } }], '1080p')).toBeNull()
   })

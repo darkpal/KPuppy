@@ -189,7 +189,7 @@
   }
   /** Plain HLS holds one voice, and so does DASH: its number stands in the address. */
   function address(way) {
-    if (way.dash) return film.home + 'film/' + film.pieces + '/' + (film.voice + 1) + '/' + way.dash + '/film.mpd'
+    if (way.dash) return film.home + 'film/' + film.pieces[way.quality] + '/' + (film.voice + 1) + '/' + way.dash + '/film.mpd'
     return way.name === 'HLS' ? way.url.replace(/master-v1a\d+/, 'master-v1a' + (film.voice + 1)) : way.url
   }
   function voiced() { return film.ways[tried].name === 'HLS' || !!film.ways[tried].dash }
@@ -305,7 +305,7 @@
         placed = position
         if (stopped && still > 2) cut()
         else if (now() - noted > 10000) note()
-      } else if (now() - since > (frank ? 75000 : 45000)) next('не начал играть')
+      } else if (now() - since > (frank ? 110000 : 75000)) next('не начал играть')
       else if (!frank) {
         // The player itself says nothing: then what Media Station X sees has to do.
         if (video && video.duration > 0) opened = opened || now()
@@ -329,9 +329,15 @@
         if (!opened) { opened = now(); log(name() + ': открыт через ' + spent(since) + said(info)) }
         else if (state !== 'PAUSED' && now() - opened > (resumed ? 25000 : 40000)) next('время стоит, ' + state)
       } else if (opened) { if (++lost > 2) next('открыл и бросил через ' + spent(opened) + ', ' + state) }
-      else if (now() - (loaded || since + 6000) > (state === 'NONE' ? 4000 : 20000)) next('не открыл, ' + state)
+      else if (now() - (loaded || since + 6000) > patience(state)) next('не открыл, ' + state, true)
     })
   }, 500)
+  /** How long a stream may take to open. A heavy film has forty megabytes and more in its first ten seconds, and the
+   *  table in front of a whole file with many voices is a hundred. */
+  function patience(state) {
+    var way = film.ways[tried]
+    return state === 'NONE' ? 4000 : way.dash || way.name === 'файл' ? 60000 : 20000
+  }
   function spent(from) { return ((now() - from) / 1000).toFixed(1) + ' с' }
   /** What the player has found in the stream, as it names it itself. */
   function said(info) {
@@ -341,8 +347,10 @@
       (audio && audio.fourCC ? ', звук ' + audio.fourCC : '') + (tracks ? ', дорожек ' + tracks.length : '')
   }
   /** This stream has led nowhere: the next one, or home with what there is to tell. */
-  function next(why) {
+  function next(why, shut) {
     log(name() + ': ' + why)
+    // What is not opened at all is not opened by going another way to the place either.
+    if (shut && film.ways[tried + 1] && film.ways[tried + 1].jump) tried++
     if (tried + 1 < film.ways.length) {
       tried++
       return tell('content:data', begin())
