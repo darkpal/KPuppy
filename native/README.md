@@ -870,9 +870,17 @@ Facts the probe and the scenarios found on the OLED55GX3LA (webOS 5.4.1):
 ## webOS 3 and 4
 
 Trial support since 0.7.0. When it came out none of it had run on such a TV:
-the owner's has webOS 5.4.1, and volunteers try it. It rests on what others
-measured and published (22 December 2026). Only the facts are used; their
-licences differ from this repository's, and no code of theirs is in it.
+the owner's has webOS 5.4.1, and volunteers try it.
+
+On 29 and 30 December 2026 «A film plays» came from two TVs of 2019 with
+webOS 4.10.2 (55SM8600PLA and 50UM7300PLB, both with 0.7.7), and no refusal of
+the video plane or of the media server with it. Neither has sent a report, so
+it is not known whether the picture is right. Nothing has come yet from
+webOS 3 or from the TVs of 2018 (webOS 4.0 to 4.4).
+
+The support rests on what others measured and published (22 December 2026).
+Only the facts are used; their licences differ from this repository's, and no
+code of theirs is in it.
 
 | Where | What it tells |
 | --- | --- |
