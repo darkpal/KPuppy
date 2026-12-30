@@ -16,7 +16,7 @@ export function list(film, voice, way) {
   const length = `PT${Number(seconds).toFixed(3)}S`, sound = VOICES[audio[voice - 1]] ?? VOICES.a
   const pieces = (track, late = 0) => `<SegmentTemplate timescale="1000" duration="10000" startNumber="1"${late ? ` presentationTimeOffset="${late}"` : ''} initialization="${attr(`${base}/init-${track}.mp4`)}" media="${attr(`${base}/seg-$Number$-${track}.m4s`)}"/>`
   return `<?xml version="1.0" encoding="UTF-8"?>
-<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-main:2011" type="static" mediaPresentationDuration="${length}" minBufferTime="PT10S">
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-main:2011" type="static" mediaPresentationDuration="${length}" minBufferTime="PT5S">
 <Period id="1" duration="${length}">
 <AdaptationSet id="1" mimeType="video/mp4" codecs="${HEVC}" segmentAlignment="true" startWithSAP="1">
 <Representation id="v1" mimeType="video/mp4" codecs="${HEVC}" width="${Number(width)}" height="${Number(height)}" sar="1:1" bandwidth="20000000">

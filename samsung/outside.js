@@ -165,6 +165,9 @@
     }
     // Without this a TV of before 2019 takes the decoder that knows no 4K.
     if (way.quality === '2160p') properties['tizen:stream:SET_MODE_4K'] = 'TRUE'
+    // By itself the player wants ten seconds in stock before it begins, and has room for 32 MB, as Samsung writes. A film
+    // whose first ten seconds are more was not opened in a minute. Four seconds is the least that is allowed.
+    if (way.dash || film.straight) properties['tizen:buffer:size'] = '5'
     // These two hold every quality, and the player would begin with the poorest.
     if (/HLS[24]/.test(way.name)) properties['tizen:stream:ADAPTIVE_INFO'] = 'STARTBITRATE=HIGHEST'
     // HLS2 has one voice only.
@@ -332,11 +335,10 @@
       else if (now() - (loaded || since + 6000) > patience(state)) next('не открыл, ' + state, true)
     })
   }, 500)
-  /** How long a stream may take to open. A heavy film has forty megabytes and more in its first ten seconds, and the
-   *  table in front of a whole file with many voices is a hundred. */
+  /** How long a stream may take to open: the table in front of a whole file with many voices is a hundred megabytes. */
   function patience(state) {
     var way = film.ways[tried]
-    return state === 'NONE' ? 4000 : way.dash || way.name === 'файл' ? 60000 : 20000
+    return state === 'NONE' ? 4000 : way.name === 'файл' ? 60000 : way.dash ? 30000 : 20000
   }
   function spent(from) { return ((now() - from) / 1000).toFixed(1) + ' с' }
   /** What the player has found in the stream, as it names it itself. */
