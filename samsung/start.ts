@@ -109,8 +109,10 @@ export function outside(files: File[] | undefined, quality: string | undefined):
 
 /** A stream for the TV's own player: an address, or DASH from functions/film.mjs, and how its pieces are asked for. How
  *  it gets to where the film was left: the player's own way if nothing is said; with «jump» the picture comes first and
- *  moves then; «straight» plays from the beginning. */
-interface Way { name: string; quality: string; url?: string; dash?: 'http' | 'https'; jump?: boolean; straight?: boolean }
+ *  moves then; «straight» plays from the beginning. `node` is the server that is asked for the pieces. */
+interface Way { name: string; quality: string; url?: string; dash?: 'http' | 'https'; node?: string; jump?: boolean; straight?: boolean }
+/** Every film has an address at one of Kino.watch's servers, but may lie at another: whichever is asked sends one on. */
+const node = (file?: File) => /^https?:\/\/[^./]+\.([^/]+)/.exec(file?.url.hls ?? '')?.[1]
 /** Everything it may try, the likeliest first. The player of 2016 does not open HEVC through HLS: that comes in
  *  fragments of MP4, which it knows only in DASH, and so the site lists the same fragments for it that way. The whole
  *  file it plays, but Kino.watch gives that from the beginning on only: whoever moves in it waits for minutes, and the
@@ -124,10 +126,13 @@ export function ways(files: File[], quality: string, voice = 0): Way[] {
   const file: [string, 'http'] = ['файл', 'http'], hls: [string, 'hls'] = ['HLS', 'hls']
   if (old()) {
     // Without encryption first: so Samsung's table has it for that year, and so it was seen to play.
+    // One of the servers may not answer where the TV stands: then another is asked for the same film.
+    const own = node(best(files, quality)), other = files.map(node).find((one) => one && one !== own)
     const dash: Way[] = !pieces(files, quality) ? [] : [
-      { name: 'DASH', quality, dash: 'http' }, { name: 'DASH 2', quality, dash: 'http', jump: true },
-      ...(quality === '2160p' && pieces(files, '1080p') ? [{ name: 'DASH', quality: '1080p', dash: 'http' as const }] : []),
-      { name: 'DASH 3', quality, dash: 'https' },
+      { name: 'DASH', quality, dash: 'http', node: own }, { name: 'DASH 2', quality, dash: 'http', node: own, jump: true },
+      ...(other ? [{ name: 'DASH', quality, dash: 'http' as const, node: other }] : []),
+      ...(quality === '2160p' && pieces(files, '1080p') ? [{ name: 'DASH', quality: '1080p', dash: 'http' as const, node: node(best(files, '1080p')) }] : []),
+      { name: 'DASH 3', quality, dash: 'https', node: own },
     ]
     const whole = [...of(quality, file), ...(quality === '2160p' ? of('1080p', file) : [])].map((way) => ({ ...way, straight: true }))
     if (dash.length || whole.length) return [...dash, ...whole]

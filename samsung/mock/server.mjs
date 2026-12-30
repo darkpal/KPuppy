@@ -81,9 +81,9 @@ const serve = (request, response) => {
     }
     const path = normalize(url.pathname)
     if (path.startsWith('/film/')) {
-      const [, , what, voice, way] = path.split('/')
+      const [, , what, voice, way, ...rest] = path.split('/')
       response.writeHead(200, { 'content-type': 'application/dash+xml', 'access-control-allow-origin': '*' })
-      return response.end(pieces(JSON.parse(Buffer.from(what, 'base64url').toString()), Number(voice), way))
+      return response.end(pieces(JSON.parse(Buffer.from(what, 'base64url').toString()), Number(voice), way, rest.length > 1 ? rest[0] : undefined))
     }
     const file = path.startsWith('/clip/') ? join(clips, path.slice(5)) : path.startsWith('/poster/') ? join(posters, path.slice(8)) : join(site, path.endsWith('/') ? `${path}index.html` : path)
     if (!existsSync(file) || !statSync(file).isFile()) { response.writeHead(404); return response.end('no such file') }

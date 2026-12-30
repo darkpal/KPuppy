@@ -12,7 +12,7 @@
    Media Station X's interaction plugins, and only such as version 0.1.134 of
    2021 knows, the one a TV of 2016 has. */
 (function () {
-  var TYPE = 'interactionPlugin', ORDER = 'kpuppy_order', TAKEN = 'kpuppy_taken', JOURNAL = 'kpuppy_outside', WAY = 'kpuppy_played', FRESH = 120000, STOPPED = 1
+  var TYPE = 'interactionPlugin', ORDER = 'kpuppy_order', TAKEN = 'kpuppy_taken', JOURNAL = 'kpuppy_outside', WAY = 'kpuppy_played', SILENT = 'kpuppy_silent', FRESH = 120000, LATELY = 2 * 86400000, STOPPED = 1
   // Which list KPuppy was opened from; the first one, of 25 December 2026, told no number.
   var LIST = 2
   var EVENTS = { load: 'загружает', play: 'пустил', pause: 'пауза', restart: 'сначала', stop: 'остановлен' }
@@ -23,7 +23,8 @@
   // `there` is said once the place where the film was left is reached: only then its position counts.
   var film = null, taken = 0, there = false, position = 0, noted = 0, passed = {}, closing = 0, leaving = 0, left = 0
   // The stream that is tried: its number, since when, when it was opened, when the picture moved, where it was last seen.
-  var tried = 0, since = 0, resumed = false, jump = 0, jumping = 0, loaded = 0, opened = 0, began = 0, seen = -1, lost = 0, placed = 0, still = 0, cuts = 0, played = false, over = false, frank = false, ticks = 0
+  // `refused` is the server from which the one before could not be opened.
+  var tried = 0, since = 0, resumed = false, jump = 0, jumping = 0, loaded = 0, opened = 0, began = 0, seen = -1, lost = 0, placed = 0, still = 0, cuts = 0, played = false, over = false, frank = false, refused = '', ticks = 0
 
   function now() { return new Date().getTime() }
   function read(name) { try { return JSON.parse(localStorage.getItem(name)) } catch (e) { return null } }
@@ -129,11 +130,31 @@
     played = over = frank = false
     there = !(film.position > 5)
     passed = {}
-    // What has played on this TV before comes first.
-    for (var i = 1; i < ways.length; i++) if (ways[i].name === known && ways[i].quality === film.quality) ways.unshift(ways.splice(i, 1)[0])
+    refused = ''
+    // What has played on this TV before comes first. A server that gave nothing lately comes after another one, and a
+    // film that opened in a lower quality only begins with that.
+    prefer(function (way) { return wanted(way) && way.name === known })
+    if (silent(ways[0].node)) prefer(function (way) { return wanted(way) && way.node && !silent(way.node) })
+    if (silent(place())) prefer(function (way) { return !wanted(way) })
     log('взял ' + film.quality + ' с ' + Math.floor(film.position || 0) + ' с, потоков ' + ways.length)
+    if (!wanted(ways[0])) log('недавно ' + film.quality + ' не открылось, начинаю с ' + ways[0].quality)
     if (film.bycookie) log('заказ пришёл через cookie')
     return begin()
+  }
+  /** The first of the streams for which `fits` is so, before all others. */
+  function prefer(fits) {
+    for (var i = 0, ways = film.ways; i < ways.length; i++) if (fits(ways[i])) return ways.unshift(ways.splice(i, 1)[0])
+  }
+  function wanted(way) { return way.quality === film.quality }
+  /** Whether a server of Kino.watch's, or a film in the quality that was asked for, did not open here lately. */
+  function silent(what) { return !!what && now() - ((read(SILENT) || {})[what] || 0) < LATELY }
+  /** Now that this stream plays, it is known what the one before it failed by. */
+  function learned(way) {
+    var known = read(SILENT) || {}
+    for (var what in known) if (!silent(what) || wanted(way) && (what === way.node || what === place())) delete known[what]
+    if (refused && refused !== way.node && wanted(way)) known[refused] = now()
+    if (refused && !wanted(way)) known[place()] = now()
+    write(SILENT, known)
   }
   function begin() {
     since = now() // for a moment, what stops is the stream of before
@@ -141,7 +162,8 @@
     seen = -1
     return one()
   }
-  function name() { return film.ways[tried].name + ' ' + film.ways[tried].quality }
+  function named(way) { return way.name + ' ' + way.quality + (way.node ? ', ' + way.node.split('.')[0] : '') }
+  function name() { return named(film.ways[tried]) }
   // The list of one film, which begins by itself.
   function one() {
     // Not «back» to the list: that would load this page anew just when it has to bring us home.
@@ -151,7 +173,7 @@
     // How a stream comes to the place where the film was left: see `Way` in start.ts.
     film.straight = !!way.straight
     if (from <= 5 || film.straight) from = 0
-    if (way.jump) { jump = from; from = 0 }
+    if (way.jump) { film.position = jump = from; there = !jump; from = 0 }
     resumed = from > 0
     var properties = {
       'resume:position': from ? String(from) : 'none',
@@ -165,9 +187,6 @@
     }
     // Without this a TV of before 2019 takes the decoder that knows no 4K.
     if (way.quality === '2160p') properties['tizen:stream:SET_MODE_4K'] = 'TRUE'
-    // By itself the player wants ten seconds in stock before it begins, and has room for 32 MB, as Samsung writes. A film
-    // whose first ten seconds are more was not opened in a minute. Four seconds is the least that is allowed.
-    if (way.dash || film.straight) properties['tizen:buffer:size'] = '5'
     // These two hold every quality, and the player would begin with the poorest.
     if (/HLS[24]/.test(way.name)) properties['tizen:stream:ADAPTIVE_INFO'] = 'STARTBITRATE=HIGHEST'
     // HLS2 has one voice only.
@@ -192,7 +211,7 @@
   }
   /** Plain HLS holds one voice, and so does DASH: its number stands in the address. */
   function address(way) {
-    if (way.dash) return film.home + 'film/' + film.pieces[way.quality] + '/' + (film.voice + 1) + '/' + way.dash + '/film.mpd'
+    if (way.dash) return film.home + 'film/' + film.pieces[way.quality] + '/' + (film.voice + 1) + '/' + way.dash + (way.node ? '/' + way.node : '') + '/film.mpd'
     return way.name === 'HLS' ? way.url.replace(/master-v1a\d+/, 'master-v1a' + (film.voice + 1)) : way.url
   }
   function voiced() { return film.ways[tried].name === 'HLS' || !!film.ways[tried].dash }
@@ -235,7 +254,7 @@
     })
     // As long as it is a trial: which of the streams this TV takes best, whoever sits before it can try out.
     for (i = 0; film && film.pieces && i < film.ways.length; i++) items.push({
-      label: 'Поток: ' + film.ways[i].name + ' ' + film.ways[i].quality, icon: i === tried ? 'check' : 'blank',
+      label: 'Поток: ' + named(film.ways[i]), icon: i === tried ? 'check' : 'blank',
       action: '[back|interaction:commit]', data: { way: i }
     })
     return { type: 'list', headline: film ? film.words.voices : '', template: { type: 'control', layout: '0,0,8,1' }, items: items }
@@ -243,6 +262,7 @@
   function choose(index) {
     if (!film) return
     tried = index
+    refused = ''
     over = false
     log('выбран поток ' + name())
     tell('content:data', begin())
@@ -270,7 +290,8 @@
     if (!video || !(video.position > 0) || video.state === STOPPED) return false
     var moves = seen >= 0 && video.position > seen
     seen = video.position
-    if (film.straight || seen > film.position - 20) there = true
+    // Until it has moved there itself, only the stream of before can have told such a place.
+    if (film.straight || (seen > film.position - 20 && !(jump && !jumping))) there = true
     if (there) position = Math.floor(seen)
     return moves && (there || jump > 0)
   }
@@ -285,6 +306,7 @@
         began = now()
         played = true
         if (!film.straight && film.ways[tried].quality === film.quality) write(WAY, film.ways[tried].name)
+        learned(film.ways[tried])
         log(name() + ': играет через ' + spent(since) + ', место ' + Math.floor(seen) + ' из ' + Math.floor(video.duration || 0) + ' с')
         var voice = tizen && film.voice > 0 && !voiced()
         if (voice) speak(film.voice)
@@ -335,10 +357,11 @@
       else if (now() - (loaded || since + 6000) > patience(state)) next('не открыл, ' + state, true)
     })
   }, 500)
-  /** How long a stream may take to open: the table in front of a whole file with many voices is a hundred megabytes. */
+  /** How long a stream may take to open. The table in front of a whole file with many voices is a hundred megabytes.
+   *  DASH opens in three to seven seconds: where two servers can be asked for the same, each has half the time. */
   function patience(state) {
-    var way = film.ways[tried]
-    return state === 'NONE' ? 4000 : way.name === 'файл' ? 60000 : way.dash ? 30000 : 20000
+    var way = film.ways[tried], two = wanted(way) && film.ways.some(function (one) { return wanted(one) && one.dash === way.dash && one.node !== way.node })
+    return state === 'NONE' ? 4000 : way.name === 'файл' ? 60000 : !way.dash ? 20000 : two ? 15000 : 30000
   }
   function spent(from) { return ((now() - from) / 1000).toFixed(1) + ' с' }
   /** What the player has found in the stream, as it names it itself. */
@@ -351,6 +374,7 @@
   /** This stream has led nowhere: the next one, or home with what there is to tell. */
   function next(why, shut) {
     log(name() + ': ' + why)
+    refused = (shut && film.ways[tried].node) || ''
     // What is not opened at all is not opened by going another way to the place either.
     if (shut && film.ways[tried + 1] && film.ways[tried + 1].jump) tried++
     if (tried + 1 < film.ways.length) {
