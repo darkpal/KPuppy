@@ -111,6 +111,9 @@ pub enum FakeCommand {
     Account(bool, u32),
     /// Connections to it are cut, as by a provider.
     Blocked(bool),
+    /// So many requests for a video's addresses, or for its place, get no
+    /// answer.
+    Hang(u32),
     /// There is this version to update to (none: no newer one), and the app
     /// asks at once.
     Newest(Option<[u32; 3]>),
@@ -189,6 +192,7 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
                         Command::Fake(FakeCommand::Account(*active == 1, *devices))
                     }
                     ("blocked", [Some(on @ 0..=1)]) => Command::Fake(FakeCommand::Blocked(*on == 1)),
+                    ("hang", [Some(n @ 0..=1000)]) => Command::Fake(FakeCommand::Hang(*n)),
                     ("only", []) => Command::Fake(FakeCommand::Only(None)),
                     ("newest", []) => Command::Fake(FakeCommand::Newest(None)),
                     ("newest", [Some(a), Some(b), Some(c)]) => Command::Fake(FakeCommand::Newest(Some([*a, *b, *c]))),
@@ -203,7 +207,8 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
                     }
                     _ => {
                         let known = "next, off, state, slow:<ms>, refuse:<n>:<status>, servers:<status>:<id>:…, \
-                                     only:<status>:<quality>, account:<0 or 1>:<devices>, blocked:<0 or 1> or newest:<a>:<b>:<c>";
+                                     only:<status>:<quality>, account:<0 or 1>:<devices>, blocked:<0 or 1>, \
+                                     hang:<n> or newest:<a>:<b>:<c>";
                         return Err(format!("FAKE {other}: {known}"));
                     }
                 }
@@ -590,6 +595,8 @@ mod tests {
         assert_eq!(servers("FAKE account:0:7"), Ok(Command::Fake(FakeCommand::Account(false, 7))));
         assert_eq!(servers("FAKE blocked:1"), Ok(Command::Fake(FakeCommand::Blocked(true))));
         assert_eq!(servers("FAKE blocked:2"), Err(()));
+        assert_eq!(servers("FAKE hang:2"), Ok(Command::Fake(FakeCommand::Hang(2))));
+        assert_eq!(servers("FAKE hang"), Err(()));
         assert_eq!(servers("FAKE only:0:1080"), Ok(Command::Fake(FakeCommand::Only(Some((0, 1080))))));
         assert_eq!(servers("FAKE only"), Ok(Command::Fake(FakeCommand::Only(None))));
         assert_eq!(servers("FAKE only:0:x"), Err(()));

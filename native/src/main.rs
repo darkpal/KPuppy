@@ -2174,13 +2174,20 @@ mod test_build {
                             }
                             None => "{\"ok\":false,\"error\":\"not the made-up KinoPub\"}".to_owned(),
                         },
-                        (c @ (FakeCommand::Account(..) | FakeCommand::Blocked(_) | FakeCommand::Only(_)), _) => {
+                        (
+                            c @ (FakeCommand::Account(..)
+                            | FakeCommand::Blocked(_)
+                            | FakeCommand::Hang(_)
+                            | FakeCommand::Only(_)),
+                            _,
+                        ) => {
                             use std::sync::atomic::Ordering::Relaxed;
                             match (fake, c) {
                                 (None, _) => "{\"ok\":false,\"error\":\"not the made-up KinoPub\"}".to_owned(),
                                 (Some(f), c) => {
                                     match c {
                                         FakeCommand::Blocked(on) => f.blocked.store(on, Relaxed),
+                                        FakeCommand::Hang(n) => f.hang.store(n, Relaxed),
                                         FakeCommand::Only(only) => {
                                             *f.only.lock().unwrap_or_else(|e| e.into_inner()) = only;
                                         }

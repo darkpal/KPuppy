@@ -22,7 +22,7 @@
 
 use std::time::Duration;
 
-use crate::api::{Answer, Call, Data, Ticket};
+use crate::api::{Answer, Call, Data, Failure, Ticket};
 use crate::details::{self, Audio, Details, File, Subtitle, Video, Watching};
 use crate::input::Button;
 use crate::item::{From, PlayRequest};
@@ -595,6 +595,8 @@ pub struct Player {
     /// The last line over the film, with when it shows: from, until.
     pub note: Option<(Note, f64, f64)>,
     links: Option<details::MediaLinks>,
+    /// Why they did not come: that is not KinoPub's word that there are none.
+    unheard: Option<Failure>,
     progress: Option<Watching>,
     streaming_type: Option<String>,
     stream: Option<Box<dyn Stream>>,
@@ -808,6 +810,7 @@ impl Player {
             servers: None,
             note: None,
             links: None,
+            unheard: None,
             progress: None,
             streaming_type: None,
             stream: None,
@@ -881,9 +884,15 @@ impl Player {
             error_focus: 0,
             opened_at: now,
         };
-        let id = p.request.id;
-        p.wanted.push((Call::Details(id), Ticket::Details { id }));
+        p.begin();
         p
+    }
+
+    /// Asks for the title; the rest follows its answer (got_details).
+    fn begin(&mut self) {
+        self.phase = Phase::Preparing;
+        let id = self.request.id;
+        self.wanted.push((Call::Details(id), Ticket::Details { id }));
     }
 
     /// Goes on from another episode or version of the same title: what is
@@ -1007,8 +1016,11 @@ impl Player {
                     return false;
                 }
                 self.waiting[0] = false;
-                if let Ok(Data::MediaLinks(l)) = answer.as_deref() {
-                    self.links = Some(l.clone());
+                match answer.as_deref() {
+                    Ok(Data::MediaLinks(l)) => self.links = Some(l.clone()),
+                    // KinoPub says that there is no such video.
+                    Ok(_) | Err(Failure::Http(404)) => {}
+                    Err(e) => self.unheard = Some(e.clone()),
                 }
                 self.resolve(store);
                 false
@@ -1062,7 +1074,7 @@ impl Player {
                     e => {
                         self.log.push("subtitles did not load".into());
                         // Not there is not there; a lost connection is.
-                        let lost = matches!(e, Err(crate::api::Failure::Offline(_)));
+                        let lost = matches!(e, Err(Failure::Offline(_)));
                         self.cues_again = (lost && self.cues_tries < CUES_TRIES).then_some(f64::NAN);
                     }
                 }
@@ -1120,6 +1132,7 @@ impl Player {
         let id = self.request.id;
         let (number, season) = (video.number.max(1), if series { season } else { None });
         self.waiting = [!video.media_id.is_empty(), true, true];
+        (self.links, self.unheard, self.linked_at) = (None, None, None);
         if !video.media_id.is_empty() {
             let mid = video.media_id.clone();
             self.wanted.push((Call::MediaLinks(mid.clone()), Ticket::MediaLinks { media_id: mid }));
@@ -1569,7 +1582,7 @@ impl Player {
     /// Everything is here: picks the stream, the voice, the quality and
     /// where to start (handlePlay).
     fn resolve(&mut self, store: &mut Store) {
-        if self.waiting.iter().any(|w| *w) || self.phase != Phase::Preparing {
+        if self.waiting[0] || self.phase != Phase::Preparing {
             return;
         }
         let Some(video) = self.chosen().cloned() else { return };
@@ -1599,9 +1612,13 @@ impl Player {
         let preferred = self.request.quality.clone().or_else(|| store.quality(id).map(str::to_owned));
         let qualities = details::qualities(&files);
         let Some(mut url) = self.address(&files, preferred.as_deref()) else {
-            self.fail(Problem::NoStream, "no stream address");
+            // Then the rest is not worth waiting for.
+            self.without_an_address();
             return;
         };
+        if self.waiting.iter().any(|w| *w) {
+            return;
+        }
         let audio = details::find_audio(&video.audios, store.audio(id));
         if audio > 0 && !self.system {
             url = details::with_audio_index(&url, audio);
@@ -1663,6 +1680,22 @@ impl Player {
         }
         self.resume_due = start > 0 && self.request.from == From::Ask;
         self.phase = Phase::Loading;
+    }
+
+    /// KinoPub has no stream for the video, or did not get to tell. To a TV on
+    /// 30 Dec 2026 a lost request was as good as no stream.
+    fn without_an_address(&mut self) {
+        let Some(e) = self.unheard.take() else {
+            self.fail(Problem::NoStream, "no stream address");
+            return;
+        };
+        let why = format!("the video's addresses did not come: {e}");
+        self.fail(Problem::NoConnection, &why);
+        // A poor network is nothing for the owner to mend; an answer that the
+        // app cannot use may be.
+        if matches!(e, Failure::Http(_) | Failure::Bad(_)) {
+            self.trouble = Some(why);
+        }
     }
 
     /// A voice or a quality that did not come: what played before it goes on
@@ -2735,10 +2768,12 @@ impl Player {
             Button::Right => self.error_focus = (self.error_focus + 1).min(actions.len() - 1),
             Button::Ok => match actions[self.error_focus.min(actions.len() - 1)] {
                 ErrorAction::Retry => {
-                    if self.playback.url.is_empty() {
-                        return Outcome::Close;
-                    }
                     self.log.push("retry".into());
+                    if self.playback.url.is_empty() {
+                        // It never got as far as an address.
+                        self.begin();
+                        return Outcome::None;
+                    }
                     self.servers = None;
                     (self.standing, self.standing_asked) = (None, false);
                     self.phase = Phase::Loading;
@@ -2785,7 +2820,12 @@ impl Player {
     /// What the error box offers (proposal 15).
     pub fn error_actions(&self, problem: Problem) -> Vec<ErrorAction> {
         let mut a = Vec::new();
-        if problem != Problem::NoStream && !self.playback.url.is_empty() {
+        let again = match problem {
+            Problem::NoStream => false,
+            Problem::NoConnection => true,
+            _ => !self.playback.url.is_empty(),
+        };
+        if again {
             a.push(ErrorAction::Retry);
         }
         // One quality may not be there; 403 is said to all of them.
@@ -4763,6 +4803,42 @@ mod tests {
         p.returned(4.0);
         p.update(&mut store, &open, 5.0);
         assert_eq!(told.asked()[1..], ["https://new/1080p/master-v1a1.m3u8"]);
+    }
+
+    /// A viewer's TV, 30 Dec 2026: the request for the addresses was lost,
+    /// and the page said that KinoPub has no stream, with «Back» alone.
+    #[test]
+    fn addresses_that_did_not_come_are_not_a_missing_stream() {
+        let mut store = Store::open(None);
+        let without = |failure: Failure, store: &mut Store| {
+            // An episode whose addresses are not in the title's details. The
+            // place and the device's settings are not waited for.
+            let mut p = ready(details::tests::SERIES, series_request(), store);
+            new_links(&mut p, store, Err(failure));
+            p
+        };
+        let p = without(Failure::Http(404), &mut store);
+        assert_eq!(p.phase, Phase::Failed(Problem::NoStream), "KinoPub's own word");
+        let lost = Phase::Failed(Problem::NoConnection);
+        let p = without(Failure::Http(502), &mut store);
+        let told = Some("the video's addresses did not come: HTTP 502");
+        assert_eq!((&p.phase, p.trouble.as_deref()), (&lost, told));
+        let mut p = without(Failure::Offline("timeout".into()), &mut store);
+        assert_eq!((&p.phase, &p.trouble), (&lost, &None), "nothing for the owner to mend");
+        assert_eq!(p.error_actions(Problem::NoConnection), [ErrorAction::Retry, ErrorAction::Back]);
+        // «Retry» begins anew.
+        p.wanted.clear();
+        let open = opener();
+        assert_eq!(p.press(Button::Ok, false, &mut store, &open, 30.0), Outcome::None);
+        assert_eq!(p.wanted, [(Call::Details(77), Ticket::Details { id: 77 })]);
+        p.update(&mut store, &open, 30.1);
+        let d = details::parse_details(details::tests::SERIES.as_bytes()).unwrap();
+        p.answer(&Ticket::Details { id: 77 }, &Ok(Arc::new(Data::Details(Box::new(d)))), &mut store);
+        new_links(&mut p, &mut store, Ok(links_at("c")));
+        p.update(&mut store, &open, 40.0);
+        assert_eq!(p.phase, Phase::Preparing, "the place on the server has its time");
+        p.update(&mut store, &open, 40.0 + PLACE_PATIENCE);
+        assert_eq!((&p.phase, p.playback.url.as_str()), (&Phase::Loading, "https://c/1080p/master-v1a1.m3u8"));
     }
 
     /// The settings of the device kept that TV waiting for 11 s.

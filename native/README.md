@@ -257,6 +257,19 @@ took a fifth of a second):
 - Once a film's addresses are there it waits 1.5 s more for the device's
   settings and 3 s for the place on the server, then goes without: the TV
   keeps a place of its own.
+- The addresses and the place are asked for a second time if no answer has
+  come in 3 s, or if the first request was lost: over a new connection, and
+  on a thread of its own, as the workers may all wait for what hangs. The
+  first answer counts (`Twice` in `api.rs`). On 30 December 2026 two of the
+  four requests of a card got no answer for 20 s, while the other two took a
+  fifth of a second; that they went over kept connections which had died is
+  likely and not proven. Nothing else is repeated so: some of KinoPub's GETs
+  change things.
+- That KinoPub has no stream is told on its own word only: an answer without
+  addresses, or a 404. That viewer was told so for lack of an answer, with
+  «Back» as the only button. If the addresses do not come, the page tells of
+  the connection and has «Retry», which begins from the title. So does «Watch»
+  after a start that was prepared ahead and failed.
 - When a stream does not play or breaks off, the app goes its way itself
   before it tells anything: the playlist, its best level, the head of a piece
   (`live::walk`). Each answer has 6 s and, if none comes, 6 more over a new
@@ -719,8 +732,9 @@ makes the next n answers name files on a server of the test build that
 answers with that status. `--parts silent` does the same with a server that is
 not there (status 1) and one that takes the connection and says nothing (0).
 `--parts rough` is a poor network: a quality that does not come, a server that
-is silent for once, and a film that plays on while another quality is waited
-for (`FAKE only:<status>:<quality>`).
+is silent for once, a film that plays on while another quality is waited
+for (`FAKE only:<status>:<quality>`), and requests that get no answer
+(`FAKE hang:<n>`: the next n for a video's addresses or its place).
 `--parts account` tells of an ended subscription and of too many devices
 (`FAKE account:<0 or 1>:<devices>`), and `FAKE blocked:<0 or 1>` cuts the
 connections to the made-up KinoPub as a provider does.

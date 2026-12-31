@@ -914,8 +914,10 @@ impl App {
 
     /// Starts playing: from the prepared playback if it is the same one.
     fn play(&mut self, request: crate::item::PlayRequest, now: f64) {
-        let prepared = self.prepared.take().filter(|(p, at)| p.request == request && now - at < PREPARED_FOR);
-        let player = match prepared {
+        // One that failed meanwhile is begun anew.
+        let failed = |p: &Player| matches!(p.phase, crate::player::Phase::Failed(_));
+        let good = |(p, at): &(Player, f64)| p.request == request && now - at < PREPARED_FOR && !failed(p);
+        let player = match self.prepared.take().filter(good) {
             Some((mut p, _)) => {
                 p.opened_at = now;
                 self.journal.log(ms(now), "play", "playback prepared ahead is used");
@@ -2604,6 +2606,24 @@ mod tests {
         app.settings_changed(2.0);
         app.set_tv_language(Lang::En, 3.0);
         assert_eq!((app.lang, app.browse.lang), (Lang::Ru, Lang::Ru));
+    }
+
+    #[test]
+    fn a_playback_that_failed_before_ok_is_begun_anew() {
+        use crate::item::PlayRequest;
+        use crate::player::{Phase, Problem};
+        let mut app = App::default();
+        for (phase, taken) in
+            [(Phase::Loading, Phase::Loading), (Phase::Failed(Problem::NoConnection), Phase::Preparing)]
+        {
+            let from = crate::item::From::Ask;
+            let request = PlayRequest { id: 7, season: None, episode: None, quality: None, video: Some(1), from };
+            let mut ahead = Player::new(request.clone(), 0.0, &app.store);
+            ahead.phase = phase;
+            app.prepared = Some((ahead, 1.0));
+            app.play(request, 2.0);
+            assert_eq!(app.player.as_ref().unwrap().phase, taken);
+        }
     }
 
     #[test]

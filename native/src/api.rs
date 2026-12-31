@@ -5,6 +5,8 @@
 //!
 //! The render thread calls `request` and, once a frame, `poll`; nothing
 //! here blocks it. Workers log each request with `net::sanitize_url`.
+//!
+//! What a film's start waits for is asked for twice if need be: see `Twice`.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -16,7 +18,7 @@ use crate::details::{self, Device, Folder, MediaLinks, Watching};
 use crate::kinopub::{self, Country, DeviceCode, Genre, Item, Page, Poll, Query, Standing, User};
 use crate::lists;
 use crate::live;
-use crate::net::{Request, Response, Transport, sanitize_path};
+use crate::net::{NetError, Request, Response, Transport, sanitize_path};
 use crate::session::{AuthError, Session};
 use crate::subtitles::{self, Cue};
 
@@ -283,6 +285,16 @@ impl Call {
         }
     }
 
+    /// What the start of a film waits for, by name. Only what may be asked
+    /// for twice: some of KinoPub's GETs change things.
+    fn for_a_start(&self) -> Option<&'static str> {
+        match self {
+            Call::MediaLinks(_) => Some("the video's addresses"),
+            Call::Progress { .. } => Some("the place on the server"),
+            _ => None,
+        }
+    }
+
     /// Lower runs first: card details wait behind rows and pages.
     fn priority(&self) -> u8 {
         match self {
@@ -351,6 +363,35 @@ const TTL: Duration = Duration::from_secs(5 * 60);
 /// pages leaf through dozens.
 const COLLECTION_TITLES: usize = 2000;
 
+/// An answer takes a fifth of a second; one that has not come in this long
+/// is asked for a second time. On a viewer's TV (30 Dec 2026) two of the four
+/// requests of a card, the film's addresses among them, got no answer for
+/// 20 s, and the other two came as ever.
+const SECOND_AFTER: Duration = Duration::from_secs(3);
+/// The second has so long: both are given up at about the same time.
+const SECOND_WITHIN: Duration = Duration::from_secs(17);
+
+/// A request that is sent a second time, over a connection of its own, if the
+/// first is lost or gets no answer for a while. The first answer counts.
+struct Twice {
+    call: Call,
+    what: &'static str,
+    since: Instant,
+    /// So many of the two are under way.
+    out: u8,
+    /// The second one was sent.
+    again: bool,
+}
+
+/// Sends over connections of their own.
+struct Anew<'a>(&'a dyn Transport);
+
+impl Transport for Anew<'_> {
+    fn send(&self, request: &Request) -> Result<Response, NetError> {
+        self.0.send_anew(request, SECOND_WITHIN)
+    }
+}
+
 struct Job {
     id: u64,
     call: Call,
@@ -373,12 +414,16 @@ pub struct Api {
     done: mpsc::Sender<Finished>,
     workers: Vec<JoinHandle<()>>,
     transport: Arc<dyn Transport>,
+    base: String,
     relay: Arc<live::Relay>,
     /// Which live channel is wanted: a look at another one stops.
     live: Arc<AtomicU64>,
     live_job: Option<u64>,
     /// Job id → its cache key and who waits for it.
     waiting: HashMap<u64, (Option<String>, Vec<Ticket>)>,
+    /// Those of them that may be sent twice.
+    twice: HashMap<u64, Twice>,
+    second_after: Duration,
     /// Cache key → the job fetching it.
     inflight: HashMap<String, u64>,
     cache: HashMap<String, (Instant, Arc<Data>)>,
@@ -416,10 +461,13 @@ impl Api {
             done,
             workers,
             transport: of_live,
+            base,
             relay,
             live: Arc::default(),
             live_job: None,
             waiting: HashMap::new(),
+            twice: HashMap::new(),
+            second_after: SECOND_AFTER,
             inflight: HashMap::new(),
             cache: HashMap::new(),
             ready: Vec::new(),
@@ -474,6 +522,9 @@ impl Api {
             self.look_at_stream(id, url, limit);
             return;
         }
+        if let Some(what) = call.for_a_start() {
+            self.twice.insert(id, Twice { call: call.clone(), what, since: Instant::now(), out: 1, again: false });
+        }
         let (lock, wake) = &*self.queue;
         if let Ok(mut q) = lock.lock() {
             let priority = call.priority();
@@ -481,6 +532,48 @@ impl Api {
             q.jobs.insert(at, Job { id, call });
             wake.notify_one();
         }
+    }
+
+    /// What has had no answer for a while is sent a second time.
+    fn mind_what_hangs(&mut self) {
+        let late = |t: &Twice| !t.again && t.since.elapsed() >= self.second_after;
+        let late: Vec<u64> = self.twice.iter().filter(|(_, t)| late(t)).map(|(id, _)| *id).collect();
+        for id in late {
+            self.send_second(id);
+        }
+    }
+
+    /// On a thread of its own: the workers may all wait for what hangs.
+    fn send_second(&mut self, id: u64) {
+        let Some(t) = self.twice.get_mut(&id) else { return };
+        t.again = true;
+        let (call, base, done) = (t.call.clone(), self.base.clone(), self.done.clone());
+        let (transport, session) = (Arc::clone(&self.transport), Arc::clone(&self.session));
+        let ask = move || {
+            crate::images::lower_thread_priority();
+            let mut log = Vec::new();
+            let answer = run(&call, &Anew(transport.as_ref()), &session, &base, &mut log);
+            let _ = done.send(Finished { id, answer, log });
+        };
+        if std::thread::Builder::new().name("kpuppy-second".into()).spawn(ask).is_ok() {
+            t.out += 1;
+            self.log.push(format!("no answer yet: {}, asked for once more over a new connection", t.what));
+        }
+    }
+
+    /// One of two requests is lost, and the other may still bring the answer.
+    fn other_may_come(&mut self, done: &Finished) -> bool {
+        let Some(t) = self.twice.get_mut(&done.id) else { return false };
+        t.out -= 1;
+        let (lost, again) = (matches!(done.answer, Err(Failure::Offline(_))), t.again);
+        if lost && !again {
+            self.send_second(done.id);
+        }
+        let waits = lost && self.twice.get(&done.id).is_some_and(|t| t.out > 0);
+        if !waits {
+            self.twice.remove(&done.id);
+        }
+        waits
     }
 
     /// Asks a live channel what it is; the one asked before it is let go.
@@ -530,11 +623,15 @@ impl Api {
 
     /// Answers that arrived since the last poll.
     pub fn poll(&mut self) -> Vec<(Ticket, Answer)> {
+        self.mind_what_hangs();
         let mut out = std::mem::take(&mut self.ready);
-        while let Ok(done) = self.finished.try_recv() {
-            self.log.extend(done.log);
+        while let Ok(mut done) = self.finished.try_recv() {
+            self.log.append(&mut done.log);
             if done.answer == Err(Failure::LoggedOut) {
                 self.logged_out = true;
+            }
+            if self.other_may_come(&done) {
+                continue;
             }
             let Some((key, tickets)) = self.waiting.remove(&done.id) else { continue };
             if tickets == [Ticket::Live] && self.live_job != Some(done.id) {
@@ -1029,6 +1126,71 @@ mod tests {
             api.request(Call::User, Ticket::User);
             wait(&mut api, 1);
             assert_eq!(api.blocked(), blocked);
+        }
+    }
+
+    /// Its kept connections have died: what goes over them is lost after a
+    /// while.
+    struct Dead(Script);
+
+    impl Transport for Dead {
+        fn send(&self, _: &Request) -> Result<Response, NetError> {
+            std::thread::sleep(Duration::from_millis(300));
+            Err(NetError::Timeout)
+        }
+
+        fn send_anew(&self, request: &Request, _: Duration) -> Result<Response, NetError> {
+            self.0.send(request)
+        }
+    }
+
+    /// A viewer's TV, 30 Dec 2026: the addresses of a film got no answer.
+    #[test]
+    fn what_hangs_is_asked_for_over_a_new_connection() {
+        let links = r#"{"files":[{"quality":"720p","url":{"hls":"https://c/1"}}]}"#;
+        let t = Arc::new(Dead(Script::new(vec![answer(200, links)])));
+        // One worker: it waits for the first one.
+        let mut api = Api::new(t, logged_in(), "https://h".into(), 1);
+        api.second_after = Duration::from_millis(20);
+        let asked = Call::MediaLinks("7".into());
+        for page in ["card", "player"] {
+            api.request(asked.clone(), Ticket::MediaLinks { media_id: page.into() });
+        }
+        let got = wait(&mut api, 2);
+        assert_eq!(got.len(), 2, "both askers answered");
+        assert!(got.iter().all(|(_, a)| matches!(a.as_deref(), Ok(Data::MediaLinks(l)) if l.files.len() == 1)));
+        assert!(api.cached(&asked));
+        // The first one is lost: nobody hears of it.
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(api.poll().is_empty());
+        assert_eq!(
+            api.log,
+            [
+                "no answer yet: the video's addresses, asked for once more over a new connection",
+                "GET /v1/items/media-links?mid → 200 (5 ms, 1 KB)",
+                "GET /v1/items/media-links?mid → timeout",
+            ]
+        );
+        for line in &api.log {
+            assert_eq!(&crate::journal::sanitize(line), line);
+        }
+    }
+
+    #[test]
+    fn only_what_is_lost_and_changes_nothing_is_sent_twice() {
+        let lost = || Err(NetError::Timeout);
+        let place = Call::Progress { id: 7, video: Some(1), season: None };
+        let toggle = Call::ToggleWatched { id: 7, video: Some(1), season: None };
+        for (call, first, sent) in [(place.clone(), lost(), 2), (place, answer(500, ""), 1), (toggle, lost(), 1)] {
+            let failed = first.is_err();
+            let t = Arc::new(Script::new(vec![first, lost(), lost()]));
+            let mut api = Api::new(t.clone(), logged_in(), "https://h".into(), 1);
+            api.request(call.clone(), Ticket::User);
+            let got = wait(&mut api, 1);
+            assert_eq!(matches!(got[0].1, Err(Failure::Offline(_))), failed, "{call:?}: {got:?}");
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(api.poll().is_empty(), "{call:?}: told once");
+            assert_eq!(t.seen.lock().unwrap().len(), sent, "{call:?}");
         }
     }
 

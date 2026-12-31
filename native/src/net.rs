@@ -82,6 +82,12 @@ pub type Open = (u16, Option<u64>, Box<dyn Read + Send>);
 pub trait Transport: Send + Sync {
     fn send(&self, request: &Request) -> Result<Response, NetError>;
 
+    /// Sends it over a connection of its own, for an answer within `limit`:
+    /// one that is kept may have died without a word.
+    fn send_anew(&self, request: &Request, _limit: Duration) -> Result<Response, NetError> {
+        self.send(request)
+    }
+
     /// Gets something long, to be read as it comes.
     fn open(&self, url: &str) -> Result<Open, NetError> {
         let r = self.send(&Request::get(url.to_owned()))?;
@@ -162,7 +168,7 @@ const STALE: Duration = Duration::from_secs(15);
 pub struct Http {
     agent: ureq::Agent,
     /// Keeps no connection: for what has a body, where the last request to
-    /// the host was long ago.
+    /// the host was long ago, and for what is sent anew.
     fresh: ureq::Agent,
     stale: Duration,
     /// When each host was last asked.
@@ -216,9 +222,13 @@ impl Http {
 }
 
 impl Http {
-    fn fetch(&self, request: &Request, limit: Option<Duration>) -> Result<(Response, Giver), NetError> {
+    fn fetch(
+        &self,
+        agent: &ureq::Agent,
+        request: &Request,
+        limit: Option<Duration>,
+    ) -> Result<(Response, Giver), NetError> {
         let started = Instant::now();
-        let agent = self.agent_for(request);
         let attempt = || {
             let mut call = agent.request(request.method, &request.url).set("User-Agent", &self.user_agent);
             if let Some(limit) = limit {
@@ -287,11 +297,16 @@ impl Http {
 
 impl Transport for Http {
     fn send(&self, request: &Request) -> Result<Response, NetError> {
-        self.fetch(request, None).map(|(response, _)| response)
+        self.fetch(self.agent_for(request), request, None).map(|(response, _)| response)
+    }
+
+    fn send_anew(&self, request: &Request, limit: Duration) -> Result<Response, NetError> {
+        self.fetch(&self.fresh, request, Some(limit)).map(|(response, _)| response)
     }
 
     fn ask(&self, url: &str, limit: Duration) -> Result<(Response, Giver), NetError> {
-        let (response, giver) = self.fetch(&Request::get(url.to_owned()), Some(limit))?;
+        let request = Request::get(url.to_owned());
+        let (response, giver) = self.fetch(self.agent_for(&request), &request, Some(limit))?;
         Ok((response, Giver { said: format!("{}{}", giver.said, ways_to(url)), ..giver }))
     }
 
@@ -575,6 +590,28 @@ mod tests {
         http.stale = Duration::ZERO;
         assert!(http.send(&post()).unwrap().ok());
         assert_eq!(tries(&count), 3);
+    }
+
+    /// A kept connection that died without a word: what goes over it gets no
+    /// answer, what goes over a new one does.
+    #[test]
+    fn what_is_sent_anew_does_not_go_over_a_kept_connection() {
+        use std::io::Write;
+        let (port, count) = server(|mut c| {
+            std::thread::spawn(move || {
+                let _ = c.read(&mut [0; 1024]);
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                // From now on it only listens.
+                while c.read(&mut [0; 1024]).is_ok_and(|n| n > 0) {}
+            });
+        });
+        let http = Http::with(Duration::from_secs(2), CONNECT, true, "test".into());
+        let get = Request::get(format!("http://127.0.0.1:{port}/"));
+        assert!(http.send(&get).unwrap().ok());
+        assert!(http.send_anew(&get, Duration::from_secs(5)).unwrap().ok());
+        assert_eq!(tries(&count), 2);
+        assert_eq!(http.send(&get), Err(NetError::Timeout), "over the kept one");
+        assert_eq!(tries(&count), 2);
     }
 
     #[test]

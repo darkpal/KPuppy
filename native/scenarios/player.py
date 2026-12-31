@@ -412,7 +412,9 @@ class PlayerRun(Scenario):
         quality that does not come gives way to the one that played. A server
         that has given films and is silent for once is asked once more, and
         the device keeps it. From then on the film goes on while another
-        quality is waited for."""
+        quality is waited for. Requests to KinoPub itself that get no answer
+        are sent once more (another viewer's TV, 30 December 2026); if that
+        does not help, the page tells of the connection and has «Retry»."""
         label = "rough"
         if self.real:
             return
@@ -482,6 +484,32 @@ class PlayerRun(Scenario):
         self.check(name + " meanwhile", "loading" not in seen and took - 3 < went < took + 3, "{:.1f} s of the film in {:.1f} s".format(went, took))
         self.c.call("FAKE only")
         self.c.call("FAKE refuse:0")
+        self.leave(name, "card")
+        self.press("Back", pause=0.5)
+
+        # The first two that a card sends: the film's addresses and its place.
+        name = label + ", lost requests"
+        self.c.call("FAKE hang:2")
+        if not self.open_title("docs", 6):
+            return
+        took = self.start_playing(name)
+        self.check(name + ": they are sent once more", took is not None and took < 8 and state().get("hang") == 0, "{} s, {} left".format(took and round(took, 1), state().get("hang")))
+        self.leave(name, "card")
+        self.press("Back", pause=0.5)
+        name = label + ", no answer"
+        self.c.call("FAKE hang:1000")
+        if not self.open_title("docs", 7):
+            return
+        time.sleep(1.0)
+        t0 = time.monotonic()
+        self.press("OK", pause=0.05)
+        p = self.wait_player(lambda p: str(p.get("phase")).startswith("failed"), 30.0, "failed")
+        took = time.monotonic() - t0
+        self.check(name + ": the page tells of the connection", p.get("phase") == "failed-noconnection" and took < 22, "{} after {:.1f} s".format(p.get("phase"), took))
+        time.sleep(0.8)
+        self.snapshot("rough-no-answer", self.info)
+        self.c.call("FAKE hang:0")
+        self.start_playing(name + ", «Retry»")
         self.leave(name, "card")
         self.press("Back", pause=0.5)
 

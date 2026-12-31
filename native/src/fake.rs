@@ -171,6 +171,9 @@ pub struct Fake {
     pub account: Mutex<(bool, u32)>,
     /// FAKE blocked:<0 or 1>: connections to it are cut.
     pub blocked: std::sync::atomic::AtomicBool,
+    /// FAKE hang:<n>: so many requests for a video's addresses, or for its
+    /// place, get no answer.
+    pub hang: std::sync::atomic::AtomicU32,
     /// The servers of the public streams are real, and so is a look at them.
     net: OnceLock<Http>,
 }
@@ -378,6 +381,7 @@ impl Fake {
             bad_servers: Mutex::default(),
             account: Mutex::new((true, 2)),
             blocked: Default::default(),
+            hang: Default::default(),
             net: OnceLock::new(),
         };
         if let Some(showcase) = Showcase::from_env() {
@@ -654,6 +658,7 @@ impl Fake {
             "history_cleared": s.history_cleared,
             "searches": s.searches,
             "refuse": self.refuse.load(std::sync::atomic::Ordering::Relaxed),
+            "hang": self.hang.load(std::sync::atomic::Ordering::Relaxed),
         })
         .to_string()
     }
@@ -1124,7 +1129,18 @@ impl Fake {
 
 impl Transport for Fake {
     fn send(&self, request: &Request) -> Result<Response, NetError> {
-        let delay = self.delay_ms.load(std::sync::atomic::Ordering::Relaxed);
+        // As long as the app waits for an answer (Http::new).
+        self.send_anew(request, Duration::from_secs(20))
+    }
+
+    fn send_anew(&self, request: &Request, limit: Duration) -> Result<Response, NetError> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let may_hang = ["/v1/items/media-links?", "/v1/watching?"].iter().any(|path| request.url.contains(path));
+        if may_hang && self.hang.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok() {
+            std::thread::sleep(limit);
+            return Err(NetError::Timeout);
+        }
+        let delay = self.delay_ms.load(Relaxed);
         if delay > 0 {
             std::thread::sleep(Duration::from_millis(delay));
         }
