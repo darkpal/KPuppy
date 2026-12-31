@@ -3,7 +3,7 @@
 <!-- A first heading "## 0.6.0 — 22 декабря 2026", with the version of Cargo.toml, releases it to everybody:
 see README.md, Releasing. Only what users see, in Russian, against the last version that was out. -->
 
-## Следующая версия
+## 0.7.8 — 31 декабря 2026
 
 - язык, выбранный в настройках, больше не сбивается на язык телевизора, за это спасибо Wuxriff
 - если Kino.watch промолчал, когда включают фильм, приложение само спрашивает ещё раз. Раньше фильм не открывался
