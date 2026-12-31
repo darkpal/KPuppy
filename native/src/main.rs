@@ -1051,7 +1051,7 @@ fn main() {
                 Ok(locale) => match i18n::Lang::from_locale(&locale) {
                     Some(lang) => {
                         app.journal.log(uptime_ms(), "info", &format!("TV menu language {locale}"));
-                        app.set_language(lang, now);
+                        app.set_tv_language(lang, now);
                         locale::remember(net_dir.as_deref(), lang);
                     }
                     None => {

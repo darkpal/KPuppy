@@ -536,6 +536,13 @@ impl App {
         }
     }
 
+    /// The TV's menu language arrived: one chosen in the settings stays.
+    pub fn set_tv_language(&mut self, lang: Lang, now: f64) {
+        if self.local.lang().is_none() {
+            self.set_language(lang, now);
+        }
+    }
+
     /// Once a frame: sends what the screens ask for, hands answers back,
     /// keeps the session and the home screen.
     pub fn network(&mut self, now: f64) {
@@ -2586,6 +2593,17 @@ mod tests {
         app.sign_out(None, 2.0);
         assert!(words(&app).is_empty() && words(&started(&dir)).is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_tv_s_language_gives_way_to_the_chosen_one() {
+        let mut app = App::default();
+        app.set_tv_language(Lang::En, 1.0);
+        assert_eq!(app.lang, Lang::En);
+        app.browse.pages.settings.local.language = Some("ru".into());
+        app.settings_changed(2.0);
+        app.set_tv_language(Lang::En, 3.0);
+        assert_eq!((app.lang, app.browse.lang), (Lang::Ru, Lang::Ru));
     }
 
     #[test]
