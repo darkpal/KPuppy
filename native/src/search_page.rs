@@ -401,6 +401,11 @@ impl SearchPage {
         self.ears = Some(Ears::Listen);
     }
 
+    /// Why nothing was heard, for as long as the field says so.
+    pub fn not_heard(&self, now: f64) -> Option<&'static str> {
+        self.unheard.filter(|u| now - u.1 < UNHEARD_FOR).map(|u| u.0)
+    }
+
     fn stop_listening(&mut self) {
         if self.hearing.take().is_some() {
             self.ears = Some(Ears::Stop);
@@ -459,6 +464,8 @@ impl SearchPage {
                 }
                 match self.keyboard.press(b) {
                     KeyOut::Typed => {
+                        // The letters show instead of why nothing was heard.
+                        self.unheard = None;
                         self.spoken = false;
                         self.query = self.keyboard.text.clone();
                         if self.query.is_empty() {
@@ -757,7 +764,7 @@ impl SearchPage {
         }
         let room = w - 86.0 - 80.0 - hint_w;
         let mut caret = tx;
-        let unheard = self.unheard.filter(|u| p.now - u.1 < UNHEARD_FOR);
+        let unheard = self.not_heard(p.now);
         if let Some(hearing) = &self.hearing {
             if hearing.words.is_empty() {
                 p.text_box(REGULAR, 34.0, h, tx + 10.0, y, tr(lang, "voiceSpeak"), theme::TEXT_BODY, room);
@@ -765,7 +772,7 @@ impl SearchPage {
                 let shown = tail_fit(p, &hearing.words, w - 120.0);
                 p.text_box(MEDIUM, 40.0, h, tx + 10.0, y, &shown, WHITE, w - 100.0);
             }
-        } else if let Some((why, _)) = unheard {
+        } else if let Some(why) = unheard {
             p.text_box(REGULAR, 32.0, h, tx + 10.0, y, tr(lang, why), theme::TEXT_BODY, room + 40.0);
         } else if self.query.is_empty() {
             p.text_box(REGULAR, 34.0, h, tx + 10.0, y, tr(lang, "searchPlaceholder"), theme::TEXT_3, room);

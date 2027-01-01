@@ -260,6 +260,8 @@ pub struct App {
     voice: Option<Voice>,
     no_voice: bool,
     pub listener: Box<dyn Fn(Lang) -> Voice>,
+    /// The TV's keyboard may be asked for instead (`Sdl::has_tv_keyboard`).
+    pub tv_keyboard: bool,
     /// Cards left for a person's search, newest last.
     pub nav: Vec<NavEntry>,
     /// The page under a card that came back from a genre, to be as it was,
@@ -389,6 +391,7 @@ impl App {
             voice: None,
             no_voice: false,
             listener: Box::new(Voice::start),
+            tv_keyboard: true,
         }
     }
 
@@ -835,17 +838,20 @@ impl App {
     }
 
     /// The search page's words are spoken: the TV listens for it. True if
-    /// it does not let the app, and its keyboard is wanted instead.
+    /// it does not let the app, and its keyboard is wanted instead. Where
+    /// that is not to be had either, the page says so.
     fn listen(&mut self, now: f64) -> bool {
         let shown = (*self.top() == Screen::Browse && self.visible).then_some(self.browse.menu.selected);
+        let instead = self.tv_keyboard;
+        let refusal = if instead { Heard::Refused } else { Heard::Nothing("voiceNone") };
         for (id, page) in self.browse.pages.listeners() {
             if shown != Some(id) {
                 page.stop();
             }
             match page.take_ears() {
                 Some(Ears::Listen) if self.no_voice => {
-                    page.heard(Heard::Refused, now);
-                    return true;
+                    page.heard(refusal, now);
+                    return instead;
                 }
                 Some(Ears::Listen) => {
                     self.journal.log(ms(now), "info", "voice: the TV is asked to listen");
@@ -861,15 +867,16 @@ impl App {
                 self.journal.log(ms(now), "info", line);
                 continue;
             }
+            let refused = heard == Heard::Refused;
+            let heard = if refused { refusal.clone() } else { heard };
             // Only the page that asked takes it.
             for (_, page) in self.browse.pages.listeners() {
                 page.heard(heard.clone(), now);
             }
-            let refused = heard == Heard::Refused;
             self.no_voice |= refused;
-            if refused || matches!(heard, Heard::Said(_) | Heard::Nothing(_)) {
+            if matches!(heard, Heard::Refused | Heard::Said(_) | Heard::Nothing(_)) {
                 self.voice = None;
-                return refused;
+                return refused && instead;
             }
         }
         false
@@ -2563,6 +2570,42 @@ mod tests {
         press(&mut app, SC_WEBOS_BACK, 3.0);
         app.update(3.1);
         assert_eq!(app.text_input.take(), Some(false));
+    }
+
+    /// A TV of 2016 with webOS 3.4.3, 1 Jan 2027: it has no service for
+    /// speech, and asked for its keyboard LG's SDL ended the app.
+    #[test]
+    fn a_tv_that_neither_listens_nor_has_a_keyboard_says_so() {
+        let mut app = with_data();
+        app.tv_keyboard = false;
+        app.listener = Box::new(|_| Voice::refused());
+        app.browse.select(MenuId::Search, 0.5);
+        app.update(0.6);
+        let asked = |app: &App| app.journal.entries().filter(|e| e.text.contains("is asked to listen")).count();
+        // The green key, once more when the answer is known, and the
+        // microphone key.
+        for (i, by_key) in [false, false, true].into_iter().enumerate() {
+            let now = 1.0 + i as f64;
+            if by_key {
+                (app.browse.pages.search.keyboard.row, app.browse.pages.search.keyboard.col) = (4, 2);
+            }
+            press(&mut app, if by_key { SC_RETURN } else { SC_WEBOS_GREEN }, now);
+            app.update(now + 0.1);
+            app.update(now + 0.2);
+            assert_eq!(app.text_input, None, "the TV's keyboard is not asked for");
+            let page = &app.browse.pages.search;
+            assert!(page.hearing.is_none());
+            assert_eq!(page.not_heard(now + 0.2), Some("voiceNone"));
+            assert_eq!(asked(&app), 1, "the TV is asked once");
+        }
+        // The words can be typed as before, and the page be left.
+        (app.browse.pages.search.keyboard.row, app.browse.pages.search.keyboard.col) = (1, 0);
+        press(&mut app, SC_RETURN, 5.0);
+        assert_eq!(app.browse.pages.search.query.chars().count(), 1);
+        assert_eq!(app.browse.pages.search.not_heard(5.0), None);
+        app.browse.select(MenuId::Home, 6.0);
+        app.update(6.1);
+        assert_eq!(app.text_input, None);
     }
 
     #[test]

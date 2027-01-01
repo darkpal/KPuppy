@@ -626,7 +626,18 @@ impl Sdl {
         (unsafe { f(&mut rate) } != 0).then_some(rate)
     }
 
+    /// Whether text input may be asked for. Not on webOS 3: LG's SDL there
+    /// is 2.0.3 (libSDL2-2.0.so.0.2.1) without its later extensions, and
+    /// asked for the TV's keyboard it ends the app, in libwayland-client (an
+    /// OLED65C6V with webOS 3.4.3, 1 Jan 2027). On a computer it does no harm.
+    pub fn has_tv_keyboard(&self) -> bool {
+        let v = self.linked_version();
+        let old = !self.has_webos_extensions() || (v.major, v.minor, v.patch) < (2, 0, 4);
+        self.fns.start_text_input.is_some() && !(cfg!(target_arch = "arm") && old)
+    }
+
     /// Asks for text input: on the TV, its own keyboard with voice input.
+    /// Only where [`Sdl::has_tv_keyboard`] says so.
     pub fn start_text_input(&self) -> bool {
         match self.fns.start_text_input {
             Some(f) => {

@@ -941,7 +941,10 @@ What is different there, and what the app does about it:
   then says to switch off SSL/HTTPS in the settings.
 - **4K and HDR** stay off in a new sign-in on any TV that says it is not 4K.
 - **Voice search.** Where the TV does not know the service, its own keyboard
-  opens, as on any TV that refuses.
+  opens, as on any TV that refuses. Not on webOS 3: LG's SDL there (2.0.3)
+  ends the app in `SDL_StartTextInput`, with SIGSEGV in libwayland-client (the
+  OLED65C6V, 1 January 2027). `Sdl::has_tv_keyboard` tells such an SDL apart,
+  and the search page says that this TV cannot recognise speech.
 
 A report from such a TV tells how far a film came. The journal has the lines
 «Picture of a film: on the TV's video plane (ACB)», «media server: …» for

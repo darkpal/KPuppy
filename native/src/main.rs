@@ -801,6 +801,7 @@ fn main() {
     );
 
     // Platform facts, gathered once.
+    app.tv_keyboard = sdl.has_tv_keyboard();
     let sdl_version = sdl.linked_version();
     let driver = sdl.video_driver().unwrap_or_else(|| "?".into());
     let picture = if sdl.has_exported_windows() {

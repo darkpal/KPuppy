@@ -2,8 +2,10 @@
 //! (com.webos.service.voiceconductor), with the remote's microphone. The
 //! service is not among those LG documents for apps, but webOS 5.4.1 answers
 //! the app (checked on the owner's TV, 22 Dec 2026). A TV that refuses does
-//! so at once, and the app opens the TV's keyboard instead. The words go to
-//! the search field and nowhere else: never into the journal.
+//! so at once, and the app opens the TV's keyboard instead, or says that this
+//! TV cannot do it where the keyboard is not to be had (webOS 3, which has no
+//! such service either). The words go to the search field and nowhere else:
+//! never into the journal.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
