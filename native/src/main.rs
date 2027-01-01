@@ -17,6 +17,7 @@ mod bus;
 mod cardgrid;
 mod collections_page;
 mod compat;
+mod confirmation;
 #[cfg(feature = "test-channel")]
 mod control;
 mod covers;
@@ -48,6 +49,7 @@ mod locale;
 mod look;
 mod luna;
 mod media;
+mod mirror;
 mod motion;
 mod names;
 mod net;

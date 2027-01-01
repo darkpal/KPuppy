@@ -43,8 +43,8 @@ impl Default for Local {
             show_continue: true,
             pin_menu: false,
             language: None,
-            tell_crashes: true,
-            tell_newer: true,
+            tell_crashes: !cfg!(feature = "mirror-plus"),
+            tell_newer: !cfg!(feature = "mirror-plus"),
         }
     }
 }
@@ -93,7 +93,13 @@ mod tests {
         std::fs::write(path.join(FILE), br#"{"quality":"480p"}"#).unwrap();
         let read = Local::load(dir.as_ref());
         assert_eq!(read.quality.as_deref(), Some("480p"));
-        assert!(read.builtin && read.show_continue && !read.pin_menu && read.tell_crashes && read.tell_newer);
+        assert!(
+            read.builtin
+                && read.show_continue
+                && !read.pin_menu
+                && read.tell_crashes == Local::default().tell_crashes
+                && read.tell_newer == Local::default().tell_newer
+        );
         let _ = std::fs::remove_dir_all(path);
     }
 }

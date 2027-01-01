@@ -39,6 +39,7 @@ pub enum AuthError {
 }
 
 pub struct Session {
+    pub web: Mutex<Option<std::sync::Arc<crate::mirror::Web>>>,
     stored: Mutex<Option<Stored>>,
     path: Option<PathBuf>,
     /// The last request to KinoPub was cut before it began.
@@ -53,7 +54,7 @@ impl Session {
     /// Reads the tokens from `path` (None: memory only, for tests).
     pub fn open(path: Option<PathBuf>) -> Session {
         let stored = path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| parse(&b));
-        Session { stored: Mutex::new(stored), path, cut: AtomicBool::new(false) }
+        Session { web: Mutex::new(None), stored: Mutex::new(stored), path, cut: AtomicBool::new(false) }
     }
 
     /// How a request to KinoPub went.
@@ -91,6 +92,9 @@ impl Session {
 
     /// Logs out: forgets the tokens and deletes the file.
     pub fn clear(&self) {
+        if let Some(web) = self.web.lock().unwrap().take() {
+            web.clear();
+        }
         if let Ok(mut s) = self.stored.lock() {
             *s = None;
             self.write(None);

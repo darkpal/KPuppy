@@ -57,7 +57,7 @@ impl std::fmt::Display for Version {
 /// alone: GitHub counts how often it is fetched, for how many installed it.
 fn listed(feed: &[u8]) -> Option<Version> {
     let feed: serde_json::Value = serde_json::from_slice(feed).ok()?;
-    let this = feed["packages"].as_array()?.iter().find(|p| p["id"] == crate::report::APP_ID)?;
+    let this = feed["packages"].as_array()?.iter().find(|p| p["id"] == "com.kpuppy.native")?;
     let (_, tag) = this["manifestUrl"].as_str()?.split_once("/native-v")?;
     Version::parse(tag.split('/').next()?)
 }

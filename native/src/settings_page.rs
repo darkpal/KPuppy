@@ -44,6 +44,7 @@ const TOGGLE_KEYS: [&str; 5] = ["support4k", "supportHevc", "supportHdr", "suppo
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Row {
+    Mirror,
     /// There is a newer version: opens Homebrew Channel.
     Update,
     /// One of the device's on/off settings (details::TOGGLES).
@@ -74,6 +75,7 @@ impl Row {
             Row::Continue => "showContinueWatching",
             Row::Pin => "pinSideMenu",
             Row::Language => "language",
+            Row::Mirror => "mirrorHost",
             Row::Newer => "tellNewer",
             Row::Crashes => "tellCrashes",
             Row::Report => "sendReport",
@@ -97,6 +99,7 @@ impl Row {
             Row::Continue => "aboutContinue",
             Row::Pin => "aboutPin",
             Row::Language => "aboutLanguage",
+            Row::Mirror => "mirrorHelp",
             Row::Newer => "aboutNewer",
             Row::Crashes => "aboutCrashes",
             Row::Report => "aboutReport",
@@ -183,6 +186,9 @@ impl SettingsPage {
         own.extend([Row::Quality, Row::Player, Row::Continue, Row::Pin, Row::Language, Row::Newer]);
         own.extend(self.can_tell.then_some(Row::Crashes));
         own.push(Row::Report);
+        if cfg!(feature = "mirror-plus") {
+            own.push(Row::Mirror);
+        }
         if self.loading {
             return [own, Vec::new()];
         }
@@ -349,6 +355,7 @@ impl SettingsPage {
                 self.local.tell_crashes = !self.local.tell_crashes;
                 return self.save_local();
             }
+            Row::Mirror => return PageOut::Mirror,
             Row::Update => return PageOut::Update,
             // One at a time.
             Row::Report if self.sending() => {}
@@ -470,6 +477,9 @@ impl SettingsPage {
     }
 
     fn value(&self, row: Row, lang: Lang) -> Option<String> {
+        if row == Row::Mirror {
+            return Some(crate::mirror::host(&self.dir));
+        }
         match row {
             Row::Update => self.newer.clone(),
             Row::Report => {
@@ -709,7 +719,7 @@ mod tests {
         let lang = Lang::Ru;
         // Below the app's own part.
         assert_eq!(s.focused(), Row::Quality);
-        for _ in 0..7 {
+        for _ in 0..s.columns()[0].len() {
             s.press(Button::Down, (1920.0, 1080.0), lang, 0.0);
         }
         assert_eq!(s.focused(), Row::Toggle(0));
@@ -736,7 +746,7 @@ mod tests {
         assert_eq!(s.value(Row::Server, lang).as_deref(), Some("Нидерланды"));
         assert!(s.scroll.target() > 0.0, "the list follows the focus");
         // The app's own part stands above.
-        for _ in 0..9 {
+        for _ in 0..s.columns()[0].len() + 2 {
             s.press(Button::Up, (1920.0, 1080.0), lang, 0.0);
         }
         assert_eq!(s.focused(), Row::Pin);
@@ -773,6 +783,11 @@ mod tests {
         for _ in 0..9 {
             s.press(Button::Down, view, Lang::Ru, 0.0);
         }
+        if cfg!(feature = "mirror-plus") {
+            assert_eq!(s.focused(), Row::Mirror);
+            assert_eq!(s.press(Button::Ok, view, Lang::Ru, 0.0), PageOut::Mirror);
+            s.press(Button::Up, view, Lang::Ru, 0.0);
+        }
         assert_eq!(s.focused(), Row::Report);
         for _ in 0..4 {
             s.press(Button::Up, view, Lang::Ru, 0.0);
@@ -806,9 +821,9 @@ mod tests {
         for _ in 0..6 {
             s.press(Button::Down, view, Lang::Ru, 0.0);
         }
-        assert_eq!((s.focused(), s.switch(Row::Newer)), (Row::Newer, Some(true)));
+        assert_eq!((s.focused(), s.switch(Row::Newer)), (Row::Newer, Some(!cfg!(feature = "mirror-plus"))));
         assert_eq!(s.press(Button::Ok, view, Lang::Ru, 0.0), PageOut::Settings);
-        assert!(!s.local.tell_newer);
+        assert_eq!(s.local.tell_newer, cfg!(feature = "mirror-plus"));
         s.set_newer(None);
         assert_eq!((s.focused(), s.columns()[0][0]), (Row::Newer, Row::Quality));
     }
@@ -826,6 +841,9 @@ mod tests {
         assert!(!s.columns()[0].contains(&Row::Crashes));
         s.can_tell = true;
         last(&mut s);
+        if cfg!(feature = "mirror-plus") {
+            s.press(Button::Up, view, Lang::Ru, 0.0);
+        }
         assert_eq!(s.focused(), Row::Report);
         assert_eq!(s.press(Button::Ok, view, Lang::Ru, 0.0), PageOut::Report);
         // One at a time; its number shows once it has gone.
@@ -836,12 +854,14 @@ mod tests {
         assert_eq!(s.value(Row::Report, Lang::Ru).as_deref(), Some("7K2M9Q"));
         assert_eq!(s.press(Button::Ok, view, Lang::Ru, 0.0), PageOut::Report);
         s.press(Button::Up, view, Lang::Ru, 0.0);
-        assert_eq!((s.focused(), s.switch(Row::Crashes)), (Row::Crashes, Some(true)));
+        assert_eq!((s.focused(), s.switch(Row::Crashes)), (Row::Crashes, Some(!cfg!(feature = "mirror-plus"))));
         assert_eq!(s.press(Button::Ok, view, Lang::Ru, 0.0), PageOut::Settings);
-        assert!(!s.local.tell_crashes);
+        assert_eq!(s.local.tell_crashes, cfg!(feature = "mirror-plus"));
         // Opened again, the number is still there.
         let s = s.anew();
-        assert!(s.can_tell && !s.local.tell_crashes && s.report.is_some() && s.row == 0);
+        assert!(
+            s.can_tell && s.local.tell_crashes == cfg!(feature = "mirror-plus") && s.report.is_some() && s.row == 0
+        );
     }
 
     #[test]

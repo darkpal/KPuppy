@@ -26,7 +26,8 @@ KIND=release
 case "${1:-}" in
   "") ;;
   --test) KIND=test ;;
-  *) echo "usage: $0 [--test]" >&2; exit 2 ;;
+  --mirror) KIND=mirror ;;
+  *) echo "usage: $0 [--test|--mirror]" >&2; exit 2 ;;
 esac
 
 TARGET=armv7-unknown-linux-gnueabi
@@ -56,6 +57,13 @@ if [ "$KIND" = test ]; then
   PACKAGE_VERSION="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 9000))"
   TITLE="KPuppy Native TEST"
   FEATURES=(--features test-channel)
+fi
+if [ "$KIND" = mirror ]; then
+  APP_ID=com.kpuppy.session
+  TITLE="KPuppy Mirror+"
+  PACKAGE_VERSION="0.7.11"
+  FEATURES=(--features mirror-plus)
+  unset KPUPPY_SENTRY_DSN KPUPPY_TMDB_KEY
 fi
 export KPUPPY_PACKAGE_VERSION="$PACKAGE_VERSION"
 if [ -n "${KPUPPY_SENTRY_DSN:-}" ] && ! [[ "$KPUPPY_SENTRY_DSN" =~ ^https://[A-Za-z0-9]+@[A-Za-z0-9./:-]+/[0-9]+$ ]]; then
@@ -106,7 +114,7 @@ python3 -I scripts/check-elf.py "$BIN" "$SYSROOT"
 if LC_ALL=C grep -qaF "$MARKER" "$BIN"; then
   [ "$KIND" = test ] || { echo "release binary contains the control channel" >&2; exit 1; }
 else
-  [ "$KIND" = release ] || { echo "test binary lacks the control channel" >&2; exit 1; }
+  [ "$KIND" != test ] || { echo "test binary lacks the control channel" >&2; exit 1; }
 fi
 echo "$KIND build: control channel $([ "$KIND" = test ] && echo present || echo absent)"
 if [ -n "${KPUPPY_TMDB_KEY:-}" ]; then
@@ -135,7 +143,7 @@ cp webos/icon.png webos/largeIcon.png "$stage/"
 cp assets/fonts/LICENSE-FiraSans.txt assets/faces/LICENSE-pico.txt "$stage/licenses/"
 cp ../LICENSE "$stage/licenses/LICENSE-KPuppy.txt"
 python3 -I scripts/licenses.py "$TARGET" > "$stage/licenses/THIRD-PARTY.txt"
-sed -e "s/0\.0\.0-placeholder/$PACKAGE_VERSION/" -e "s/\"title\": \"KPuppy Native\"/\"title\": \"$TITLE\"/" \
+sed -e "s/com\.kpuppy\.native/$APP_ID/" -e "s/0\.0\.0-placeholder/$PACKAGE_VERSION/" -e "s/\"title\": \"KPuppy Native\"/\"title\": \"$TITLE\"/" \
   webos/appinfo.json > "$stage/appinfo.json"
 grep -qF "\"title\": \"$TITLE\"" "$stage/appinfo.json"
 
@@ -144,7 +152,7 @@ rm -f "dist/$ipk"
 npx --yes -p "$ARES_CLI" ares-package "$stage" -o dist
 test -f "dist/$ipk"
 sha="$(sha256sum "dist/$ipk" | cut -d' ' -f1)"
-if [ "$KIND" = test ]; then
+if [ "$KIND" != release ]; then
   echo "dist/$ipk"
   echo "sha256 $sha"
   exit 0

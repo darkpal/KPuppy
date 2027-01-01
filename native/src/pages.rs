@@ -27,6 +27,7 @@ pub use crate::watching_page::WatchingPage;
 /// What a key or click on a page asks of the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PageOut {
+    Mirror,
     None,
     /// The focus goes to the side menu.
     Menu,

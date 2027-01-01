@@ -122,13 +122,13 @@ const CONNECT: Duration = Duration::from_secs(5);
 
 /// The handshake with a limit of its own: ureq has one for the TCP
 /// connection and one for the whole answer.
-struct Handshake {
+pub(crate) struct Handshake {
     tls: Arc<rustls::ClientConfig>,
     limit: Duration,
 }
 
 impl Handshake {
-    fn within(limit: Duration) -> Arc<Handshake> {
+    pub(crate) fn within(limit: Duration) -> Arc<Handshake> {
         // As ureq sets it up for itself; one for all, for its sessions.
         static TLS: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
         let tls = TLS.get_or_init(|| {

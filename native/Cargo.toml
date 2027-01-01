@@ -8,6 +8,8 @@ license = "MIT"
 publish = false
 
 [features]
+# Separate, opt-in package with website sign-in.
+mirror-plus = []
 # Test builds only (native/SPEC.md, section 9): the control channel for the
 # agent's tests on the TV. Release builds are built without it, so they do
 # not contain the channel at all.
@@ -26,7 +28,12 @@ mozjpeg-sys = { version = "2.2", default-features = false, features = ["with_sim
 qrcode = { version = "0.14", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
+ureq = { version = "2.12", default-features = false, features = ["tls", "gzip", "cookies"] }
+cookie_store = "0.21.1"
+zeroize = "1"
+scraper = { version = "0.24", default-features = false }
+url = "2"
+
 # What ureq has them for already: a limit for the handshake needs both by name.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "0.26"

@@ -57,6 +57,7 @@ pub enum Phase {
 
 #[derive(Debug)]
 pub struct Auth {
+    pub form: Option<crate::mirror::Form>,
     pub phase: Phase,
     pub qr: Option<Qr>,
     /// The code on screen replaced one that expired.
@@ -80,6 +81,7 @@ pub struct Auth {
 impl Auth {
     pub fn new(now: f64) -> Auth {
         let mut auth = Auth {
+            form: None,
             phase: Phase::Starting,
             qr: None,
             renewed: false,

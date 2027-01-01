@@ -7,7 +7,7 @@
 use crate::journal::sanitize;
 
 pub const SCHEMA: u32 = 1;
-pub const APP_ID: &str = "com.kpuppy.native";
+pub const APP_ID: &str = if cfg!(feature = "mirror-plus") { "com.kpuppy.session" } else { "com.kpuppy.native" };
 /// The relay rejects bodies over 64 KiB; stay below with room to spare.
 pub const MAX_JSON_BYTES: usize = 60 * 1024;
 pub const MAX_LINE_CHARS: usize = 400;
@@ -225,6 +225,7 @@ mod tests {
     #[test]
     fn json_has_the_relay_fields_and_no_secrets() {
         let json = sample().to_json();
+        let json = json.replace(APP_ID, "com.kpuppy.native");
         assert!(json.starts_with(
             r#"{"schema":1,"app":"com.kpuppy.native","version":"0.1.0","build":"abc1234 2026-12-20","id":""#
         ));

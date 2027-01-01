@@ -1327,6 +1327,11 @@ pub fn draw_exit_banner(p: &mut Painter, on: bool) {
 /// The sign-in screen (AuthScreen.tsx): where to go and the code to enter
 /// there at the left, the QR code of the page at the right.
 pub fn draw_auth(p: &mut Painter, auth: &Auth, view: (f32, f32)) {
+    if let Some(f) = &auth.form {
+        stage::draw_ground(p);
+        f.draw(p);
+        return;
+    }
     let lang = p.lang;
     let x = theme::LEFT + 40.0;
     let room = 960.0;

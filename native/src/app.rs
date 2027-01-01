@@ -432,7 +432,12 @@ impl App {
             }
         } else {
             self.journal.log(ms(now), "info", "not signed in: sign-in screen");
-            self.auth = Some(Auth::new(now));
+            let mut a = Auth::new(now);
+            if cfg!(feature = "mirror-plus") && network.base == crate::kinopub::BASE_URL {
+                a.wanted.clear();
+                a.form = Some(crate::mirror::Form::new(network.dir.clone()));
+            }
+            self.auth = Some(a);
             self.screens = vec![Screen::Auth];
         }
         self.network = Some(network);
@@ -549,6 +554,27 @@ impl App {
     /// Once a frame: sends what the screens ask for, hands answers back,
     /// keeps the session and the home screen.
     pub fn network(&mut self, now: f64) {
+        if let Some(f) = self.auth.as_mut().and_then(|a| a.form.as_mut()) {
+            if f.changed {
+                self.sign_out(None, now);
+                return;
+            }
+            if f.cancel {
+                self.auth = None;
+                self.screens.pop();
+                return;
+            }
+            if let Some(web) = f.poll() {
+                if let Some(api) = &mut self.api {
+                    *api.session.web.lock().unwrap() = Some(web);
+                }
+                self.auth = None;
+                self.new_browse(now);
+                self.screens = vec![Screen::Browse];
+                self.journal.log(ms(now), "info", "website session accepted");
+            }
+            return;
+        }
         let Some(api) = self.api.as_mut() else { return };
         if let Some(auth) = &mut self.auth {
             auth.update(now);
@@ -808,6 +834,13 @@ impl App {
         self.prepared = None;
         let mut auth = Auth::new(now);
         auth.notice = notice;
+        if cfg!(feature = "mirror-plus")
+            && let Some(n) = &self.network
+            && n.base == crate::kinopub::BASE_URL
+        {
+            auth.wanted.clear();
+            auth.form = Some(crate::mirror::Form::new(n.dir.clone()));
+        }
         self.auth = Some(auth);
         self.screens = vec![Screen::Auth];
     }
@@ -1222,6 +1255,15 @@ impl App {
             PageOut::Live { url, title } => self.play_live(url, title, now),
             PageOut::Toast(text) => self.browse.show_toast(&text, now),
             PageOut::Settings => self.settings_changed(now),
+            PageOut::Mirror => {
+                if let Some(n) = &self.network {
+                    let mut a = Auth::new(now);
+                    a.wanted.clear();
+                    a.form = Some(crate::mirror::Form::editor(n.dir.clone()));
+                    self.auth = Some(a);
+                    self.screens.push(Screen::Auth);
+                }
+            }
             PageOut::Report => self.report_requested = Some(AskedBy::Settings),
             PageOut::Update if self.store_opens.is_some() => {}
             PageOut::Update => {
@@ -1363,6 +1405,36 @@ impl App {
     }
 
     pub fn handle(&mut self, event: &Event, now: f64, names: &impl KeyNames) {
+        if self.auth.as_ref().is_some_and(|a| a.form.is_some()) {
+            match *event {
+                Event::Key { down, repeat, scancode, keycode, .. } => {
+                    if down
+                        && let Some(b) = classify(scancode, keycode)
+                        && (!repeat
+                            || matches!(b, Button::Left | Button::Right | Button::Up | Button::Down | Button::Red))
+                    {
+                        let f = self.auth.as_mut().unwrap().form.as_mut().unwrap();
+                        if b == Button::Exit || (b == Button::Back && !f.back()) {
+                            self.request_exit("Back");
+                        } else {
+                            f.key(b);
+                        }
+                    }
+                    return;
+                }
+                Event::MouseMotion { x, y } | Event::MouseButton { x, y, .. } => {
+                    self.cursor = Some((x, y));
+                    let (x, y) = self.base_point(x, y);
+                    let click = matches!(*event, Event::MouseButton { down: true, button: 1, .. });
+                    if !matches!(*event, Event::MouseButton { down: false, .. }) {
+                        self.auth.as_mut().unwrap().form.as_mut().unwrap().pointer(x, y, click);
+                    }
+                    return;
+                }
+                Event::TextInput(_) | Event::MouseWheel { .. } => return,
+                _ => {}
+            }
+        }
         match *event {
             Event::Quit => {
                 self.log.push(now, "QUIT (system asked the app to close)".into());
@@ -1709,6 +1781,10 @@ impl App {
         self.last_press[b as usize] = Some(now);
         if !self.held.contains(&b) {
             self.held.push(b);
+        }
+        if cfg!(feature = "mirror-plus") && b == Button::ChannelUp && !repeat && matches!(self.top(), Screen::Browse) {
+            self.page_out(PageOut::Mirror, now);
+            return;
         }
         let combo_screens =
             matches!(self.top(), Screen::Browse | Screen::Probe | Screen::Auth | Screen::Item | Screen::Seasons);

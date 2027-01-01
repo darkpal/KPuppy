@@ -812,7 +812,8 @@ fn send(
     log: &mut Vec<String>,
 ) -> Result<Response, Failure> {
     let mut request = request;
-    if auth {
+    let web = if auth { session.web.lock().unwrap().clone() } else { None };
+    if auth && web.is_none() {
         match session.access(transport, base) {
             Ok(token) => request.bearer = Some(token),
             Err(AuthError::LoggedOut | AuthError::Refused) => {
@@ -826,7 +827,7 @@ fn send(
         }
     }
     let line = format!("{} {}", request.method, sanitize_path(&request.url));
-    let answer = transport.send(&request);
+    let answer = if let Some(web) = web { web.send(&request) } else { transport.send(&request) };
     session.met(&answer);
     match answer {
         Ok(r) => {
