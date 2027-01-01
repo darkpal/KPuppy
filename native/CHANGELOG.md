@@ -3,7 +3,7 @@
 <!-- A first heading "## 0.6.0 — 22 декабря 2026", with the version of Cargo.toml, releases it to everybody:
 see README.md, Releasing. Only what users see, in Russian, against the last version that was out. -->
 
-## Следующая версия
+## 0.7.9 — 1 января 2027
 
 - на webOS 3 голосовой поиск больше не закрывает приложение. Речь такой телевизор не распознаёт, приложение об этом
   пишет, а слова можно набрать
