@@ -886,11 +886,26 @@ Facts the probe and the scenarios found on the OLED55GX3LA (webOS 5.4.1):
 Trial support since 0.7.0. When it came out none of it had run on such a TV:
 the owner's has webOS 5.4.1, and volunteers try it.
 
-On 29 and 30 December 2026 «A film plays» came from two TVs of 2019 with
-webOS 4.10.2 (55SM8600PLA and 50UM7300PLB, both with 0.7.7), and no refusal of
-the video plane or of the media server with it. Neither has sent a report, so
-it is not known whether the picture is right. Nothing has come yet from
-webOS 3 or from the TVs of 2018 (webOS 4.0 to 4.4).
+What has come by 1 January 2027, to Sentry. None of these TVs has sent a
+report, so it is not known whether the picture is right.
+
+- **webOS 4.** «A film plays» from a TV of 2018 with webOS 4.4.3 (55SK8100PLA)
+  and three of 2019 with webOS 4.10.2 (55SM8600PLA, 50UM7300PLB and
+  75SM9000PLA), all with 0.7.7, and no refusal of the video plane or of the
+  media server with it.
+- **webOS 3, what plays.** One TV of 2016, an OLED65C6V with webOS 3.4.3 and
+  0.7.3, which does not tell yet that a film plays. By its journal of 29
+  December an episode in 1080p, asked for with the kind of transport named,
+  was loaded in 1.7 s and went on for more than four minutes, after another
+  one.
+- **webOS 3, what does not.** On 1 January two videos did not start there, one
+  in 1080p with 13 voices and one in 2160p with 5. The media server told
+  `sourceInfo` within a second and had a minute of the stream after seven,
+  never told `videoInfo`, and gave up with «Playing error» after 68 and 47 s;
+  asked without the kind of transport it refused at once. The app itself got
+  the playlists and a piece. What these videos are made of the journal does
+  not say, so the cause is not known. HEVC is the first thing to look at: a
+  new sign-in switches it on, and for webOS 3 LG names only version 3 of HLS.
 
 The support rests on what others measured and published (22 December 2026).
 Only the facts are used; their licences differ from this repository's, and no
