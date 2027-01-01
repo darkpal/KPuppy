@@ -332,6 +332,16 @@ took a fifth of a second):
   that refuses, the first words are kept without numbers and names. If the
   server's name has IPv6 addresses, their number stands there too: the media
   server may take another than the app.
+- When all of it is there and the TV never began to play it, the app reads the
+  head of the stream once more and writes what it is made of (`live::inside`,
+  the owner's wish of 1 January 2027): «inside the stream: HLS 3,
+  avc1.640028,mp4a.40.2 1920x1080 23.976, H.264 (0x1b) 5526 packets + AC-3
+  (0x81) 48 packets». That is the version of HLS, the codecs, the frame's size
+  and rate as the playlist names them, and what the first megabyte holds; the
+  media server may wait for a stream that the table names and that has 0
+  packets. A fragmented MP4 reads «HLS 7, …, MAP 1, fragmented MP4: hvc1 +
+  ec-3». The error waits for the line, 20 s at most. The bits a second are left
+  out, and so is all else by which the film could be known.
 - KinoPub's own server is blocked by providers in Russia: it takes the
   connection, and the TLS handshake gets no answer (`NetError::Cut`). Pages
   then say that instead of «no connection».
@@ -370,7 +380,7 @@ only a server that refuses the refresh ends it.
   | What | When | What is in it |
   | --- | --- | --- |
   | A crash | at the next start, eight seconds after it; at once if the run was shorter than 15 s, since this one may end the same way; what keeps the app from starting, right then | the place, the last 60 lines of that run's journal |
-  | An error the app goes on after: a stream that cannot be opened, the TV's player that does not start | at once, each kind once in a run, three at most | the error, the last 80 lines of the journal |
+  | An error the app goes on after: a stream that cannot be opened, the TV's player that does not start | at once, each kind once in a run, three at most | the error, the last 80 lines of the journal; where the TV does not play a stream, what the stream is made of is among them |
   | A report | only by hand: «Send a report» in the settings or on the diagnostics screen | the whole report as a file, under a number of six characters that the TV shows |
   | «A film plays» | once by each version, when a film or an episode has gone on for 30 s, by its own time; if it does not get through, the next run tries again | the TV's model, the versions of webOS and of the app, nothing else |
 
@@ -904,8 +914,10 @@ report, so it is not known whether the picture is right.
   never told `videoInfo`, and gave up with «Playing error» after 68 and 47 s;
   asked without the kind of transport it refused at once. The app itself got
   the playlists and a piece. What these videos are made of the journal does
-  not say, so the cause is not known. HEVC is the first thing to look at: a
-  new sign-in switches it on, and for webOS 3 LG names only version 3 of HLS.
+  not say, so the cause is not known; from 0.7.9 on it does («inside the
+  stream», under [KinoPub](#kinopub-and-the-data-folder)). HEVC is the first
+  thing to look at: a new sign-in switches it on, and for webOS 3 LG names only
+  version 3 of HLS.
 
 The support rests on what others measured and published (22 December 2026).
 Only the facts are used; their licences differ from this repository's, and no

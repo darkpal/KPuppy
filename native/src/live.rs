@@ -19,13 +19,15 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::net::{NetError, Request, Transport, domain, host};
+use crate::net::{NetError, Request, Response, Transport, domain, host};
 
 /// How long a channel may take to answer: KinoPub starts some of them only
 /// when asked.
 pub const PATIENCE: Duration = Duration::from_secs(60);
 /// Asked again after this long.
 const AGAIN: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 1000 });
+/// An error waits for what its stream is made of: each playlist has so long.
+const A_MOMENT: Duration = Duration::from_secs(5);
 /// So much of a segment tells what the channel is made of.
 const PIECE: u64 = 1 << 20;
 const PACKET: usize = 188;
@@ -48,7 +50,7 @@ pub fn look(transport: &dyn Transport, relay: &Relay, url: &str, on: &dyn Fn() -
     let mut tries = 0;
     let (list, text) = loop {
         tries += 1;
-        match media_playlist(transport, url) {
+        match media_playlist(&|at| get(transport, at), url) {
             Ok((level, list, text)) if text.lines().any(|l| l.starts_with("#EXTINF")) => {
                 said.push(format!("answered in {:.1} s", since.elapsed().as_secs_f32()));
                 if tries > 1 {
@@ -72,16 +74,8 @@ pub fn look(transport: &dyn Transport, relay: &Relay, url: &str, on: &dyn Fn() -
     };
     let mut found = Found { ready: true, relay: None };
     said.push(format!("{} segments", text.lines().filter(|l| l.starts_with("#EXTINF")).count()));
-    let encrypted = text.lines().any(|l| l.starts_with("#EXT-X-KEY") && !l.contains("METHOD=NONE"));
-    if encrypted {
-        said.push("encrypted".into());
-    }
-    for tag in ["#EXT-X-MAP", "#EXT-X-DISCONTINUITY", "#EXT-X-BYTERANGE", "#EXT-X-PART"] {
-        let n = text.lines().filter(|l| l.starts_with(tag)).count();
-        if n > 0 {
-            said.push(format!("{} {n}", &tag["#EXT-X-".len()..]));
-        }
-    }
+    let encrypted = is_encrypted(&text);
+    said.extend(marks(&text));
     // The last but one: the last may not be whole yet.
     let segments: Vec<&str> = text.lines().map(str::trim).filter(|l| is_address(l)).collect();
     let Some(segment) = segments.get(segments.len().saturating_sub(2)).filter(|_| on()) else {
@@ -217,6 +211,78 @@ fn words(page: &[u8]) -> String {
     if said.is_empty() { "“”".into() } else { format!("“{}”", said.join(" ")) }
 }
 
+/// What a film's stream is made of, for the error that the TV does not play
+/// it (the owner's wish of 1 Jan 2027, when two films did not start on a TV
+/// with webOS 3 and nobody could tell what sets them apart): the version of
+/// HLS, how picture and sound are packed, the frame's size and rate, and what
+/// the first piece holds. Nothing in it says which film that is.
+pub fn inside(transport: &dyn Transport, url: &str) -> String {
+    let mut said = Vec::new();
+    let mut at = url.to_owned();
+    let mut map = None;
+    if url.split(['?', '#']).next().unwrap_or("").ends_with(".m3u8") {
+        let get = |at: &str| text_of(transport.ask(at, A_MOMENT).map(|(answer, _)| answer));
+        let (level, list, text) = match media_playlist(&get, url) {
+            Ok(found) => found,
+            Err(e) => return format!("the playlist: {e}"),
+        };
+        let after = |tag: &str| text.lines().find(|l| l.starts_with(tag));
+        let version = after("#EXT-X-VERSION:").and_then(|l| l.rsplit(':').next()).map(str::trim);
+        said.push(format!("HLS {}", version.filter(|v| v.parse::<u8>().is_ok()).unwrap_or("1")));
+        said.extend(level);
+        said.extend(marks(&text));
+        map = after("#EXT-X-MAP").and_then(|l| attribute(l, "URI")).map(|to| beside(&list, to));
+        let Some(piece) = text.lines().map(str::trim).find(|l| is_address(l)) else {
+            said.push("no pieces".into());
+            return said.join(", ");
+        };
+        at = beside(&list, piece);
+    }
+    match first_piece(transport, &at) {
+        Ok(piece) => {
+            let mut what = describe_segment(&piece);
+            if what.ends_with("MP4") {
+                // A fragmented one names its tracks apart from the pieces.
+                let head = map.and_then(|m| first_piece(transport, &m).ok()).unwrap_or(piece);
+                let tracks = tracks(&head);
+                if !tracks.is_empty() {
+                    what = format!("{what}: {}", tracks.join(" + "));
+                }
+            }
+            said.push(what);
+        }
+        Err(e) => said.push(format!("a piece: {e}")),
+    }
+    said.join(", ")
+}
+
+/// How the tracks of an MP4 are packed, as its `stsd` boxes name it: "hvc1",
+/// "ec-3".
+fn tracks(b: &[u8]) -> Vec<String> {
+    let named = |(i, _): (usize, &[u8])| {
+        // The box's version and count, the first entry's length, its name.
+        let name = b.get(i + 16..i + 20).filter(|n| n.iter().all(u8::is_ascii_graphic))?;
+        Some(String::from_utf8_lossy(name).into_owned())
+    };
+    b.windows(4).enumerate().filter(|(_, w)| *w == b"stsd").filter_map(named).collect()
+}
+
+fn is_encrypted(playlist: &str) -> bool {
+    playlist.lines().any(|l| l.starts_with("#EXT-X-KEY") && !l.contains("METHOD=NONE"))
+}
+
+/// What a playlist has that not every TV takes.
+fn marks(playlist: &str) -> Vec<String> {
+    let mut said: Vec<String> = is_encrypted(playlist).then(|| "encrypted".into()).into_iter().collect();
+    for tag in ["#EXT-X-MAP", "#EXT-X-DISCONTINUITY", "#EXT-X-BYTERANGE", "#EXT-X-PART"] {
+        let n = playlist.lines().filter(|l| l.starts_with(tag)).count();
+        if n > 0 {
+            said.push(format!("{} {n}", &tag["#EXT-X-".len()..]));
+        }
+    }
+    said
+}
+
 #[derive(Debug)]
 enum Refusal {
     Status(u16),
@@ -233,8 +299,15 @@ impl std::fmt::Display for Refusal {
     }
 }
 
+/// How a playlist is got.
+type Get<'a> = &'a dyn Fn(&str) -> Result<String, Refusal>;
+
 fn get(transport: &dyn Transport, url: &str) -> Result<String, Refusal> {
-    match transport.send(&Request::get(url.to_owned())) {
+    text_of(transport.send(&Request::get(url.to_owned())))
+}
+
+fn text_of(answer: Result<Response, NetError>) -> Result<String, Refusal> {
+    match answer {
         Ok(r) if r.ok() => Ok(String::from_utf8_lossy(&r.body).into_owned()),
         Ok(r) => Err(Refusal::Status(r.status)),
         Err(e) => Err(Refusal::Net(e)),
@@ -243,11 +316,11 @@ fn get(transport: &dyn Transport, url: &str) -> Result<String, Refusal> {
 
 /// The playlist of the segments: the channel's own, or that of its best
 /// level; what its level is said to be; its address; its text.
-fn media_playlist(transport: &dyn Transport, url: &str) -> Result<(Option<String>, String, String), Refusal> {
-    let text = get(transport, url)?;
+fn media_playlist(get: Get, url: &str) -> Result<(Option<String>, String, String), Refusal> {
+    let text = get(url)?;
     let Some((level, address)) = best_level(&text) else { return Ok((None, url.to_owned(), text)) };
     let list = beside(url, address);
-    let text = get(transport, &list)?;
+    let text = get(&list)?;
     let said: Vec<&str> =
         ["CODECS", "RESOLUTION", "FRAME-RATE"].iter().filter_map(|name| attribute(level, name)).collect();
     Ok((Some(said.join(" ")).filter(|s| !s.is_empty()), list, text))
@@ -324,7 +397,8 @@ fn beside(base: &str, to: &str) -> String {
 fn describe_segment(b: &[u8]) -> String {
     match b {
         [0x47, ..] if b.get(PACKET) == Some(&0x47) => Streams::of(b).describe(),
-        _ if b.len() > 8 && [&b"ftyp"[..], b"styp", b"moof", b"sidx"].contains(&&b[4..8]) => "fragmented MP4".into(),
+        _ if b.len() > 8 && &b[4..8] == b"ftyp" => "MP4".into(),
+        _ if b.len() > 8 && [&b"styp"[..], b"moof", b"sidx"].contains(&&b[4..8]) => "fragmented MP4".into(),
         [b'I', b'D', b'3', ..] => "bare sound".into(),
         _ => format!("not a stream: {:02x?}", &b[..b.len().min(8)]),
     }
@@ -771,6 +845,66 @@ mod tests {
             found(vec![says(200, master), hung(), hung(), says(200, list)]),
             (Way::Cut, "playlist 200; level from cdn.net: no answer".into())
         );
+    }
+
+    /// The error that a TV does not play a film says what the film is made
+    /// of, and nothing by which the film could be known.
+    #[test]
+    fn what_a_stream_is_made_of_is_told_and_not_which_it_is() {
+        let level = "CODECS=\"hvc1.2.4.L153.B0,ec-3\",RESOLUTION=3840x1600,FRAME-RATE=23.976,NAME=\"Secret film\"";
+        let master = format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=9000001,{level}\nsecret/i.m3u8?t=1\n");
+        let master = || says(200, master.as_str());
+        let list = "#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:6,Secret film\nsecret-1.ts\n#EXTINF:6,\nsecret-2.ts\n";
+        let cut = "#EXTM3U\n#EXT-X-VERSION: 7\n#EXT-X-MAP:URI=\"head.mp4?t=2\"\n#EXTINF:6,\nsecret-1.m4s\n";
+        // The box that names a track: its version, a count, the entry.
+        let entry = |name: &str| [&b"\0\0\0\x20stsd\0\0\0\0\0\0\0\x01\0\0\0\x10"[..], name.as_bytes()].concat();
+        let head = |names: [&str; 2]| [&b"\0\0\0\x18ftypiso5"[..], &entry(names[0]), &entry(names[1])].concat();
+        let of = |name: &str, answers| {
+            let t = Script::new(answers);
+            let line = format!("inside the stream: {}", inside(&t, &format!("https://cdn.net/secret/{name}?t=0")));
+            assert!(!line.to_lowercase().contains("secret") && !line.contains("9000001"), "{line}");
+            assert_eq!(crate::journal::sanitize(&line), line);
+            (line["inside the stream: ".len()..].to_owned(), asked(&t))
+        };
+        let packed = "hvc1.2.4.L153.B0,ec-3 3840x1600 23.976";
+
+        let (said, went) = of("9.m3u8", vec![master(), says(200, list), says(200, transport_stream(true))]);
+        let sound = "AAC (0x0f) 1 packets";
+        assert_eq!(said, format!("HLS 3, {packed}, H.264 (0x1b) 2 packets + {sound} + {sound}"));
+        assert_eq!(
+            went[1..],
+            ["https://cdn.net/secret/secret/i.m3u8?t=1", "https://cdn.net/secret/secret/secret-1.ts"]
+        );
+
+        let pieces = vec![master(), says(200, cut), says(200, "\0\0\0\x18moof…"), says(206, head(["hvc1", "ec-3"]))];
+        let (said, went) = of("9.m3u8", pieces);
+        assert_eq!(said, format!("HLS 7, {packed}, MAP 1, fragmented MP4: hvc1 + ec-3"));
+        assert_eq!(went[3], "https://cdn.net/secret/secret/head.mp4?t=2");
+
+        for (name, answers, said) in [
+            ("9.mp4", vec![says(206, head(["avc1", "mp4a"]))], "MP4: avc1 + mp4a"),
+            ("9.mp4", vec![says(206, "\0\0\0\x18ftypiso5 and no track in sight")], "MP4"),
+            ("9.m3u8", vec![says(200, "#EXTM3U\n#EXTINF:6,\n1.ts\n"), says(200, "ID3")], "HLS 1, bare sound"),
+            ("9.m3u8", vec![master(), says(200, "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128\n")], ""),
+            ("9.m3u8", vec![master(), says(200, list), says(404, "")], ""),
+            ("9.m3u8", vec![says(403, "")], "the playlist: HTTP 403"),
+            ("9.m3u8", vec![], "the playlist: no connection"),
+        ] {
+            let found = of(name, answers).0;
+            match said {
+                "" => {
+                    assert!(found.ends_with("encrypted, no pieces") || found.ends_with("a piece: HTTP 404"), "{found}")
+                }
+                said => assert_eq!(found, said),
+            }
+        }
+        let usual = "inside the stream: HLS 3, avc1.640028,mp4a.40.2 1920x1080 25.000, H.264 (0x1b) 4312 packets";
+        assert_eq!(crate::journal::sanitize(usual), usual);
+        // Cut short anywhere, it is no trouble.
+        let whole = head(["avc1", "mp4a"]);
+        for n in 0..whole.len() {
+            tracks(&whole[..n]);
+        }
     }
 
     #[test]

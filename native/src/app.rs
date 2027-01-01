@@ -2684,24 +2684,29 @@ mod tests {
         let mut app = App::default();
         let (transport, base) = (Arc::new(Refusing), String::from("https://api.invalid"));
         app.connect(Network { transport, base, dir: None, hardware: String::new(), photos: None }, 0.0);
+        let url = || "https://cdn/secret/9.m3u8".to_owned();
         let look = |app: &mut App| {
-            let api = app.api.as_mut().unwrap();
-            let url = "https://cdn/secret/9.m3u8".to_owned();
-            api.request(Call::Look(url, std::time::Duration::from_secs(1)), Ticket::Look(1));
+            let call = Call::Look(url(), std::time::Duration::from_secs(1));
+            app.api.as_mut().unwrap().request(call, Ticket::Look(1));
         };
-        app.untold.push(("refused".into(), 1.0));
-        app.update(1.0);
-        look(&mut app);
-        app.update(1.1);
-        assert_eq!(app.untold.len(), 1, "the look is under way");
-        let begun = std::time::Instant::now();
-        while app.api.as_ref().unwrap().looking() && begun.elapsed().as_secs() < 5 {
-            app.network(1.2);
+        let inside = |app: &mut App| app.api.as_mut().unwrap().request(Call::Inside(url()), Ticket::Inside);
+        for (ask, found) in [
+            (&look as &dyn Fn(&mut App), "answer the app itself: playlist 403 “” from cdn"),
+            (&inside, "inside the stream: the playlist: HTTP 403"),
+        ] {
+            app.untold.push(("refused".into(), 1.0));
+            app.update(1.0);
+            ask(&mut app);
+            app.update(1.1);
+            assert_eq!(app.untold.len(), 1, "the look is under way");
+            let begun = std::time::Instant::now();
+            while app.api.as_ref().unwrap().looking() && begun.elapsed().as_secs() < 5 {
+                app.network(1.2);
+            }
+            assert!(app.journal.entries().any(|e| e.text.ends_with(found)));
+            app.update(1.3);
+            assert!(app.untold.is_empty());
         }
-        let found = |e: &crate::journal::Entry| e.text.ends_with("answer the app itself: playlist 403 “” from cdn");
-        assert!(app.journal.entries().any(found));
-        app.update(1.3);
-        assert!(app.untold.is_empty());
         // One that never ends does not keep it for good.
         look(&mut app);
         app.untold.push(("refused".into(), 2.0));

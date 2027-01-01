@@ -1001,6 +1001,8 @@ impl Player {
                 }
                 true
             }
+            // The journal has it, and the error that waits for it.
+            Ticket::Inside => true,
             Ticket::Standing => {
                 if let Ok(Data::Standing(standing)) = answer.as_deref() {
                     self.standing = Some(*standing);
@@ -1571,9 +1573,13 @@ impl Player {
                 }
             }
             Some(Way::Open) => {
+                let url = self.playback.url.clone();
                 self.fail(Problem::Unplayable, &why);
                 if had_played {
                     self.trouble = None;
+                } else if self.trouble.is_some() {
+                    // It is the TV that does not play it: the error says what.
+                    self.wanted.push((Call::Inside(url), Ticket::Inside));
                 }
             }
         }
@@ -4046,6 +4052,12 @@ mod tests {
         p.answer(&ticket, &Ok(Arc::new(Data::Look(seen))), store);
     }
 
+    /// The streams whose insides are asked for.
+    fn looked_into(p: &Player) -> Vec<&str> {
+        let inside = p.wanted.iter().filter(|(_, t)| *t == Ticket::Inside);
+        inside.map(|(call, _)| if let Call::Inside(url) = call { url.as_str() } else { panic!("{call:?}") }).collect()
+    }
+
     /// webOS 5 says "Media Not Found" to a 404 and "Playing error" to much
     /// else: why, is the app's to find.
     #[test]
@@ -4080,6 +4092,11 @@ mod tests {
             assert_eq!(p.phase, Phase::Failed(problem), "{:?}", p.log);
             assert_eq!(p.video_domains(), ["cdn.net"], "KinoPub's own is not told");
             assert!(p.trouble.take().is_some());
+            // What the TV does not play is looked into for that error; what
+            // a server refuses is not there to look into.
+            let new = "https://new/1080p/master-v1a1.m3u8";
+            let inside: &[&str] = if problem == Problem::Unplayable { &[new] } else { &[] };
+            assert_eq!(looked_into(&p), inside);
             let actions = p.error_actions(problem);
             assert_eq!(actions.contains(&ErrorAction::Quality), problem != refused(Some(403)));
         }
@@ -4275,6 +4292,25 @@ mod tests {
         }
     }
 
+    /// The TV has shown that it can play the film: that it broke off says
+    /// nothing of how it is packed.
+    #[test]
+    fn what_has_played_is_not_looked_into() {
+        let (mut store, told) = (Store::open(None), Told::default());
+        let open = told.opener();
+        let mut p = playing(&mut store, &told, false);
+        told.says(Event::Error("Playing error".into()));
+        p.update(&mut store, &open, 101.0);
+        looked(&mut p, &mut store, Way::Open, 101.3);
+        new_links(&mut p, &mut store, Ok(links_at("nl2")));
+        p.update(&mut store, &open, 101.5);
+        told.says(Event::Error("Playing error".into()));
+        p.update(&mut store, &open, 103.0);
+        looked(&mut p, &mut store, Way::Open, 103.3);
+        assert_eq!(p.phase, Phase::Failed(Problem::Unplayable), "{:?}", p.log);
+        assert!(p.trouble.is_none() && looked_into(&p).is_empty());
+    }
+
     /// The media server waited long, and all is there: its connection hung.
     #[test]
     fn a_connection_that_hung_is_made_once_more() {
@@ -4377,6 +4413,9 @@ mod tests {
             }
             assert_eq!(p.phase, Phase::Loading, "{what}: {:?}", p.log);
             assert!(p.trouble.take().is_some_and(|t| t.ends_with("what played before goes on")));
+            let new = "https://nl/720p/master-v1a1.m3u8";
+            let inside: &[&str] = if what == "not for this TV" { &[new] } else { &[] };
+            assert_eq!(looked_into(&p), inside, "the one that does not play, not the one that did");
             p.update(&mut store, &open, t + 1.0);
             assert_eq!(told.asked().last().unwrap(), old, "{what}");
             assert_eq!((p.playback.start, p.playback.audio, p.playback.quality.as_deref()), (100, 0, Some("1080p")));

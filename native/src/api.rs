@@ -58,6 +58,8 @@ pub enum Ticket {
     /// What a stream's server says to the app itself. Looks have numbers: on
     /// a poor network an old one comes back after a newer has begun.
     Look(u32),
+    /// What a stream that the TV does not play is made of.
+    Inside,
     /// The player sets the device to another server.
     Server,
     /// How the account stands.
@@ -172,6 +174,8 @@ pub enum Call {
     /// Whether a stream's servers give the app what they do not give the
     /// media server (src/live.rs).
     Look(String, Duration),
+    /// What a stream is made of, for the journal (src/live.rs).
+    Inside(String),
     /// How the account stands, when a stream is refused.
     Standing,
     Similar(u64),
@@ -270,7 +274,7 @@ impl Call {
             }
             Call::Tv => Some("tv".into()),
             Call::ClearHistory(_) | Call::CreateFolder(_) | Call::RemoveFolder(_) | Call::Live(_) => None,
-            Call::FreshLinks(_) | Call::Look(..) | Call::Standing => None,
+            Call::FreshLinks(_) | Call::Look(..) | Call::Inside(_) | Call::Standing => None,
             Call::DeviceCode
             | Call::Poll(_)
             | Call::Notify(_)
@@ -522,6 +526,10 @@ impl Api {
             self.look_at_stream(id, url, limit);
             return;
         }
+        if let Call::Inside(url) = call {
+            self.look_inside(id, url);
+            return;
+        }
         if let Some(what) = call.for_a_start() {
             self.twice.insert(id, Twice { call: call.clone(), what, since: Instant::now(), out: 1, again: false });
         }
@@ -604,15 +612,27 @@ impl Api {
         let _ = std::thread::Builder::new().name("kpuppy-look".into()).spawn(look);
     }
 
+    /// Reads the head of a stream that the TV does not play, likewise.
+    fn look_inside(&self, id: u64, url: String) {
+        let (transport, done) = (Arc::clone(&self.transport), self.done.clone());
+        let look = move || {
+            crate::images::lower_thread_priority();
+            let log = vec![format!("inside the stream: {}", live::inside(transport.as_ref(), &url))];
+            let _ = done.send(Finished { id, answer: Ok(Arc::new(Data::Done)), log });
+        };
+        let _ = std::thread::Builder::new().name("kpuppy-look".into()).spawn(look);
+    }
+
     /// The last request found that the connection to KinoPub is cut before
     /// it begins: a provider blocks it, as it looks.
     pub fn blocked(&self) -> bool {
         self.session.blocked()
     }
 
-    /// A look at a stream's servers is under way.
+    /// A look at a stream or at its servers is under way.
     pub fn looking(&self) -> bool {
-        self.waiting.values().any(|(_, tickets)| tickets.iter().any(|t| matches!(t, Ticket::Look(_))))
+        let look = |t: &Ticket| matches!(t, Ticket::Look(_) | Ticket::Inside);
+        self.waiting.values().any(|(_, tickets)| tickets.iter().any(look))
     }
 
     /// Nobody waits for a live channel any more.
@@ -998,7 +1018,7 @@ fn run(call: &Call, transport: &dyn Transport, session: &Session, base: &str, lo
             Data::Items(details::parse_items(&r.body).map_err(bad)?)
         }
         // Never queued (Api::request).
-        Call::Live(_) | Call::Look(..) | Call::FreshLinks(_) => Data::Done,
+        Call::Live(_) | Call::Look(..) | Call::Inside(_) | Call::FreshLinks(_) => Data::Done,
         Call::Standing => {
             let mut ask = |request| ok(send(request, true, transport, session, base, log)?);
             let active = kinopub::parse_active(&ask(kinopub::user_request(base))?.body);
@@ -1095,6 +1115,17 @@ mod tests {
         let line = "the stream's servers answer the app itself: playlist 200; level 403 “403 Forbidden” from \
                     cdn2site.com → cdntogo.net (nginx/1.24, IPv4 after a redirect of 2 IPv4 and 1 IPv6)";
         assert_eq!(crate::journal::sanitize(line), line);
+    }
+
+    #[test]
+    fn what_is_inside_a_stream_is_for_the_journal() {
+        let t = Arc::new(Script::new(vec![answer(200, "#EXTM3U\n#EXTINF:6,\n1.ts\n"), answer(200, "ID3")]));
+        let mut api = Api::new(t, logged_in(), "https://h".into(), 1);
+        api.request(Call::Inside("https://s1.cdn.net/secret/9.m3u8".into()), Ticket::Inside);
+        assert!(api.looking());
+        assert_eq!(wait(&mut api, 1), [(Ticket::Inside, Ok(Arc::new(Data::Done)))]);
+        assert!(!api.looking());
+        assert_eq!(api.log, ["inside the stream: HLS 1, bare sound"]);
     }
 
     #[test]

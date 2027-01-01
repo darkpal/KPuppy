@@ -321,6 +321,12 @@ class Parts:
             self.check("silent: both ways, then a message", str(p.get("phase")).startswith("failed") and len(loads) == 2, "{}; {}".format(p.get("phase"), "; ".join(loads)))
             self.check("silent: the plane is given back", tv.wait_for("destroy") and not os.path.exists(tv.registry), "")
             self.check("silent: the owner is told", "says nothing of it" in tv.journal(), "")
+            # The error waits for what the stream is made of, and takes it along.
+            told = lambda: tv.journal().split("inside the stream: HLS")[1:] and "was sent (" in tv.journal().split("inside the stream: HLS")[-1]
+            deadline = time.monotonic() + 8
+            while not told() and time.monotonic() < deadline:
+                time.sleep(0.2)
+            self.check("silent: and what the stream is made of", bool(told()), "")
         self.over(tv)
 
     def refused(self):
